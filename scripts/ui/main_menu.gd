@@ -20,6 +20,7 @@ func _ready() -> void:
 	_setup_background_particles()
 	_build_categories()
 	_build_quality_row()
+	_build_vram_line()
 	_apply_responsive_width()
 
 	get_viewport().size_changed.connect(_apply_responsive_width)
@@ -47,6 +48,37 @@ func _build_quality_row() -> void:
 		quality_row.add_child(btn)
 		_quality_buttons.append(btn)
 	_sync_quality_row()
+
+
+## Free VRAM under the quality row, and a mark on every tier at which some demo needs
+## more than this process may use (tools/vram_probe.sh measures the needs).
+func _build_vram_line() -> void:
+	var vram := VramBudget.query()
+	var line := Label.new()
+	line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	line.add_theme_color_override("font_color", Color(0.5, 0.6, 0.7))
+	line.add_theme_font_size_override("font_size", 14)
+	if vram.known:
+		var total := vram.heap_bytes if vram.heap_bytes > 0 else vram.budget_bytes
+		line.text = "GPU: %s  ·  VRAM %s free of %s" % [vram.adapter,
+			VramBudget.format_size(vram.free_bytes()), VramBudget.format_size(total)]
+	else:
+		line.text = "GPU: %s  ·  VRAM: unknown" % vram.adapter
+	var bottom := quality_row.get_parent()
+	bottom.get_parent().add_child(line)
+	bottom.get_parent().move_child(line, bottom.get_index() + 1)
+	var window_size := get_window().size
+	for tier in _quality_buttons.size():
+		var over: Array[String] = []
+		for demo in GameManager.DEMOS:
+			var demo_tier := tier if GameManager.demo_quality_tier(demo.key) >= 0 else -1
+			if vram.exceeds(demo.key, demo_tier, window_size):
+				over.append(demo.title)
+		if over.is_empty():
+			continue
+		var btn := _quality_buttons[tier]
+		btn.text += " ⚠"
+		btn.tooltip_text += "\nNeeds more VRAM than available: %s." % ", ".join(over)
 
 
 func _on_quality_pressed(tier: int) -> void:

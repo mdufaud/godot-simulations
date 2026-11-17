@@ -62,6 +62,8 @@ resources/ocean/*
 resources/river/*
 !resources/river/presets/
 !resources/river/presets/*.tres
+!resources/vram/
+!resources/vram/*.tres
 
 .codex
 .claude

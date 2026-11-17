@@ -84,6 +84,7 @@ declare -a SUITES=(
 	"sim_step_clock|cpu|-|-s res://tests/sim_step_clock_test.gd"
 	"nbody_values|cpu|-|-s res://tests/nbody_value_test.gd"
 	"quality_profiles|cpu|-|-s res://tests/quality_profiles_test.gd"
+	"vram_requirements|cpu|-|-s res://tests/vram_requirements_test.gd"
 	"ocean_buoyancy|cpu|-|-s res://tests/ocean_buoyancy_test.gd"
 	"ocean_parameters|cpu|-|-s res://tests/ocean_parameter_test.gd"
 	"ocean_coastal_config|cpu|-|-s res://tests/ocean_coastal_config_test.gd"

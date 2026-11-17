@@ -7,6 +7,7 @@
 #include "fractal_kernels.hpp"
 #include "planet_kernels.hpp"
 #include "smoke_kernels.hpp"
+#include "vulkan_memory_budget.hpp"
 
 namespace
 {
@@ -19,6 +20,7 @@ void initialize(godot::ModuleInitializationLevel level)
     GDREGISTER_CLASS(pp::FractalKernels);
     GDREGISTER_CLASS(pp::PlanetKernels);
     GDREGISTER_CLASS(pp::SmokeKernels);
+    GDREGISTER_CLASS(pp::VulkanMemoryBudget);
 }
 
 void uninitialize([[maybe_unused]] godot::ModuleInitializationLevel level) {}

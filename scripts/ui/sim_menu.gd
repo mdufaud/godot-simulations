@@ -58,8 +58,11 @@ var _panel_moved := false
 var _dragging_panel := false
 var _drag_offset := Vector2.ZERO
 var _mouse_controller: Node = null
+var _vram_label: Label = null
+var _vram_check_s := 0.0
 
 const ACTION_BUTTON_SIZE := Vector2(56.0, 56.0)
+const VRAM_CHECK_PERIOD_S := 1.0
 const AZERTY_ACTION_KEYS := "&é\"'(-è_ç"
 
 # Cached styleboxes so SimMenu's flat look doesn't inherit the chunky main-menu theme.
@@ -176,6 +179,7 @@ func _ready() -> void:
 		if current_scene != null:
 			persist_id = current_scene.scene_file_path.get_file().get_basename()
 	_add_fps_limit()
+	_build_vram_label()
 	_restore_all.call_deferred()
 
 
@@ -274,10 +278,14 @@ func _register(label_text: String, node: Control, cb: Callable, kind: String,
 	return key
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	var fps_text := "%d" % Engine.get_frames_per_second()
 	if _fps_label.text != fps_text:
 		_fps_label.text = fps_text
+	_vram_check_s -= delta
+	if _vram_check_s <= 0.0:
+		_vram_check_s = VRAM_CHECK_PERIOD_S
+		_update_vram_warning()
 	# The action lane only needs to react to viewport resizes and visibility
 	# flips; checking a few times per second is plenty and keeps _process cheap.
 	_layout_check_frame += 1
@@ -289,6 +297,31 @@ func _process(_delta: float) -> void:
 		_action_layout_key = layout_key
 		_update_action_shortcuts()
 		_layout_action_lane.call_deferred()
+
+
+## Under the FPS counter: shown while the running demo's tier needs more VRAM than
+## this process may use, or while the card is nearly full.
+func _build_vram_label() -> void:
+	_vram_label = Label.new()
+	_vram_label.position = _fps_label.position + Vector2(0.0, 34.0)
+	_vram_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_vram_label.add_theme_font_size_override("font_size", 16)
+	_vram_label.add_theme_color_override("font_color", Color(1.0, 0.62, 0.2))
+	_vram_label.add_theme_color_override("font_outline_color", Color.BLACK)
+	_vram_label.add_theme_constant_override("outline_size", 4)
+	_vram_label.visible = false
+	add_child(_vram_label)
+
+
+func _update_vram_warning() -> void:
+	var manager := get_node_or_null("/root/GameManager")
+	if manager == null or str(manager.current_demo).is_empty():
+		return
+	var demo_key := str(manager.current_demo)
+	var text := VramBudget.query().warning_for(demo_key, manager.demo_quality_tier(demo_key),
+		get_window().size)
+	_vram_label.text = text
+	_vram_label.visible = not text.is_empty()
 
 
 func _is_touch_ui() -> bool:

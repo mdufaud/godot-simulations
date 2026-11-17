@@ -1,0 +1,724 @@
+[gd_resource type="Resource" script_class="VramRequirementTable" format=3]
+
+[ext_resource type="Script" path="res://scripts/core/vram_requirement.gd" id="1_2j2uc"]
+[ext_resource type="Script" path="res://scripts/core/vram_requirement_table.gd" id="2_5du6i"]
+
+[sub_resource type="Resource" id="Resource_yxlbf"]
+script = ExtResource("1_2j2uc")
+demo_key = "ambient_fluid_demo"
+fixed_bytes = 160035167
+bytes_per_pixel = 47.1623
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_pqr6f"]
+script = ExtResource("1_2j2uc")
+demo_key = "ambient_fluid_demo"
+tier = 1
+fixed_bytes = 160526687
+bytes_per_pixel = 73.7889
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_we7mr"]
+script = ExtResource("1_2j2uc")
+demo_key = "ambient_fluid_demo"
+tier = 2
+fixed_bytes = 160526687
+bytes_per_pixel = 73.7889
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_1lfbq"]
+script = ExtResource("1_2j2uc")
+demo_key = "ambient_fluid_demo"
+tier = 3
+fixed_bytes = 161782794
+bytes_per_pixel = 99.866
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_jd0jx"]
+script = ExtResource("1_2j2uc")
+demo_key = "cloth_demo"
+fixed_bytes = 108747444
+bytes_per_pixel = 82.4022
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_4ljiy"]
+script = ExtResource("1_2j2uc")
+demo_key = "cloth_demo"
+tier = 1
+fixed_bytes = 108747444
+bytes_per_pixel = 82.4022
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_0uu2r"]
+script = ExtResource("1_2j2uc")
+demo_key = "cloth_demo"
+tier = 2
+fixed_bytes = 108747444
+bytes_per_pixel = 82.4022
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_sxbol"]
+script = ExtResource("1_2j2uc")
+demo_key = "cloth_demo"
+tier = 3
+fixed_bytes = 108747444
+bytes_per_pixel = 82.4022
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_falhl"]
+script = ExtResource("1_2j2uc")
+demo_key = "destruction_demo"
+fixed_bytes = 107192570
+bytes_per_pixel = 108.6063
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_1srqv"]
+script = ExtResource("1_2j2uc")
+demo_key = "destruction_demo"
+tier = 1
+fixed_bytes = 107877130
+bytes_per_pixel = 108.6063
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_mq8xw"]
+script = ExtResource("1_2j2uc")
+demo_key = "destruction_demo"
+tier = 2
+fixed_bytes = 108558522
+bytes_per_pixel = 108.6063
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_giiu2"]
+script = ExtResource("1_2j2uc")
+demo_key = "destruction_demo"
+tier = 3
+fixed_bytes = 109675594
+bytes_per_pixel = 108.6063
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_50inc"]
+script = ExtResource("1_2j2uc")
+demo_key = "explosion_demo"
+fixed_bytes = 673471960
+bytes_per_pixel = 110.2444
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_l2ca7"]
+script = ExtResource("1_2j2uc")
+demo_key = "fire_demo"
+fixed_bytes = 789542190
+bytes_per_pixel = 33.7738
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_ygqwh"]
+script = ExtResource("1_2j2uc")
+demo_key = "fire_demo"
+tier = 1
+fixed_bytes = 790677123
+bytes_per_pixel = 96.9393
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_33f8v"]
+script = ExtResource("1_2j2uc")
+demo_key = "fire_demo"
+tier = 2
+fixed_bytes = 788690186
+bytes_per_pixel = 118.6784
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_4hxlf"]
+script = ExtResource("1_2j2uc")
+demo_key = "fire_demo"
+tier = 3
+fixed_bytes = 1368515098
+bytes_per_pixel = 130.2007
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_o7b13"]
+script = ExtResource("1_2j2uc")
+demo_key = "fluid_demo"
+fixed_bytes = 222418315
+bytes_per_pixel = 138.3643
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_c2elm"]
+script = ExtResource("1_2j2uc")
+demo_key = "fluid_demo"
+tier = 1
+fixed_bytes = 234228448
+bytes_per_pixel = 149.3103
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_g547j"]
+script = ExtResource("1_2j2uc")
+demo_key = "fluid_demo"
+tier = 2
+fixed_bytes = 335611104
+bytes_per_pixel = 174.5147
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_xfhrl"]
+script = ExtResource("1_2j2uc")
+demo_key = "fluid_demo"
+tier = 3
+fixed_bytes = 514398262
+bytes_per_pixel = 209.8452
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_sr8d1"]
+script = ExtResource("1_2j2uc")
+demo_key = "fractal_3d_demo"
+fixed_bytes = 27973279
+bytes_per_pixel = 74.0809
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_qkhqv"]
+script = ExtResource("1_2j2uc")
+demo_key = "fractal_demo"
+fixed_bytes = 35379654
+bytes_per_pixel = 36.9777
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_5i4qe"]
+script = ExtResource("1_2j2uc")
+demo_key = "fractal_demo"
+tier = 1
+fixed_bytes = 36165744
+bytes_per_pixel = 36.9778
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_qxg5n"]
+script = ExtResource("1_2j2uc")
+demo_key = "fractal_demo"
+tier = 2
+fixed_bytes = 36165744
+bytes_per_pixel = 36.9778
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_w82h6"]
+script = ExtResource("1_2j2uc")
+demo_key = "fractal_demo"
+tier = 3
+fixed_bytes = 35379312
+bytes_per_pixel = 36.9778
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_wj4f4"]
+script = ExtResource("1_2j2uc")
+demo_key = "grass_demo"
+fixed_bytes = 142504840
+bytes_per_pixel = 141.6733
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_d3lx1"]
+script = ExtResource("1_2j2uc")
+demo_key = "grass_demo"
+tier = 1
+fixed_bytes = 185440856
+bytes_per_pixel = 141.6733
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_fcqoj"]
+script = ExtResource("1_2j2uc")
+demo_key = "grass_demo"
+tier = 2
+fixed_bytes = 207939672
+bytes_per_pixel = 141.6733
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_yuk5r"]
+script = ExtResource("1_2j2uc")
+demo_key = "grass_demo"
+tier = 3
+fixed_bytes = 225145944
+bytes_per_pixel = 141.6733
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_yucur"]
+script = ExtResource("1_2j2uc")
+demo_key = "mixwell_demo"
+fixed_bytes = 112757531
+bytes_per_pixel = 4.837
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_0k4tb"]
+script = ExtResource("1_2j2uc")
+demo_key = "mixwell_demo"
+tier = 1
+fixed_bytes = 150328496
+bytes_per_pixel = 26.4903
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_d7i5p"]
+script = ExtResource("1_2j2uc")
+demo_key = "mixwell_demo"
+tier = 2
+fixed_bytes = 98076763
+bytes_per_pixel = 83.187
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_mm8uv"]
+script = ExtResource("1_2j2uc")
+demo_key = "mixwell_demo"
+tier = 3
+fixed_bytes = 98076763
+bytes_per_pixel = 83.187
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_gegfp"]
+script = ExtResource("1_2j2uc")
+demo_key = "nbody_demo"
+fixed_bytes = 32793828
+bytes_per_pixel = 96.02
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_o0psw"]
+script = ExtResource("1_2j2uc")
+demo_key = "nbody_demo"
+tier = 1
+fixed_bytes = 66348260
+bytes_per_pixel = 96.02
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_pi0j1"]
+script = ExtResource("1_2j2uc")
+demo_key = "nbody_demo"
+tier = 2
+fixed_bytes = 204760292
+bytes_per_pixel = 96.02
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_j8et3"]
+script = ExtResource("1_2j2uc")
+demo_key = "nbody_demo"
+tier = 3
+fixed_bytes = 28075236
+bytes_per_pixel = 96.02
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_ekko8"]
+script = ExtResource("1_2j2uc")
+demo_key = "non_euclidean_demo"
+fixed_bytes = 781185166
+bytes_per_pixel = 144.9857
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_qqjnf"]
+script = ExtResource("1_2j2uc")
+demo_key = "non_euclidean_demo"
+tier = 1
+fixed_bytes = 832487102
+bytes_per_pixel = 144.9857
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_vwy3b"]
+script = ExtResource("1_2j2uc")
+demo_key = "non_euclidean_demo"
+tier = 2
+fixed_bytes = 894834510
+bytes_per_pixel = 144.9857
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_e6eoc"]
+script = ExtResource("1_2j2uc")
+demo_key = "non_euclidean_demo"
+tier = 3
+fixed_bytes = 922357598
+bytes_per_pixel = 144.9857
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_7xli3"]
+script = ExtResource("1_2j2uc")
+demo_key = "ocean_demo"
+fixed_bytes = 333524316
+bytes_per_pixel = 73.5933
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_7o2lj"]
+script = ExtResource("1_2j2uc")
+demo_key = "ocean_demo"
+tier = 1
+fixed_bytes = 485911900
+bytes_per_pixel = 73.5933
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_vxht3"]
+script = ExtResource("1_2j2uc")
+demo_key = "ocean_demo"
+tier = 2
+fixed_bytes = 1190419804
+bytes_per_pixel = 73.5933
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_emyex"]
+script = ExtResource("1_2j2uc")
+demo_key = "ocean_demo"
+tier = 3
+fixed_bytes = 1191468380
+bytes_per_pixel = 73.5933
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_plekn"]
+script = ExtResource("1_2j2uc")
+demo_key = "parallax_demo"
+fixed_bytes = 181731700
+bytes_per_pixel = 108.5589
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_glept"]
+script = ExtResource("1_2j2uc")
+demo_key = "parallax_demo"
+tier = 1
+fixed_bytes = 181731700
+bytes_per_pixel = 108.5589
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_1st81"]
+script = ExtResource("1_2j2uc")
+demo_key = "parallax_demo"
+tier = 2
+fixed_bytes = 181731700
+bytes_per_pixel = 108.5589
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_ocah8"]
+script = ExtResource("1_2j2uc")
+demo_key = "parallax_demo"
+tier = 3
+fixed_bytes = 181731700
+bytes_per_pixel = 108.5589
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_38d8c"]
+script = ExtResource("1_2j2uc")
+demo_key = "planet_demo"
+fixed_bytes = 98595450
+bytes_per_pixel = 100.0496
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_i3n7n"]
+script = ExtResource("1_2j2uc")
+demo_key = "planet_demo"
+tier = 1
+fixed_bytes = 113406586
+bytes_per_pixel = 100.0496
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_2ui8m"]
+script = ExtResource("1_2j2uc")
+demo_key = "planet_demo"
+tier = 2
+fixed_bytes = 170553978
+bytes_per_pixel = 100.0496
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_acb56"]
+script = ExtResource("1_2j2uc")
+demo_key = "planet_demo"
+tier = 3
+fixed_bytes = 371199546
+bytes_per_pixel = 100.0496
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_ipn43"]
+script = ExtResource("1_2j2uc")
+demo_key = "river_demo"
+fixed_bytes = 849703866
+bytes_per_pixel = 46.8719
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_dv0cr"]
+script = ExtResource("1_2j2uc")
+demo_key = "river_demo"
+tier = 1
+fixed_bytes = 866912430
+bytes_per_pixel = 104.1996
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_xf83x"]
+script = ExtResource("1_2j2uc")
+demo_key = "river_demo"
+tier = 2
+fixed_bytes = 899045096
+bytes_per_pixel = 153.7761
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_kb856"]
+script = ExtResource("1_2j2uc")
+demo_key = "river_demo"
+tier = 3
+fixed_bytes = 1148081258
+bytes_per_pixel = 464.9213
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_yhg5f"]
+script = ExtResource("1_2j2uc")
+demo_key = "smoke_demo"
+fixed_bytes = 209865395
+bytes_per_pixel = 57.7304
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_d5s6j"]
+script = ExtResource("1_2j2uc")
+demo_key = "smoke_demo"
+tier = 1
+fixed_bytes = 465613843
+bytes_per_pixel = 57.7304
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_u4b1o"]
+script = ExtResource("1_2j2uc")
+demo_key = "smoke_demo"
+tier = 2
+fixed_bytes = 597260819
+bytes_per_pixel = 84.357
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_ghjbv"]
+script = ExtResource("1_2j2uc")
+demo_key = "smoke_demo"
+tier = 3
+fixed_bytes = 823727066
+bytes_per_pixel = 99.9074
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_o8lyx"]
+script = ExtResource("1_2j2uc")
+demo_key = "softbody_demo"
+fixed_bytes = 99591967
+bytes_per_pixel = 68.5248
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_notwc"]
+script = ExtResource("1_2j2uc")
+demo_key = "softbody_demo"
+tier = 1
+fixed_bytes = 100552655
+bytes_per_pixel = 120.7515
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_2j2uc"]
+script = ExtResource("1_2j2uc")
+demo_key = "softbody_demo"
+tier = 2
+fixed_bytes = 104444660
+bytes_per_pixel = 170.5322
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_5du6i"]
+script = ExtResource("1_2j2uc")
+demo_key = "softbody_demo"
+tier = 3
+fixed_bytes = 111015284
+bytes_per_pixel = 170.5322
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_l3aiq"]
+script = ExtResource("1_2j2uc")
+demo_key = "ssr_demo"
+fixed_bytes = 707952404
+bytes_per_pixel = 161.7206
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_h7wee"]
+script = ExtResource("1_2j2uc")
+demo_key = "ssr_demo"
+tier = 1
+fixed_bytes = 707952404
+bytes_per_pixel = 161.7206
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_cp4j1"]
+script = ExtResource("1_2j2uc")
+demo_key = "ssr_demo"
+tier = 2
+fixed_bytes = 707952404
+bytes_per_pixel = 161.7206
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_3qq5a"]
+script = ExtResource("1_2j2uc")
+demo_key = "ssr_demo"
+tier = 3
+fixed_bytes = 707952404
+bytes_per_pixel = 161.7206
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_mnw2j"]
+script = ExtResource("1_2j2uc")
+demo_key = "terrain_demo"
+fixed_bytes = 123206826
+bytes_per_pixel = 108.7485
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_xrwni"]
+script = ExtResource("1_2j2uc")
+demo_key = "terrain_demo"
+tier = 1
+fixed_bytes = 146836650
+bytes_per_pixel = 108.7485
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_cqjsj"]
+script = ExtResource("1_2j2uc")
+demo_key = "terrain_demo"
+tier = 2
+fixed_bytes = 266448042
+bytes_per_pixel = 108.7485
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_qqnve"]
+script = ExtResource("1_2j2uc")
+demo_key = "terrain_demo"
+tier = 3
+fixed_bytes = 526494890
+bytes_per_pixel = 108.7485
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_18q5q"]
+script = ExtResource("1_2j2uc")
+demo_key = "tornado_demo"
+fixed_bytes = 119162746
+bytes_per_pixel = 99.5716
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_t3dim"]
+script = ExtResource("1_2j2uc")
+demo_key = "tornado_demo"
+tier = 1
+fixed_bytes = 121426458
+bytes_per_pixel = 99.5716
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_servt"]
+script = ExtResource("1_2j2uc")
+demo_key = "tornado_demo"
+tier = 2
+fixed_bytes = 124577402
+bytes_per_pixel = 99.5716
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_prkxd"]
+script = ExtResource("1_2j2uc")
+demo_key = "tornado_demo"
+tier = 3
+fixed_bytes = 130896186
+bytes_per_pixel = 99.5716
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_840sq"]
+script = ExtResource("1_2j2uc")
+demo_key = "wildfire_demo"
+fixed_bytes = 137807652
+bytes_per_pixel = 100.2867
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_ka78d"]
+script = ExtResource("1_2j2uc")
+demo_key = "wildfire_demo"
+tier = 1
+fixed_bytes = 180277252
+bytes_per_pixel = 100.2867
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_24fka"]
+script = ExtResource("1_2j2uc")
+demo_key = "wildfire_demo"
+tier = 2
+fixed_bytes = 180277252
+bytes_per_pixel = 100.2867
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[sub_resource type="Resource" id="Resource_p4eq1"]
+script = ExtResource("1_2j2uc")
+demo_key = "wildfire_demo"
+tier = 3
+fixed_bytes = 184960420
+bytes_per_pixel = 100.2867
+adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
+measured_on = "2026-11-17"
+
+[resource]
+script = ExtResource("2_5du6i")
+entries = Array[ExtResource("1_2j2uc")]([SubResource("Resource_yxlbf"), SubResource("Resource_pqr6f"), SubResource("Resource_we7mr"), SubResource("Resource_1lfbq"), SubResource("Resource_jd0jx"), SubResource("Resource_4ljiy"), SubResource("Resource_0uu2r"), SubResource("Resource_sxbol"), SubResource("Resource_falhl"), SubResource("Resource_1srqv"), SubResource("Resource_mq8xw"), SubResource("Resource_giiu2"), SubResource("Resource_50inc"), SubResource("Resource_l2ca7"), SubResource("Resource_ygqwh"), SubResource("Resource_33f8v"), SubResource("Resource_4hxlf"), SubResource("Resource_o7b13"), SubResource("Resource_c2elm"), SubResource("Resource_g547j"), SubResource("Resource_xfhrl"), SubResource("Resource_sr8d1"), SubResource("Resource_qkhqv"), SubResource("Resource_5i4qe"), SubResource("Resource_qxg5n"), SubResource("Resource_w82h6"), SubResource("Resource_wj4f4"), SubResource("Resource_d3lx1"), SubResource("Resource_fcqoj"), SubResource("Resource_yuk5r"), SubResource("Resource_yucur"), SubResource("Resource_0k4tb"), SubResource("Resource_d7i5p"), SubResource("Resource_mm8uv"), SubResource("Resource_gegfp"), SubResource("Resource_o0psw"), SubResource("Resource_pi0j1"), SubResource("Resource_j8et3"), SubResource("Resource_ekko8"), SubResource("Resource_qqjnf"), SubResource("Resource_vwy3b"), SubResource("Resource_e6eoc"), SubResource("Resource_7xli3"), SubResource("Resource_7o2lj"), SubResource("Resource_vxht3"), SubResource("Resource_emyex"), SubResource("Resource_plekn"), SubResource("Resource_glept"), SubResource("Resource_1st81"), SubResource("Resource_ocah8"), SubResource("Resource_38d8c"), SubResource("Resource_i3n7n"), SubResource("Resource_2ui8m"), SubResource("Resource_acb56"), SubResource("Resource_ipn43"), SubResource("Resource_dv0cr"), SubResource("Resource_xf83x"), SubResource("Resource_kb856"), SubResource("Resource_yhg5f"), SubResource("Resource_d5s6j"), SubResource("Resource_u4b1o"), SubResource("Resource_ghjbv"), SubResource("Resource_o8lyx"), SubResource("Resource_notwc"), SubResource("Resource_2j2uc"), SubResource("Resource_5du6i"), SubResource("Resource_l3aiq"), SubResource("Resource_h7wee"), SubResource("Resource_cp4j1"), SubResource("Resource_3qq5a"), SubResource("Resource_mnw2j"), SubResource("Resource_xrwni"), SubResource("Resource_cqjsj"), SubResource("Resource_qqnve"), SubResource("Resource_18q5q"), SubResource("Resource_t3dim"), SubResource("Resource_servt"), SubResource("Resource_prkxd"), SubResource("Resource_840sq"), SubResource("Resource_ka78d"), SubResource("Resource_24fka"), SubResource("Resource_p4eq1")])

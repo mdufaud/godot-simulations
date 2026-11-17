@@ -142,11 +142,16 @@ func _sync_global_tier(menu: SimMenu) -> void:
 func refresh_option(option: OptionButton) -> void:
 	if option == null:
 		return
+	var vram := VramBudget.query()
+	var manager := _manager()
+	var demo_key: String = str(manager.current_demo) if manager != null else ""
+	var window := option.get_window()
+	var window_size := window.size if window != null else Vector2i.ZERO
 	for i in option.item_count:
-		if i == requested and requested != effective:
-			option.set_item_text(i, label())
-		else:
-			option.set_item_text(i, _tier_names[i])
+		var text: String = label() if i == requested and requested != effective else _tier_names[i]
+		if vram.exceeds(demo_key, i, window_size):
+			text += "  ⚠ VRAM"
+		option.set_item_text(i, text)
 
 
 func _apply_tier(persist: bool) -> void:

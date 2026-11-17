@@ -272,6 +272,18 @@ static func demo_scene(demo_name: String) -> String:
 	return ""
 
 
+## Settings key of the demo's quality tier; absent from settings for a demo without
+## a quality profile.
+static func quality_key(demo_name: String) -> String:
+	return demo_name.trim_suffix("_demo") + QUALITY_KEY_SUFFIX
+
+
+## Requested quality tier of the demo, or -1 when it has no quality profile.
+func demo_quality_tier(demo_name: String) -> int:
+	var key := quality_key(demo_name)
+	return int(settings[key]) if settings.has(key) else -1
+
+
 func load_demo(demo_name: String) -> void:
 	if _loading_layer.visible:
 		return
