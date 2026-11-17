@@ -11,23 +11,27 @@ extends Node3D
 @onready var _post_process: ColorRect = $PostProcess/ColorRect
 @onready var _viewport := ViewportGuard.attach(self)
 
-const FRACTAL_NAMES := ["Apollonian", "Menger infini", "Kleinian de Jos Leys"]
+const FRACTAL_NAMES := ["Apollonian", "Menger infini", "Kleinian de Jos Leys", "Mandelbox", "Amazing Surface"]
 const PALETTE_NAMES := ["Nacre", "Rainbow", "Fire", "Ocean", "Gold"]
 const QUALITY_PROFILE_NAMES := ["Quality · 30 FPS", "Balanced · 45 FPS", "Performance · 60 FPS"]
 const QUALITY_PROFILES := [
-	{"target_fps": 30.0, "start_scales": [0.75, 0.75, 0.55], "scale_floors": [0.6, 0.65, 0.45], "step_floors": [200, 140, 480], "iteration_floors": [10, 6, 20], "ao_samples": 3, "pixel_tolerance": 0.18},
-	{"target_fps": 45.0, "start_scales": [0.75, 0.75, 0.45], "scale_floors": [0.5, 0.55, 0.4], "step_floors": [160, 120, 420], "iteration_floors": [9, 5, 18], "ao_samples": 2, "pixel_tolerance": 0.22},
-	{"target_fps": 60.0, "start_scales": [0.75, 0.75, 0.4], "scale_floors": [0.45, 0.45, 0.4], "step_floors": [120, 100, 380], "iteration_floors": [8, 5, 16], "ao_samples": 1, "pixel_tolerance": 0.28},
+	{"target_fps": 30.0, "start_scales": [0.75, 0.75, 0.55, 0.6, 0.6], "scale_floors": [0.6, 0.65, 0.45, 0.5, 0.5], "step_floors": [200, 140, 480, 200, 200], "iteration_floors": [10, 6, 20, 8, 24], "ao_samples": 3, "pixel_tolerance": 0.18},
+	{"target_fps": 45.0, "start_scales": [0.75, 0.75, 0.45, 0.55, 0.55], "scale_floors": [0.5, 0.55, 0.4, 0.45, 0.45], "step_floors": [160, 120, 420, 160, 160], "iteration_floors": [9, 5, 18, 7, 22], "ao_samples": 2, "pixel_tolerance": 0.22},
+	{"target_fps": 60.0, "start_scales": [0.75, 0.75, 0.4, 0.5, 0.5], "scale_floors": [0.45, 0.45, 0.4, 0.4, 0.4], "step_floors": [120, 100, 380, 120, 120], "iteration_floors": [8, 5, 16, 6, 20], "ao_samples": 1, "pixel_tolerance": 0.28},
 ]
 ## Iterations the shader may add past the preset count where their features
 ## are larger than a pixel (its per-fractal loop bounds cap the total).
 const DETAIL_ITERATIONS := 64
+## Param group of the Mandelbox-only fixed radius; the groups listed show for their fractal and these.
+const GROUP_MBOX_FIXED := 5
+const GROUP_FRACTALS := {3: [3, 4], GROUP_MBOX_FIXED: [3]}
 const QUALITY_WARMUP_FRAMES := 120
 const QUALITY_INTERVAL := 0.25
 const QUALITY_RECOVERY_DELAY := 1.5
 
 # Shader-uniform-keyed parameter state. Keys match uniform names exactly and are
-# also read by FractalDE.evaluate (extra keys ignored). Vector3 for vec3 uniforms.
+# also read by FractalDE.evaluate (extra keys ignored). The Amazing Surface shares the
+# mbox_* keys; its rotation is set by the mbox_rot_*_deg angles. Vector3 for vec3 uniforms.
 const BASE_PARAMS := {
 	"fractal_type": 0,
 	"iterations": 12,
@@ -40,6 +44,15 @@ const BASE_PARAMS := {
 	"klein_i": 0.0112785606117658,
 	"klein_box_x": 1.0,
 	"klein_box_z": 1.0,
+	"mbox_scale": -1.5,
+	"mbox_min_scale": FractalDE.MBOX_MIN_SCALE,
+	"mbox_fold_limit": 1.0,
+	"mbox_min_radius": 0.5,
+	"mbox_fixed_radius": 1.0,
+	"mbox_rot_x_deg": 0.0,
+	"mbox_rot_y_deg": 0.0,
+	"mbox_rot_z_deg": 0.0,
+	"mbox_rotation": Basis.IDENTITY,
 	"palette": 0,
 	"color_speed": 0.3,
 	"color_offset": 0.0,
@@ -62,6 +75,16 @@ const PRESETS := {
 		{"name": "Labyrinthe", "klein_r": 1.95859103011179, "klein_i": 0.0112785606117658, "klein_box_x": 1.0, "klein_box_z": 1.0, "iterations": 32, "max_steps": 1000, "max_dist": 30.0, "palette": 1, "cam": Vector3(0.5, 1.0, 0.5)},
 		{"name": "Hippocampe", "klein_r": 1.89, "klein_i": 0.1, "klein_box_x": 0.8089, "klein_box_z": 0.68, "iterations": 32, "max_steps": 1000, "max_dist": 30.0, "palette": 0, "cam": Vector3(0.4, 1.0, 0.3)},
 		{"name": "Organique", "klein_r": 1.84, "klein_i": 0.18, "klein_box_x": 0.55, "klein_box_z": 1.45, "iterations": 32, "max_steps": 1000, "max_dist": 30.0, "palette": 0, "cam": Vector3(0.3, 0.92, 0.25)},
+	],
+	3: [
+		{"name": "Classic", "mbox_scale": -1.5, "mbox_fold_limit": 1.0, "mbox_min_radius": 0.5, "mbox_fixed_radius": 1.0, "iterations": 12, "max_steps": 400, "max_dist": 60.0, "palette": 1, "cam": Vector3(-4.8, 4.0, 5.7), "yaw": -40.0, "pitch": -28.0},
+		{"name": "Box city", "mbox_scale": 2.0, "mbox_fold_limit": 1.0, "mbox_min_radius": 0.5, "mbox_fixed_radius": 1.0, "iterations": 12, "max_steps": 400, "max_dist": 60.0, "palette": 3, "cam": Vector3(-12.5, 10.3, 14.9), "yaw": -40.0, "pitch": -28.0},
+		{"name": "Folded", "mbox_scale": -2.0, "mbox_fold_limit": 1.0, "mbox_min_radius": 0.5, "mbox_fixed_radius": 1.0, "iterations": 12, "max_steps": 400, "max_dist": 60.0, "palette": 2, "cam": Vector3(-4.5, 3.7, 5.4), "yaw": -40.0, "pitch": -28.0},
+	],
+	4: [
+		{"name": "Flyover", "mbox_scale": 1.15, "mbox_fold_limit": 1.0, "mbox_min_radius": 0.7, "mbox_rot_x_deg": 25.0, "mbox_rot_y_deg": 0.0, "mbox_rot_z_deg": 25.0, "iterations": 32, "max_steps": 500, "max_dist": 60.0, "palette": 2, "cam": Vector3(-3.0, 0.8, 1.5), "yaw": -30.0, "pitch": -9.0},
+		{"name": "Craters", "mbox_scale": 1.15, "mbox_fold_limit": 1.0, "mbox_min_radius": 0.7, "mbox_rot_x_deg": 30.0, "mbox_rot_y_deg": 0.0, "mbox_rot_z_deg": -30.0, "iterations": 32, "max_steps": 500, "max_dist": 60.0, "palette": 2, "cam": Vector3(-6.0, 3.0, 6.0), "yaw": -40.0, "pitch": -18.0},
+		{"name": "Dunes", "mbox_scale": 1.1, "mbox_fold_limit": 1.0, "mbox_min_radius": 0.7, "mbox_rot_x_deg": -25.0, "mbox_rot_y_deg": 0.0, "mbox_rot_z_deg": 25.0, "iterations": 32, "max_steps": 500, "max_dist": 60.0, "palette": 4, "cam": Vector3(-0.5, 1.2, 3.5), "yaw": 0.0, "pitch": -12.0},
 	],
 }
 
@@ -269,12 +292,35 @@ func _build_param_groups() -> void:
 	_menu.end_group()
 	_param_groups[2] = g2
 
+	var g3 := _menu.add_group()
+	_sliders["mbox_scale"] = _menu.add_slider("Scale", -3.0, 3.0, _params["mbox_scale"], _set_mbox_scale)
+	_sliders["mbox_fold_limit"] = _menu.add_slider("Fold limit", 0.2, 2.0, _params["mbox_fold_limit"], func(v: float) -> void: _set_param("mbox_fold_limit", v))
+	_sliders["mbox_min_radius"] = _menu.add_slider("Min radius", 0.1, 0.95, _params["mbox_min_radius"], func(v: float) -> void: _set_param("mbox_min_radius", v))
+	_menu.end_group()
+	_param_groups[3] = g3
+
+	var g_fixed := _menu.add_group()
+	_sliders["mbox_fixed_radius"] = _menu.add_slider("Fixed radius", 1.0, 2.0, _params["mbox_fixed_radius"], func(v: float) -> void: _set_param("mbox_fixed_radius", v))
+	_menu.end_group()
+	_param_groups[GROUP_MBOX_FIXED] = g_fixed
+
+	var g4 := _menu.add_group()
+	for axis in ["x", "y", "z"]:
+		var key := "mbox_rot_%s_deg" % axis
+		_sliders[key] = _menu.add_slider("Rotation %s" % axis.to_upper(), -180.0, 180.0, _params[key], func(v: float) -> void: _set_param(key, v))
+	_menu.end_group()
+	_param_groups[4] = g4
+
 
 func _select_fractal(idx: int) -> void:
 	_cache_quality()
+	_reference.force_absolute = false
 	_params["fractal_type"] = idx
+	var amazing := idx == 4
+	_set_slider_range("mbox_scale", FractalDE.AMAZING_MIN_SCALE if amazing else -3.0, FractalDE.AMAZING_MAX_SCALE if amazing else 3.0)
+	_set_slider_range("mbox_min_radius", FractalDE.AMAZING_MIN_RADIUS if amazing else 0.1, FractalDE.AMAZING_MAX_RADIUS if amazing else 0.95)
 	for key in _param_groups:
-		(_param_groups[key] as Control).visible = (key == idx)
+		(_param_groups[key] as Control).visible = idx in GROUP_FRACTALS.get(key, [key])
 
 	_preset_option.clear()
 	var list: Array = PRESETS[idx]
@@ -283,6 +329,13 @@ func _select_fractal(idx: int) -> void:
 	_preset_index = 0
 	_preset_option.select(0)
 	_apply_preset(list[0])
+
+
+func _set_slider_range(key: String, low: float, high: float) -> void:
+	var slider := _sliders[key] as HSlider
+	slider.step = (high - low) / 100.0
+	slider.min_value = low
+	slider.max_value = high
 
 
 func _on_preset_selected(idx: int) -> void:
@@ -300,7 +353,7 @@ func _on_palette_selected(idx: int) -> void:
 func _apply_preset(preset: Dictionary) -> void:
 	_applying_preset = true
 	for key in preset:
-		if key == "cam" or key == "name":
+		if key == "cam" or key == "name" or key == "yaw" or key == "pitch":
 			continue
 		if _sliders.has(key):
 			(_sliders[key] as HSlider).value = preset[key]   # drives cb -> _params + label
@@ -309,11 +362,56 @@ func _apply_preset(preset: Dictionary) -> void:
 	if preset.has("palette"):
 		_palette_option.select(int(preset["palette"]))
 	var cam: Vector3 = preset.get("cam", Vector3(0, 0, 3))
-	_camera.set_pose(cam, 0.0, 0.0)
+	_camera.set_pose(cam, float(preset.get("yaw", 0.0)), float(preset.get("pitch", 0.0)))
 	_packing_center = float(_params["apollonian_scale"])
 	_applying_preset = false
 	_reset_effective_quality()
 	_push()
+
+
+func set_capture_scene(index: int) -> void:
+	var fractal := clampi(index, 0, FRACTAL_NAMES.size() - 1)
+	_fractal_option.select(fractal)
+	_select_fractal(fractal)
+
+
+func apply_preset(index: int) -> void:
+	var list: Array = PRESETS[_params["fractal_type"]]
+	var preset := clampi(index, 0, list.size() - 1)
+	_preset_option.select(preset)
+	_on_preset_selected(preset)
+
+
+## Capture overrides. zoom_m: march the current view ray to the surface with the
+## float64 estimator and put the camera that far from it, facing it.
+## mbox_force_absolute: 1 iterates the Mandelbox from the absolute point (A/B).
+func set_capture_params(overrides: Dictionary) -> void:
+	if overrides.has("mbox_force_absolute"):
+		_reference.force_absolute = float(overrides["mbox_force_absolute"]) > 0.5
+	if overrides.has("zoom_m"):
+		_zoom_to_surface(float(overrides["zoom_m"]))
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+
+func _zoom_to_surface(zoom_m: float) -> void:
+	var basis := Basis.from_euler(Vector3(deg_to_rad(_camera.pitch), deg_to_rad(_camera.yaw), 0.0))
+	var dir := basis * Vector3.FORWARD
+	var origin := _camera.precise_position.duplicate()
+	var max_dist: float = _params["max_dist"]
+	var t := 0.0
+	for i in 20000:
+		var dist := FractalDE.evaluate_at(origin[0] + dir.x * t, origin[1] + dir.y * t,
+			origin[2] + dir.z * t, _params)
+		if dist < 0.02 * zoom_m:
+			t -= zoom_m
+			_camera.set_precise_pose(origin[0] + dir.x * t, origin[1] + dir.y * t,
+				origin[2] + dir.z * t, _camera.yaw, _camera.pitch)
+			return
+		t += 0.5 * dist
+		if t > max_dist:
+			break
+	push_error("zoom_m: the view ray does not reach a surface")
 
 
 # --- Parameter push ------------------------------------------------------------
@@ -323,6 +421,14 @@ func _set_param(key: String, value: Variant) -> void:
 	if not _applying_preset and (key == "iterations" or key == "max_steps"):
 		_reset_effective_quality(true)
 	_push()
+
+
+func _set_mbox_scale(value: float) -> void:
+	var clamped := FractalDE.mbox_clamp_scale(value, int(_params["fractal_type"]) == 4)
+	if clamped != value:
+		(_sliders["mbox_scale"] as HSlider).value = clamped
+		return
+	_set_param("mbox_scale", value)
 
 
 func _set_packing(value: float) -> void:
@@ -359,6 +465,8 @@ func _set_fov(v: float) -> void:
 
 
 func _push() -> void:
+	_params["mbox_rotation"] = FractalDE.amazing_rotation(_params["mbox_rot_x_deg"],
+		_params["mbox_rot_y_deg"], _params["mbox_rot_z_deg"])
 	_renderer.push_params(_params)
 	_apply_effective_quality()
 

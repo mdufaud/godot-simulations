@@ -16,6 +16,10 @@ namespace Math = godot::Math;
 constexpr int64_t apollonian_max_iterations = 64;
 constexpr int64_t menger_max_iterations = 26;
 constexpr int64_t klein_max_iterations = 64;
+constexpr int64_t mbox_max_iterations = 64;
+constexpr double mbox_bailout_r2 = 1e4;
+constexpr double mbox_min_scale = 1.05;
+constexpr double unfolded_limit = 1e30;
 constexpr double cycle_epsilon2 = 1e-10;
 constexpr double splitter = 134217729.0;
 constexpr double orbit_escape2 = 1.0e10;
@@ -137,6 +141,79 @@ double jos_kleinian(double x, double y, double z, int64_t iterations, double a, 
     return Math::min(top, 0.3) / Math::max(df, 2.0);
 }
 
+double mandelbox(double x,
+                 double y,
+                 double z,
+                 int64_t iterations,
+                 double scale,
+                 double fold_limit,
+                 double min_radius,
+                 double fixed_radius,
+                 const godot::PackedFloat64Array &rotation)
+{
+    const double px = x;
+    const double py = y;
+    const double pz = z;
+    double dr = 1.0;
+    const double m2 = min_radius * min_radius;
+    const double f2 = fixed_radius * fixed_radius;
+    const int64_t total = Math::min(iterations, mbox_max_iterations);
+    scale = Math::max(std::abs(scale), mbox_min_scale) * (scale < 0.0 ? -1.0 : 1.0);
+    bool second = false;
+    double dist_first = 0.0;
+    double blend = 1.0;
+    const bool amazing = rotation.size() >= 9;
+    const double limit_y = amazing ? unfolded_limit : fold_limit;
+
+    for (int64_t i = 0; i < total; ++i)
+    {
+        x = Math::clamp(x, -fold_limit, fold_limit) * 2.0 - x;
+        y = Math::clamp(y, -limit_y, limit_y) * 2.0 - y;
+        z = Math::clamp(z, -fold_limit, fold_limit) * 2.0 - z;
+        const double r2 = x * x + y * y + z * z;
+        double k = 1.0;
+        if (r2 < m2)
+            k = f2 / m2;
+        else if (r2 < f2)
+            k = f2 / r2;
+        x *= k;
+        y *= k;
+        z *= k;
+        dr *= k;
+        if (amazing)
+        {
+            const double sx = scale * x;
+            const double sy = scale * y;
+            const double sz = scale * z;
+            x = rotation[0] * sx + rotation[1] * sy + rotation[2] * sz + pz;
+            y = rotation[3] * sx + rotation[4] * sy + rotation[5] * sz + py;
+            z = rotation[6] * sx + rotation[7] * sy + rotation[8] * sz + px;
+        }
+        else
+        {
+            x = scale * x + px;
+            y = scale * y + py;
+            z = scale * z + pz;
+        }
+        dr = dr * std::abs(scale) + 1.0;
+        if (x * x + y * y + z * z > mbox_bailout_r2)
+        {
+            if (second)
+                break;
+            const double radius = std::sqrt(x * x + y * y + z * z);
+            dist_first = radius / std::abs(dr);
+            blend = Math::clamp((radius / std::sqrt(mbox_bailout_r2) - 1.0) / (0.5 * (std::abs(scale) - 1.0)),
+                                0.0,
+                                1.0);
+            if (blend >= 1.0)
+                break;
+            second = true;
+        }
+    }
+    const double dist = std::sqrt(x * x + y * y + z * z) / std::abs(dr);
+    return second ? dist + (dist_first - dist) * blend : dist;
+}
+
 } // namespace
 
 void FractalKernels::_bind_methods()
@@ -152,7 +229,12 @@ void FractalKernels::_bind_methods()
                                                 "klein_r",
                                                 "klein_i",
                                                 "klein_box_x",
-                                                "klein_box_z"),
+                                                "klein_box_z",
+                                                "mbox_scale",
+                                                "mbox_fold_limit",
+                                                "mbox_min_radius",
+                                                "mbox_fixed_radius",
+                                                "mbox_rotation"),
                                 &FractalKernels::evaluate_at);
     godot::ClassDB::bind_method(godot::D_METHOD("orbit", "step", "z0", "c", "count"), &FractalKernels::orbit);
 }
@@ -167,7 +249,12 @@ double FractalKernels::evaluate_at(double x,
                                    double klein_r,
                                    double klein_i,
                                    double klein_box_x,
-                                   double klein_box_z) const
+                                   double klein_box_z,
+                                   double mbox_scale,
+                                   double mbox_fold_limit,
+                                   double mbox_min_radius,
+                                   double mbox_fixed_radius,
+                                   const godot::PackedFloat64Array &mbox_rotation) const
 {
     switch (fractal_type)
     {
@@ -175,7 +262,7 @@ double FractalKernels::evaluate_at(double x,
             return apollonian(x, y, z, iterations, detail_iterations, apollonian_scale);
         case 1:
             return menger(x, y, z, iterations + detail_iterations);
-        default:
+        case 2:
             return jos_kleinian(x,
                                 y,
                                 z,
@@ -184,6 +271,16 @@ double FractalKernels::evaluate_at(double x,
                                 klein_i,
                                 klein_box_x,
                                 klein_box_z);
+        default:
+            return mandelbox(x,
+                             y,
+                             z,
+                             iterations + detail_iterations,
+                             mbox_scale,
+                             mbox_fold_limit,
+                             mbox_min_radius,
+                             mbox_fixed_radius,
+                             mbox_rotation);
     }
 }
 

@@ -7,7 +7,9 @@ const Controller := preload("res://scripts/demos/fractal_3d_controller.gd")
 
 const DT := 1.0 / 60.0
 const FRAMES := 600
-const LOOKS: Array[Vector2] = [Vector2(0.0, 0.0), Vector2(-39.0, -17.5)]  # yaw, pitch
+## (yaw, pitch) offsets from the preset's own view; VIEW_OFFSETS when it sets yaw/pitch.
+const AXIS_OFFSETS: Array[Vector2] = [Vector2(0.0, 0.0), Vector2(-39.0, -17.5)]
+const VIEW_OFFSETS: Array[Vector2] = [Vector2(0.0, 0.0), Vector2(-6.0, -4.0), Vector2(6.0, -4.0)]
 ## Frame-to-frame speed change, in decades, counted as a lurch.
 const LURCH_DECADES := 0.15
 const MAX_LURCH_RATIO := 0.01
@@ -38,7 +40,12 @@ func _run() -> void:
 			for key in preset:
 				_params[key] = preset[key]
 			_params["fractal_type"] = fractal_type
-			for look in LOOKS:
+			_params["mbox_rotation"] = FractalDEScript.amazing_rotation(_params["mbox_rot_x_deg"],
+				_params["mbox_rot_y_deg"], _params["mbox_rot_z_deg"])
+			var base := Vector2(float(preset.get("yaw", 0.0)), float(preset.get("pitch", 0.0)))
+			var oriented := preset.has("yaw") or preset.has("pitch")
+			for offset in (VIEW_OFFSETS if oriented else AXIS_OFFSETS):
+				var look := base + offset
 				var result := _fly(str(preset["name"]), preset["cam"], look)
 				lurches += result.x
 				frames += result.y

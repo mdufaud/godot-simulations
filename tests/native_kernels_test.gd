@@ -121,7 +121,7 @@ func _test_pressure() -> void:
 
 
 func _test_fractal() -> void:
-	for fractal_type in 3:
+	for fractal_type in 5:
 		for _case in 200:
 			_check_identical(FRACTAL, &"evaluate", [_random_vector(2.0), {
 				fractal_type = fractal_type,
@@ -132,6 +132,12 @@ func _test_fractal() -> void:
 				klein_i = _rng.randf_range(-0.05, 0.05),
 				klein_box_x = _rng.randf_range(0.8, 1.2),
 				klein_box_z = _rng.randf_range(0.8, 1.2),
+				mbox_scale = _rng.randf_range(1.2, 3.0) * (1.0 if _rng.randf() < 0.5 else -1.0),
+				mbox_fold_limit = _rng.randf_range(0.6, 1.4),
+				mbox_min_radius = _rng.randf_range(0.2, 0.9),
+				mbox_fixed_radius = _rng.randf_range(1.0, 1.6),
+				mbox_rotation = FRACTAL.amazing_rotation(_rng.randf_range(-180.0, 180.0),
+					_rng.randf_range(-180.0, 180.0), _rng.randf_range(-180.0, 180.0)),
 			}])
 
 

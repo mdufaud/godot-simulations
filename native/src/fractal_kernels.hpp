@@ -26,7 +26,12 @@ public:
                                      double klein_r,
                                      double klein_i,
                                      double klein_box_x,
-                                     double klein_box_z) const;
+                                     double klein_box_z,
+                                     double mbox_scale,
+                                     double mbox_fold_limit,
+                                     double mbox_min_radius,
+                                     double mbox_fixed_radius,
+                                     const godot::PackedFloat64Array &mbox_rotation) const;
 
     // z0 and c are (x hi, x lo, y hi, y lo) double-doubles.
     [[nodiscard]] godot::PackedFloat32Array orbit(int64_t step,
