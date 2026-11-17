@@ -32,9 +32,8 @@ void main() {
 		}
 		vec3 half_p = p;
 		vec3 half_col = col;
-		march_map(velocity_field[0], velocity_field[1], velocity_field[2], half_p, half_col, 0.5 * h);
+		march_map_mid(velocity_field[0], velocity_field[1], velocity_field[2], p, col, h, half_p, half_col);
 		float impulse = pc.sim.x * dot(half_col, force_at(half_p));
-		march_map(velocity_field[0], velocity_field[1], velocity_field[2], p, col, h);
 		if (a == 0) {
 			imageStore(phi[0], t, vec4(p, 0.0));
 			imageStore(jacobian[0], t, vec4(col, 0.0));

@@ -15,7 +15,8 @@ uniform sampler3D rest1_tex : filter_linear, repeat_disable;
 uniform sampler3D rest2_tex : filter_linear, repeat_disable;
 // The lattices have one texel per few cells and may overhang the grid.
 uniform vec3 rest_uv_scale = vec3(1.0);
-uniform float detail_erosion = 0.0;
+// Density removed at the noise trough (the most a sample loses); 0 disables the detail.
+uniform float detail_threshold_density = 0.0;
 uniform float detail_wavelength_m = 0.6;
 uniform sampler2D depth_texture : hint_depth_texture, filter_nearest;
 uniform sampler2D jitter_noise : filter_nearest, repeat_enable;
@@ -49,8 +50,11 @@ const bool CUBIC_FILTER = true;
 const bool JITTER = true;
 const float CUBIC_MIN_DENSITY = 1e-4;
 const float CUBIC_MIN_TRANSMITTANCE = 0.02;
-// Erosion only acts on thin smoke; at this density it has faded out.
-const float DETAIL_DENSITY_MAX = 8.0;
+// The remap fades out between these multiples of the threshold density.
+const float DETAIL_FADE_LO = 2.0;
+const float DETAIL_FADE_HI = 6.0;
+// Largest share of the local density the noise may remove (above 1 cuts holes).
+const float DETAIL_RELATIVE_MAX = 1.7;
 
 vec3 detail_gradient(vec3 cell) {
 	uvec3 v = uvec3(ivec3(floor(cell)) + 32768);
@@ -116,6 +120,28 @@ float detail_carve(vec3 p, vec3 d1, vec3 d2, vec2 w, float ds) {
 		n += w.y * detail_signed(p + d2, ds);
 	}
 	return clamp(n / norm, -1.0, 1.0);
+}
+
+// The carve value is close to Gaussian (std DETAIL_NOISE_STD, measured on the lattices at
+// every tier's step); its normal CDF turns it into a level uniform on [0, 1], which
+// threshold_remap's mean relies on. tanh form of the normal CDF, error under 2e-3.
+const float DETAIL_NOISE_STD = 0.205;
+
+float detail_level(float carve) {
+	float z = -carve / DETAIL_NOISE_STD;
+	return 0.5 + 0.5 * tanh(0.7978846 * (z + 0.044715 * z * z * z));
+}
+
+// Subtractive threshold: a level in [0, t_eff] is taken off the density and the
+// rest scaled so the mean over the uniform level is the raw density. t_eff is capped at
+// DETAIL_RELATIVE_MAX of the density: thin haze is cut into holes (1 - 1 / MAX of it
+// vanishes, the survivors reach 2 * MAX times the raw density; the rescale is not capped
+// or the mean would drop) but not into detached flakes; a thick edge loses up to t_max and breaks into filaments. The mean
+// is unchanged, so smoke_light.comp can keep reading the raw density.
+float threshold_remap(float rho, float level, float t_max) {
+	float t_eff = min(t_max, DETAIL_RELATIVE_MAX * rho);
+	float mean_cut = t_eff <= rho ? rho - 0.5 * t_eff : rho * rho / (2.0 * t_eff);
+	return max(rho - level * t_eff, 0.0) * rho / mean_cut;
 }
 
 varying vec3 pos_obj;
@@ -216,14 +242,15 @@ void fragment() {
 		} else if (smoky) {
 			raw_dye = texture(dye_tex, uvw).rgb;
 		}
-		float carve = 1.0;
-		if (detail_erosion > 0.0 && smoky && raw_density < DETAIL_DENSITY_MAX) {
+		float shaped = raw_density;
+		if (detail_threshold_density > 0.0 && smoky && raw_density < DETAIL_FADE_HI * detail_threshold_density) {
 			vec4 r1 = texture(rest1_tex, uvw * rest_uv_scale);
 			vec4 r2 = texture(rest2_tex, uvw * rest_uv_scale);
-			float crest = smoothstep(-0.6, 0.6, detail_carve(p, r1.xyz, r2.xyz, vec2(r1.w, r2.w), ds));
-			carve = 1.0 - detail_erosion * (1.0 - crest) * (1.0 - smoothstep(0.0, DETAIL_DENSITY_MAX, raw_density));
+			float trough = detail_level(detail_carve(p, r1.xyz, r2.xyz, vec2(r1.w, r2.w), ds));
+			float cut = threshold_remap(raw_density, trough, detail_threshold_density);
+			shaped = mix(cut, raw_density, smoothstep(DETAIL_FADE_LO, DETAIL_FADE_HI, raw_density / detail_threshold_density));
 		}
-		float density = raw_density * carve * smoothstep(0.0, edge_fade_m, edge);
+		float density = shaped * smoothstep(0.0, edge_fade_m, edge);
 		if (density > 1e-4) {
 			vec3 albedo = tint * clamp(raw_dye / raw_density, 0.0, 1.0);
 			float absorbed = 1.0 - exp(-extinction_per_m * density * ds);

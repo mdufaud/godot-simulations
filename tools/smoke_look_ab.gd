@@ -27,6 +27,7 @@ var _ds := 0
 var _budget := 0
 var _vort := -1.0
 var _clip := 0
+var _thr := -1.0
 var _label := "ab"
 var _out := "tmp/p3/smoke"
 var _variants := PackedStringArray(["base", "new"])
@@ -47,6 +48,7 @@ func _initialize() -> void:
 			"budget": _budget = int(split[1])
 			"vort": _vort = float(split[1])
 			"clip": _clip = int(split[1])
+			"thr": _thr = float(split[1])
 			"label": _label = split[1]
 			"out": _out = split[1]
 			"variants": _variants = split[1].split(",")
@@ -93,17 +95,19 @@ func _run() -> void:
 	var config: SmokeConfig = _demo.solver.config
 	var tier_march := config.march_step_cells
 	var tier_detail := config.detail_erosion_fraction
+	var tier_thr := config.detail_threshold_per_m if _thr < 0.0 else _thr
 	var tier_scale := root.scaling_3d_scale
 	var tier_mode := root.scaling_3d_mode
 	print("LOOKAB INFO adapter=\"%s\" tier=%d preset=%d grid=%s cell_m=%.4f light_ds=%d march=%.2f scale=%.2f mode=%d msaa=%d" % [
 		RenderingServer.get_video_adapter_name(), _tier, _preset, str(_demo.solver.grid_dims()),
 		config.cell_size_m(), config.light_downsample, tier_march, tier_scale, int(tier_mode),
 		int(root.msaa_3d)])
-	_pick_crops()
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://" + _out))
+	_pick_crops()
 	for variant in _variants:
 		config.march_step_cells = tier_march
 		config.detail_erosion_fraction = tier_detail
+		config.detail_threshold_per_m = tier_thr
 		_demo.set_render_scale(tier_scale)
 		root.scaling_3d_mode = tier_mode
 		root.scaling_3d_scale = tier_scale
@@ -141,6 +145,9 @@ func _apply_variant(variant: String, tier_march: float) -> void:
 		_demo.set_render_scale(1.0)
 		root.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 		root.scaling_3d_scale = 1.0
+	if is_base:
+		_demo.solver.config.detail_threshold_per_m = 0.0
+		_demo.volume.material.set_shader_parameter("detail_erosion", _demo.solver.config.detail_erosion_fraction)
 	var shader := Shader.new()
 	shader.code = code
 	_demo.volume.material.shader = shader
@@ -153,6 +160,10 @@ func _pick_crops() -> void:
 	var light := solver.read_field("light")
 	var light_dims: Vector3i = solver.config.light_dims()
 	var ds: int = solver.config.light_downsample
+	var dump := FileAccess.open(ProjectSettings.globalize_path("res://%s/%s_scalar.f32" % [_out, _label]), FileAccess.WRITE)
+	if dump != null:
+		dump.store_buffer(field.to_byte_array())
+		dump.close()
 	var peak := 0.0
 	for i in range(0, field.size(), 2):
 		peak = maxf(peak, field[i])

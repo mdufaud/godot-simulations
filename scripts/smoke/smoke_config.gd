@@ -25,9 +25,12 @@ class_name SmokeConfig extends Resource
 @export var flow_maps := false
 
 @export_group("Detail")
-## Share of the thin smoke that sub-cell noise carved by the flow may remove;
-## 0 leaves the detail lattices unallocated.
+## Scales the detail threshold; 0 leaves the detail lattices unallocated.
 @export_range(0.0, 1.0, 0.01) var detail_erosion_fraction := 0.85
+## Extinction that flow-carried noise subtracts from the smoke at its deepest trough
+## (times detail_erosion_fraction): thin edges break into filaments, thick cores keep
+## their mean.
+@export_range(0.0, 20.0, 0.05) var detail_threshold_per_m := 4.0
 ## Wavelength of the coarsest noise octave; the march step floors it.
 @export_range(0.05, 4.0, 0.01) var detail_wavelength_m := 0.4
 ## Period of the two detail lattices; each resets once per period, half a period apart.
@@ -73,6 +76,8 @@ func validate() -> String:
 		return "decay rates must not be negative"
 	if detail_wavelength_m <= 0.0 or detail_period_s <= 0.0:
 		return "detail wavelength and period must be positive"
+	if detail_threshold_per_m < 0.0:
+		return "detail_threshold_per_m must not be negative"
 	if extinction_per_m < 0.0:
 		return "extinction_per_m must not be negative"
 	if scattering_albedo < 0.0 or scattering_albedo > 1.0:
@@ -99,6 +104,11 @@ func grid_dims() -> Vector3i:
 ## Size the grid actually covers (whole cells), from domain_origin_m.
 func grid_extent_m() -> Vector3:
 	return Vector3(grid_dims()) * cell_size_m()
+
+
+## Density the detail noise removes at its deepest trough.
+func detail_threshold_density() -> float:
+	return detail_erosion_fraction * detail_threshold_per_m / maxf(extinction_per_m, 1e-3)
 
 
 func light_dims() -> Vector3i:

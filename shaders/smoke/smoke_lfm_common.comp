@@ -49,10 +49,22 @@ vec3 field_and_gradient(sampler3D u, sampler3D v, sampler3D w, vec3 p, out mat3 
 	return vec3(fu.x, fv.x, fw.x);
 }
 
-void march_map(sampler3D u, sampler3D v, sampler3D w, inout vec3 p, inout vec3 col, float h) {
+// mid_p / mid_col: the half-step position and column the final stage uses (RK4 third
+// stage, RK2 midpoint), reused for the force's path integral (paper section 4.4).
+void march_map_mid(sampler3D u, sampler3D v, sampler3D w, inout vec3 p, inout vec3 col, float h,
+		out vec3 mid_p, out vec3 mid_col) {
 	mat3 g;
 	vec3 k1p = field_and_gradient(u, v, w, p, g);
 	vec3 k1c = g * col;
+	if ((pc.counts.z & STAGE_RK2) != 0) {
+		mid_p = p + 0.5 * h * k1p;
+		mid_col = col + 0.5 * h * k1c;
+		vec3 k2p = field_and_gradient(u, v, w, mid_p, g);
+		vec3 k2c = g * mid_col;
+		p += h * k2p;
+		col += h * k2c;
+		return;
+	}
 	vec3 p2 = p + 0.5 * h * k1p;
 	vec3 c2 = col + 0.5 * h * k1c;
 	vec3 k2p = field_and_gradient(u, v, w, p2, g);
@@ -61,10 +73,18 @@ void march_map(sampler3D u, sampler3D v, sampler3D w, inout vec3 p, inout vec3 c
 	vec3 c3 = col + 0.5 * h * k2c;
 	vec3 k3p = field_and_gradient(u, v, w, p3, g);
 	vec3 k3c = g * c3;
+	mid_p = p3;
+	mid_col = c3;
 	vec3 p4 = p + h * k3p;
 	vec3 c4 = col + h * k3c;
 	vec3 k4p = field_and_gradient(u, v, w, p4, g);
 	vec3 k4c = g * c4;
 	p += h / 6.0 * (k1p + 2.0 * k2p + 2.0 * k3p + k4p);
 	col += h / 6.0 * (k1c + 2.0 * k2c + 2.0 * k3c + k4c);
+}
+
+void march_map(sampler3D u, sampler3D v, sampler3D w, inout vec3 p, inout vec3 col, float h) {
+	vec3 mid_p;
+	vec3 mid_col;
+	march_map_mid(u, v, w, p, col, h, mid_p, mid_col);
 }

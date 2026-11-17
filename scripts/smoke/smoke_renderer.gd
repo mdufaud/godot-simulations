@@ -95,8 +95,8 @@ func sync(config: SmokeConfig, sun_direction: Vector3, sun_radiance: Color,
 	material.set_shader_parameter("extinction_per_m", config.extinction_per_m)
 	material.set_shader_parameter("scattering_albedo", config.scattering_albedo)
 	material.set_shader_parameter("phase_g", config.phase_g)
-	material.set_shader_parameter("detail_erosion",
-		config.detail_erosion_fraction if _rest_textures.size() == 2 and _rest_textures[0].texture_rd_rid.is_valid() else 0.0)
+	material.set_shader_parameter("detail_threshold_density",
+		config.detail_threshold_density() if _rest_textures.size() == 2 and _rest_textures[0].texture_rd_rid.is_valid() else 0.0)
 	material.set_shader_parameter("detail_wavelength_m", config.detail_wavelength_m)
 	material.set_shader_parameter("smoke_color", config.smoke_color)
 	material.set_shader_parameter("sun_direction", sun_direction)

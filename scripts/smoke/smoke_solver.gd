@@ -49,9 +49,10 @@ const MG_BYTES_PER_CELL := 2
 ## Flow maps (config.flow_maps): mid-step velocities kept per cycle; the velocity
 ## is pulled back along the long map and reprojected every FLOW_MAP_STEPS steps.
 const FLOW_MAP_STEPS := 5
-## Flow maps hold about one cell per step (the reference code's Courant number):
-## each simulation step splits into steps of at most 1 / FLOW_MAP_RATE_HZ.
-const FLOW_MAP_RATE_HZ := 120.0
+## Flow-map step rate: 60 Hz (one step per simulation step) looks the same as 120 Hz at half the cost.
+const FLOW_MAP_RATE_HZ := 60.0
+## Marching order, 2 or 4: RK2 looks the same as RK4 at about one cell per step, at half the cost.
+const FLOW_MAP_RK_ORDER := 2
 ## Detail rest lattices (smoke_rest.comp): ping-pong pair per lattice plus the out
 ## textures the renderer samples (xyz displacement m, w weight).
 const REST_KEYS: Array[String] = ["rest1_a", "rest1_b", "rest2_a", "rest2_b", "rest1_out",
@@ -68,11 +69,12 @@ const STAGE_VELOCITY_ONLY := 2
 const STAGE_MAP_START := 4
 const STAGE_FORCE_FIELD := 8
 const STAGE_CLOSED := 16
+const STAGE_RK2 := 64
 ## Step (s) over which the force field differentiates the forces pass: short
 ## enough to read stiff source relaxation as its instantaneous force.
 const FORCE_PROBE_S := 0.001
-## The pulled-back impulse carries a large gradient for the projection to remove.
-const REINIT_VCYCLES := 8
+## Reinit closed-solve V-cycles: 4 leaves less divergence than a step's own projection.
+const REINIT_VCYCLES := 4
 ## Full-resolution fields and their float32 channels; "light" is the downsampled extra.
 ## A velocity field is one texture per axis and binds as an array of the three.
 const GRID_FIELDS := {"velocity_x": 1, "velocity_y": 1, "velocity_z": 1, "velocity_tmp_x": 1,
@@ -394,6 +396,7 @@ static func glsl_defines() -> String:
 		"#define STAGE_MAP_START %d" % STAGE_MAP_START,
 		"#define STAGE_FORCE_FIELD %d" % STAGE_FORCE_FIELD,
 		"#define STAGE_CLOSED %d" % STAGE_CLOSED,
+		"#define STAGE_RK2 %d" % STAGE_RK2,
 		"#define REST_DOWNSAMPLE %d" % REST_DOWNSAMPLE,
 	])) + "\n"
 
@@ -526,10 +529,10 @@ func _make_flow_map_sets() -> void:
 			"lfm_advect%d" % step)
 		_make_set("lfm_store", [_image("velocity"), _image("lfm_mid%d" % step)],
 			"lfm_store%d" % step)
-		_make_set("lfm_forward", [_sampled("lfm_mid%d" % step), _sampled("lfm_force"),
-			_image("lfm_phi"), _image("lfm_phi_jacobian"), _image("lfm_u0")], "lfm_forward%d" % step)
 		_make_set("lfm_march", [_sampled("lfm_mid%d" % step), _image("lfm_psi"),
 			_image("lfm_psi_jacobian")], "lfm_march%d" % step)
+		_make_set("lfm_forward", [_sampled("lfm_mid%d" % step), _sampled("lfm_force"),
+			_image("lfm_phi"), _image("lfm_phi_jacobian"), _image("lfm_u0")], "lfm_forward%d" % step)
 	_make_set("lfm_store", [_image("velocity"), _image("lfm_u0")], "lfm_store_u0")
 	_make_set("lfm_pull", [_sampled("lfm_u0"), _image("lfm_psi"), _image("lfm_psi_jacobian"),
 		_image("velocity_tmp")])
@@ -635,11 +638,13 @@ func _flow_map_step(cl: int, pc: PackedByteArray, vcycles: int, maccormack: bool
 	else:
 		_dispatch(cl, "advect", scalars, face_groups)
 	_dispatch(cl, "forces", scalars, face_groups)
+	cl = _mark(cl, "smoke/lfm_scalars")
 	var force := _with_flags(pc, STAGE_VELOCITY_ONLY | STAGE_FORCE_FIELD)
 	force.encode_float(32, FORCE_PROBE_S)
 	if step > 0:
 		_dispatch(cl, "forces", force, face_groups, "lfm_force_lfm_mid%d" % (step - 1))
 		_forward(cl, pc, step - 1, face_groups)
+		cl = _mark(cl, "smoke/lfm_forward")
 	var interval := dt * (0.5 if step == 0 else 1.0 if step == 1 else 2.0)
 	var leap := pc.duplicate()
 	leap.encode_float(76, interval)
@@ -671,7 +676,7 @@ func _flow_map_step(cl: int, pc: PackedByteArray, vcycles: int, maccormack: bool
 	_dispatch(cl, "lfm_keep", pc, cell_groups, "lfm_keep_restore")
 	_dispatch(cl, "lfm_add", pc, face_groups)
 	_dispatch(cl, "lfm_store", pc, face_groups, "lfm_store_u0")
-	return _mark(cl, "smoke/project")
+	return _mark(cl, "smoke/flow_reinit")
 
 
 func _forward(cl: int, pc: PackedByteArray, step: int, face_groups: Vector3i) -> void:
@@ -689,7 +694,7 @@ func _project(cl: int, pc: PackedByteArray, vcycles: int) -> void:
 
 func _with_flags(pc: PackedByteArray, flags: int) -> PackedByteArray:
 	var out := pc.duplicate()
-	out.encode_s32(104, flags)
+	out.encode_s32(104, flags | (STAGE_RK2 if FLOW_MAP_RK_ORDER == 2 else 0))
 	return out
 
 
