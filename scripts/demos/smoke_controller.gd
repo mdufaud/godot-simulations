@@ -40,6 +40,7 @@ var _action_s := -INF
 var _clock := SimStepClock.new()
 var _rebuild_pending := false
 var _capture_dt := -1.0
+var _half_res: HalfResVolumePass
 
 
 func _ready() -> void:
@@ -51,6 +52,13 @@ func _ready() -> void:
 	_clock.max_quanta_per_frame = 2
 	preset_idx = clampi(int(menu.stored_value("Scene", "Preset", 0)), 0, PRESETS.size() - 1)
 	solver.config = PRESETS[preset_idx].config.duplicate()
+	_half_res = HalfResVolumePass.new()
+	_half_res.volume = volume
+	_half_res.volume_material = volume.material
+	_half_res.camera = camera
+	_half_res.main_viewport = get_viewport()
+	add_child(_half_res)
+	_half_res.start()
 	quality.setup(SmokeQualityProfile, "smoke_quality_profile", _apply_quality)
 	if VirtualJoystickScript.is_touch_ui():
 		quality.fallback_tier = SmokeQualityProfile.Tier.LOW
@@ -113,6 +121,8 @@ func _rebuild() -> void:
 
 
 func _process(delta: float) -> void:
+	if _half_res != null:
+		_half_res.update()
 	if _rebuild_pending:
 		_rebuild()
 		return
@@ -225,6 +235,8 @@ func set_quality_value(key: String, value: Variant) -> void:
 			config.light_step_cells = float(value)
 		"scene_shadows":
 			sun.shadow_enabled = bool(value)
+		"volume_half_res":
+			_half_res.set_enabled(bool(value))
 		"msaa":
 			_viewport.set_msaa(int(value) as Viewport.MSAA)
 

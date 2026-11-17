@@ -158,6 +158,10 @@ func build(menu: SimMenu, host, presets: Array[SmokePreset]) -> void:
 		func(on: bool) -> void: host.set_quality_value("scene_shadows", on), false)
 	quality.bind("scene_shadows", shadows,
 		func(on: bool) -> void: host.set_quality_value("scene_shadows", on))
+	var half_res := menu.add_toggle("Half-res volume", false,
+		func(on: bool) -> void: host.set_quality_value("volume_half_res", on), false)
+	quality.bind("volume_half_res", half_res,
+		func(on: bool) -> void: host.set_quality_value("volume_half_res", on))
 
 
 ## Rewrites the preset-owned rows from the live config and scene.

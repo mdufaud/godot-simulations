@@ -15,12 +15,7 @@ class_name FirePresentation extends Node3D
 ##     add_child(presentation)
 ##     presentation.start()
 
-## Visual layer the volume mesh moves to when the half-res pass is on, so the main
-## camera stops drawing it and only the half-res camera does. Bits 2/4/8 belong to
-## ScreenSpaceFluidRenderer's prepasses.
-const LAYER_FIRE_VOLUME := 16
 const BLUE_NOISE: Texture2D = preload("res://resources/fire/blue_noise_64.png")
-const VOLUME_UPSAMPLE_SHADER := "res://shaders/fire/fire_volume_upsample.gdshader"
 const SPARK_WIND_DRAG := 2.0 ## 1/s
 ## Smoke look (see [method apply_smoke_look]). Glow fades in over 800..1200 K, the Draper point and the
 ## temperature emission is visible bright; visible_floor is the one owner of the sample and tile thresholds.
@@ -30,8 +25,6 @@ const SMOKE_VISIBLE_FLOOR := 0.01
 const SMOKE_TILE_SKIP_RATIO := 0.5
 const SMOKE_COLD_DETAIL := 0.6
 const SMOKE_UPSAMPLE_RADIUS := 1.5
-
-const FireSceneDistance = preload("res://scripts/fire/fire_scene_distance.gd")
 
 var solver: FireGpuSolver
 var water: FireWater
@@ -67,14 +60,7 @@ var _previous_visual_activity_texture: Texture3DRD
 var _rest_textures: Array[Texture3DRD] = []
 
 var _volume_half_res := false
-var _volume_vp: SubViewport
-var _volume_cam: Camera3D
-var _volume_composite: MeshInstance3D
-var _volume_composite_mat: ShaderMaterial
-var _scene_distance: CompositorEffect
-var _scene_distance_tex: Texture2DRD
-var _volume_vp_size := Vector2i.ZERO
-var _external_depth_bound := false
+var _half_res: HalfResVolumePass
 var _released := false
 var _smooth_light_energy := 0.0
 var _smooth_light_range := 8.0
@@ -125,8 +111,8 @@ func set_water_depth_composite(on: bool) -> void:
 
 
 func set_upsample_parameter(name: String, value: Variant) -> void:
-	if _volume_composite_mat != null:
-		_volume_composite_mat.set_shader_parameter(name, value)
+	if _half_res != null:
+		_half_res.set_upsample_parameter(name, value)
 
 
 ## Debug views of the volume marcher: 1 = peak temperature, 2 = reaction field,
@@ -268,69 +254,20 @@ func unbind_textures() -> void:
 
 
 func set_volume_taa(on: bool) -> void:
-	if _volume_vp != null:
-		_volume_vp.use_taa = on
+	if _half_res != null:
+		_half_res.set_taa(on)
 
 
 func set_half_res(on: bool) -> void:
-	if _volume_vp == null:
+	if _half_res == null:
 		return
 	_volume_half_res = on
-	fire_volume.layers = LAYER_FIRE_VOLUME if on else 1
-	camera.cull_mask = (camera.cull_mask & ~LAYER_FIRE_VOLUME) if on \
-		else (camera.cull_mask | LAYER_FIRE_VOLUME)
-	_volume_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS if on \
-		else SubViewport.UPDATE_DISABLED
-	_scene_distance.enabled = on
-	if not on:
-		_external_depth_bound = false
-		set_volume_parameter("external_scene_depth", false)
-		_volume_composite.visible = false
+	_half_res.set_enabled(on)
 
 
-## Track the window, the global render scale and the distance texture's RID, all
-## three of which can change under a running demo.
 func update_half_res() -> void:
-	if not _volume_half_res:
-		return
-	_volume_cam.global_transform = camera.global_transform
-	_volume_cam.fov = camera.fov
-	_volume_cam.near = camera.near
-	_volume_cam.far = camera.far
-	# Half of what the main viewport actually renders at, not half of the window:
-	# the global render scale already shrinks the main render, and the composite's
-	# upsample assumes the two agree.
-	var vp := get_viewport()
-	var internal := Vector2(vp.size) * vp.scaling_3d_scale
-	var half := Vector2i(maxi(int(internal.x) / 2, 1), maxi(int(internal.y) / 2, 1))
-	if half != _volume_vp_size:
-		_volume_vp_size = half
-		_volume_vp.size = half
-		_volume_composite_mat.set_shader_parameter("low_res_size", Vector2(half))
-	# The effect allocates its texture on the render thread, so the first frames
-	# after the toggle have no distance texture at all. Binding a Texture2DRD that
-	# holds no RD texture yet builds a material uniform set the pipeline rejects
-	# ("Uniforms supplied for set (3) are not the same format"), and marching
-	# against the sampler's white fallback would truncate every ray at 1 m — so
-	# both the parameter and the external-depth switch wait for a live RID.
-	var dist: RID = _scene_distance.output_rid
-	if not dist.is_valid():
-		return
-	if _scene_distance_tex == null:
-		_scene_distance_tex = Texture2DRD.new()
-	if _scene_distance_tex.texture_rd_rid != dist:
-		# Assigning straight over a live RID goes through texture_replace, which frees
-		# the RD texture underneath it — one the effect owns and recycles. Clearing
-		# first only drops the wrapper, which is all that should happen here.
-		_scene_distance_tex.texture_rd_rid = RID()
-		_scene_distance_tex.texture_rd_rid = dist
-		set_volume_parameter("scene_distance_tex", _scene_distance_tex)
-		_volume_composite_mat.set_shader_parameter("scene_distance_tex", _scene_distance_tex)
-		_external_depth_bound = false
-	if not _external_depth_bound:
-		_external_depth_bound = true
-		set_volume_parameter("external_scene_depth", true)
-	_volume_composite.visible = fire_volume.visible
+	if _half_res != null:
+		_half_res.update()
 
 
 ## Idempotent: the host calls this before it frees the solver, and _exit_tree
@@ -339,10 +276,8 @@ func release() -> void:
 	if _released:
 		return
 	_released = true
-	if _scene_distance_tex != null:
-		_scene_distance_tex.texture_rd_rid = RID()
-	if _scene_distance != null:
-		RenderingServer.call_on_render_thread(_scene_distance.free_render)
+	if _half_res != null:
+		_half_res.release()
 	_clear_volume_rids()
 
 
@@ -479,52 +414,14 @@ func _setup_fluid_renderer() -> void:
 	volume_material.set_shader_parameter("water_absorption_scale", 0.25)
 
 
-## Phase 6 item 1: march the volume at half the linear resolution — a quarter of
-## the rays — and put it back on screen with a depth-aware upsample.
-##
-## The volume mesh stays exactly where it is in the world; what moves is which
-## camera is allowed to see it. On its own visual layer the main camera skips it
-## and a half-res SubViewport camera draws it instead, so nothing about the march
-## changes except how many fragments run it. The one thing a SubViewport cannot
-## have is the main render's depth buffer, which is what the ray stops against —
-## FireSceneDistance publishes it as a texture (see that class for the one-frame
-## lag this implies).
+## Phase 6 item 1: march the volume at half the linear resolution (HalfResVolumePass).
 func _setup_half_res_volume() -> void:
-	_volume_vp = SubViewport.new()
-	_volume_vp.own_world_3d = false
-	_volume_vp.transparent_bg = true
-	_volume_vp.use_hdr_2d = true
-	_volume_vp.msaa_3d = Viewport.MSAA_DISABLED
-	_volume_vp.positional_shadow_atlas_size = 0
-	_volume_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
-	_volume_vp.size = Vector2i(2, 2)
-	add_child(_volume_vp)
-	_volume_cam = Camera3D.new()
-	_volume_cam.cull_mask = LAYER_FIRE_VOLUME
-	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0, 0, 0, 0)
-	_volume_cam.environment = env
-	_volume_vp.add_child(_volume_cam)
-	_volume_cam.current = true
-
-	_volume_composite_mat = ShaderMaterial.new()
-	_volume_composite_mat.shader = load(VOLUME_UPSAMPLE_SHADER)
-	_volume_composite_mat.set_shader_parameter("volume_tex", _volume_vp.get_texture())
-	# Above the water composite, matching the volume mesh's own render priority.
-	_volume_composite_mat.render_priority = 1
-	var quad := QuadMesh.new()
-	quad.size = Vector2(2.0, 2.0)
-	quad.material = _volume_composite_mat
-	_volume_composite = MeshInstance3D.new()
-	_volume_composite.mesh = quad
-	_volume_composite.custom_aabb = AABB(Vector3(-1e4, -1e4, -1e4), Vector3(2e4, 2e4, 2e4))
-	_volume_composite.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_volume_composite.visible = false
-	add_child(_volume_composite)
-
-	_scene_distance = FireSceneDistance.new()
-	_scene_distance.enabled = false
-	var compositor := Compositor.new()
-	compositor.compositor_effects = [_scene_distance]
-	camera.compositor = compositor
+	if volume_material == null:
+		return
+	_half_res = HalfResVolumePass.new()
+	_half_res.volume = fire_volume
+	_half_res.volume_material = volume_material
+	_half_res.camera = camera
+	_half_res.main_viewport = get_viewport()
+	add_child(_half_res)
+	_half_res.start()

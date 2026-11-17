@@ -22,6 +22,8 @@ const LIGHT_DOWNSAMPLE := {Tier.LOW: 4, Tier.MEDIUM: 2, Tier.HIGH: 2, Tier.ULTRA
 const LIGHT_STEP_CELLS := {Tier.LOW: 2.0, Tier.MEDIUM: 1.5, Tier.HIGH: 1.0, Tier.ULTRA: 0.75}
 const MACCORMACK := {Tier.LOW: true, Tier.MEDIUM: true, Tier.HIGH: true, Tier.ULTRA: true}
 const SCENE_SHADOWS := {Tier.LOW: false, Tier.MEDIUM: true, Tier.HIGH: true, Tier.ULTRA: true}
+## Raymarch at half the linear resolution (HalfResVolumePass).
+const VOLUME_HALF_RES := {Tier.LOW: true, Tier.MEDIUM: true, Tier.HIGH: true, Tier.ULTRA: false}
 const MSAA := {
 	Tier.LOW: Viewport.MSAA_DISABLED,
 	Tier.MEDIUM: Viewport.MSAA_DISABLED,
@@ -40,5 +42,6 @@ static func values(tier: int) -> Dictionary:
 		light_step_cells = LIGHT_STEP_CELLS[tier],
 		maccormack = MACCORMACK[tier],
 		scene_shadows = SCENE_SHADOWS[tier],
+		volume_half_res = VOLUME_HALF_RES[tier],
 		msaa = MSAA[tier],
 	}

@@ -5,8 +5,10 @@ shader_type spatial;
 // quarter of the rays — over a cleared transparent target, so what comes back is
 // already premultiplied: blend_mix against alpha 0 leaves colour * alpha in RGB
 // and alpha in A. blend_premul_alpha is therefore the composite, not blend_mix.
+// fog_disabled: the volume was fogged in its own pass, and fog on this full-screen
+// quad would add the fog colour even where the volume's alpha is 0.
 render_mode unshaded, cull_disabled, depth_draw_never, depth_test_disabled,
-	blend_premul_alpha;
+	blend_premul_alpha, fog_disabled;
 
 uniform sampler2D volume_tex : filter_linear, repeat_disable;
 uniform sampler2D DEPTH_TEXTURE : hint_depth_texture, filter_nearest;

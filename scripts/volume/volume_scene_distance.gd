@@ -14,7 +14,7 @@ extends CompositorEffect
 ## occlusion. Only the truncation lags: the volume itself is current, and the
 ## composite that puts it on screen weights against the current frame's depth.
 
-const SHADER_PATH := "res://shaders/fire/scene_distance.comp"
+const SHADER_PATH := "res://shaders/volume/scene_distance.comp"
 
 ## Half-res distance texture, valid once the first callback has run. Read from the
 ## main thread to bind it into the raymarch and composite materials.
@@ -41,11 +41,11 @@ func _init() -> void:
 
 
 func _init_render() -> void:
-	_rd = GpuPreflight.device("FireSceneDistance")
+	_rd = GpuPreflight.device("VolumeSceneDistance")
 	if _rd == null:
 		return
 	var src := FileAccess.get_file_as_string(SHADER_PATH)
-	var spirv := ShaderCache.compile(_rd, "fire_scene_distance", src)
+	var spirv := ShaderCache.compile(_rd, "volume_scene_distance", src)
 	if not spirv.compile_error_compute.is_empty():
 		push_error("scene_distance.comp compile error:\n%s" % spirv.compile_error_compute)
 		return

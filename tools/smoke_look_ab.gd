@@ -98,6 +98,8 @@ func _run() -> void:
 		await process_frame
 	var root_rid := root.get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(root_rid, true)
+	var half_rid: RID = _demo._half_res._vp.get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(half_rid, true)
 	var config: SmokeConfig = _demo.solver.config
 	var tier_march := config.march_step_cells
 	var tier_detail := config.detail_erosion_fraction
@@ -124,7 +126,8 @@ func _run() -> void:
 		var gpu := PackedFloat64Array()
 		for i in GPU_FRAMES:
 			await process_frame
-			gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(root_rid))
+			gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(root_rid)
+				+ RenderingServer.viewport_get_measured_render_time_gpu(half_rid))
 		gpu.sort()
 		await RenderingServer.frame_post_draw
 		var image := root.get_texture().get_image()
@@ -148,6 +151,7 @@ func _apply_variant(variant: String, tier_march: float) -> void:
 		code = code.replace("const bool CUBIC_FILTER = true;", "const bool CUBIC_FILTER = false;")
 	if variant.ends_with("nodetail"):
 		_demo.solver.config.detail_erosion_fraction = 0.0
+	_demo.set_quality_value("volume_half_res", variant.contains("half"))
 	if variant.ends_with("novol"):
 		_demo.volume.visible = false
 	if variant.ends_with("march15"):

@@ -23,6 +23,10 @@ uniform float detail_wavelength_m = 0.6;
 uniform sampler3D detail_noise_tex : filter_linear, repeat_enable;
 uniform float detail_noise_period = 4.0;
 uniform sampler2D depth_texture : hint_depth_texture, filter_nearest;
+// Half-res scene distance (VolumeSceneDistance), read instead of depth_texture while
+// HalfResVolumePass marches the volume in its SubViewport.
+uniform sampler2D scene_distance_tex : filter_nearest;
+uniform bool external_scene_depth = false;
 uniform sampler2D jitter_noise : filter_nearest, repeat_enable;
 uniform vec3 volume_extent = vec3(1.0);
 uniform float cell_size_m = 0.1;
@@ -133,6 +137,9 @@ bool box_span(vec3 ray_origin, vec3 ray_dir, vec3 lo, vec3 hi, out float t0, out
 
 // Forward+ is reversed-Z: the raw depth is the NDC z.
 float scene_distance(vec2 screen_uv, mat4 inv_projection, mat4 inv_view, vec3 camera_world) {
+	if (external_scene_depth) {
+		return texture(scene_distance_tex, screen_uv).r;
+	}
 	vec4 view_pos = inv_projection * vec4(screen_uv * 2.0 - 1.0, texture(depth_texture, screen_uv).r, 1.0);
 	view_pos.xyz /= view_pos.w;
 	return distance((inv_view * vec4(view_pos.xyz, 1.0)).xyz, camera_world);

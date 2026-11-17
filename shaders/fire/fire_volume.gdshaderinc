@@ -11,7 +11,7 @@
 
 uniform sampler3D noise_tex : filter_linear, repeat_enable;
 uniform sampler2D depth_texture : hint_depth_texture, filter_nearest;
-// Half-res scene distance published by FireSceneDistance. Only read when the
+// Half-res scene distance published by VolumeSceneDistance. Only read when the
 // volume is marched in its own SubViewport, whose depth buffer holds nothing but
 // the volume itself (Phase 6 item 1).
 uniform sampler2D scene_distance_tex : filter_nearest;

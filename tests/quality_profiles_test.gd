@@ -47,7 +47,7 @@ func _profile_table() -> void:
 			"reflection_planes", "surface_detail", "foam_detail", "volumetric_mist"],
 		SmokeQualityProfile: ["grid_cell_budget", "sim_rate_hz", "pressure_vcycles",
 			"march_step_cells", "light_downsample", "light_step_cells", "maccormack",
-			"scene_shadows", "msaa"],
+			"scene_shadows", "msaa", "volume_half_res"],
 		SoftBodyQualityProfile: ["lattice_cell_m", "substeps", "iterations", "max_bodies", "msaa"],
 		FireQualityProfile: ["pressure_iterations", "advection_mode", "vorticity_mode",
 			"vorticity_interval", "vorticity_strength", "simulation_hz", "temporal",
