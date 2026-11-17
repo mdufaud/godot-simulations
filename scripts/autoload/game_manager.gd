@@ -19,6 +19,7 @@ var _stage_started_ms := 0
 # fps_limit setting cannot raise: the test runners cap every process with it.
 var _cli_fps_cap := Engine.max_fps
 var _frame_cap_usec := 0
+var _quitting := false
 
 # Global settings
 var settings: Dictionary = {
@@ -61,6 +62,10 @@ var settings: Dictionary = {
 const QUALITY_KEY_SUFFIX := "_quality_profile"
 
 const MAIN_MENU_SCENE := "res://scenes/main_menu.tscn"
+## Frames run between freeing the running demo and quitting: RenderingDevice frees
+## land at frame ends, and frees still pending at engine teardown abort it (the
+## softbody demo crashed on every window close).
+const QUIT_FLUSH_FRAMES := 4
 
 ## Ordered list of categories shown on the main menu accordion.
 const CATEGORIES: Array[Dictionary] = [
@@ -122,6 +127,7 @@ const DEMOS: Array[Dictionary] = [
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	get_tree().auto_accept_quit = false
 	apply_fps_limit()
 	if _cli_fps_cap > 0:
 		get_tree().process_frame.connect(_hold_frame_cap)
@@ -385,5 +391,18 @@ func set_global_quality(tier: int) -> void:
 	settings_changed.emit()
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		quit_game()
+
+
 func quit_game() -> void:
+	if _quitting:
+		return
+	_quitting = true
+	var scene := get_tree().current_scene
+	if scene != null:
+		scene.queue_free()
+	for i in QUIT_FLUSH_FRAMES:
+		await get_tree().process_frame
 	get_tree().quit()
