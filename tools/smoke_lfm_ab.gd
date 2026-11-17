@@ -23,6 +23,11 @@ var _out := "tmp/lfm"
 var _label := "ab"
 var _demo: Node = null
 var _diag := 0
+var _action_every := 0.0
+var _budget := 0
+var _env_lo := Vector3(INF, INF, INF)
+var _env_hi := Vector3(-INF, -INF, -INF)
+var _env_face := PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 0.0])
 
 
 func _initialize() -> void:
@@ -35,6 +40,8 @@ func _initialize() -> void:
 			"preset": _preset = int(split[1])
 			"flow_maps": _flow_maps = int(split[1])
 			"diag": _diag = int(split[1])
+			"action_every": _action_every = float(split[1])
+			"budget": _budget = int(split[1])
 			"until": _until = float(split[1])
 			"stats_every": _stats_every = maxf(0.5, float(split[1]))
 			"out": _out = split[1]
@@ -57,6 +64,8 @@ func _run() -> void:
 	_demo.set_quality_profile(_tier)
 	_demo.apply_preset(_preset)
 	_demo.set_quality_value("flow_maps", _flow_maps == 1)
+	if _budget > 0:
+		_demo.set_quality_value("grid_cell_budget", _budget)
 	for i in 5:
 		await process_frame
 	if not await _wait_ready():
@@ -72,10 +81,16 @@ func _run() -> void:
 		str(_demo.solver.grid_dims()), config.cell_size_m()])
 	var next_shot := 0
 	var next_stat := _stats_every
+	var next_action := 0.5 if _action_every > 0.0 else INF
 	var target: Vector3 = _demo.orbit_cam.target
 	_demo._time = 0.0
 	while _demo._time < _until:
 		await process_frame
+		if _demo._time >= next_action:
+			_demo.scene_action()
+			next_action += _action_every
+		if _diag == 4 and _demo._time >= next_stat:
+			_envelope(next_stat)
 		if next_shot < _times.size() and _demo._time >= _times[next_shot]:
 			if _diag == 1:
 				_edge_table(_times[next_shot])
@@ -85,11 +100,15 @@ func _run() -> void:
 			if _diag == 2:
 				while _demo.solver._flow_step != 0:
 					await process_frame
-			if _diag >= 2:
+			if _diag == 2 or _diag == 3:
 				_divergence()
 			_stats(next_stat)
 			next_stat += _stats_every
 	_stats(_until)
+	if _diag == 4:
+		print("LFMAB ENVELOPE %s lo_m=%s hi_m=%s size_m=%s face_mass_max(x-,x+,z-,z+,y+)=%s" % [
+			_label, str(_env_lo.snappedf(0.05)), str(_env_hi.snappedf(0.05)),
+			str((_env_hi - _env_lo).snappedf(0.05)), str(_env_face)])
 	print("LFMAB DONE")
 	quit(0)
 
@@ -237,3 +256,67 @@ func _divergence() -> void:
 				peak = maxf(peak, absf(d))
 				n += 1
 	print("LFMAB DIV %s at=%.2f rms=%.4f max=%.4f" % [_label, _demo._time, sqrt(sum / n), peak])
+
+
+## Visible-smoke envelope in world metres: per axis the 0.2 % / 99.8 % mass quantiles of
+## the density above a 2 % per metre opacity, unioned over samples, plus the share of that
+## mass within two cells of each open face (a tight domain shows up there first).
+func _envelope(sim_t: float) -> void:
+	var solver: SmokeSolver = _demo.solver
+	var config: SmokeConfig = solver.config
+	var dims: Vector3i = solver.grid_dims()
+	var cell := config.cell_size_m()
+	var rho_vis := 0.02 / maxf(config.extinction_per_m, 1e-3)
+	var scalar: PackedFloat32Array = solver.read_field("scalar")
+	var hx := PackedFloat64Array()
+	var hy := PackedFloat64Array()
+	var hz := PackedFloat64Array()
+	hx.resize(dims.x)
+	hy.resize(dims.y)
+	hz.resize(dims.z)
+	var face := PackedFloat64Array([0.0, 0.0, 0.0, 0.0, 0.0])
+	var total := 0.0
+	var plane := dims.x * 2
+	var slab := plane * dims.y
+	for z in dims.z:
+		for y in dims.y:
+			var row := z * slab + y * plane
+			for x in dims.x:
+				var rho := scalar[row + x * 2]
+				if not (rho > rho_vis):
+					continue
+				hx[x] += rho
+				hy[y] += rho
+				hz[z] += rho
+				total += rho
+				if x < 2: face[0] += rho
+				if x >= dims.x - 2: face[1] += rho
+				if z < 2: face[2] += rho
+				if z >= dims.z - 2: face[3] += rho
+				if y >= dims.y - 2: face[4] += rho
+	if total <= 0.0:
+		return
+	var lo := Vector3.ZERO
+	var hi := Vector3.ZERO
+	var hists := [hx, hy, hz]
+	for axis in 3:
+		var h: PackedFloat64Array = hists[axis]
+		var acc := 0.0
+		var a := -1
+		var b := h.size() - 1
+		for i in h.size():
+			acc += h[i]
+			if a < 0 and acc >= 0.002 * total:
+				a = i
+			if acc >= 0.998 * total:
+				b = i
+				break
+		lo[axis] = config.domain_origin_m[axis] + a * cell
+		hi[axis] = config.domain_origin_m[axis] + (b + 1) * cell
+	_env_lo = _env_lo.min(lo)
+	_env_hi = _env_hi.max(hi)
+	for i in 5:
+		_env_face[i] = snappedf(maxf(_env_face[i], face[i] / total), 0.001)
+	print("LFMAB ENV %s t=%.0f lo_m=%s hi_m=%s face_share=%s" % [_label, sim_t,
+		str(lo.snappedf(0.05)), str(hi.snappedf(0.05)),
+		str(PackedFloat32Array([face[0] / total, face[1] / total, face[2] / total, face[3] / total, face[4] / total]))])
