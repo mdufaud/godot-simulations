@@ -563,9 +563,9 @@ const float BLAST_LUMP_FLOOR = 0.3;
 float blast_falloff(vec3 p, int i) {
 	vec3 centre = cfg.blast[i].xyz;
 	vec3 offset = centre * 0.173 + vec3(float(i) * 13.7, float(i) * 5.1, float(i) * 9.3);
-	float n = blast_noise((p - centre) / (BLAST_WAVELENGTH_CELLS * params.cell.x) + offset);
 	vec4 ring = cfg.blast_ring[i];
 	if (ring.y > 0.0) {
+		float n = blast_noise((p - centre) / (BLAST_WAVELENGTH_CELLS * params.cell.x) + offset);
 		float rough = 1.0 + BLAST_ROUGHNESS * n;
 		float line = distance(p.xz, centre.xz) - ring.x;
 		float up = max(p.y - centre.y, 0.0) * rough;
@@ -573,6 +573,8 @@ float blast_falloff(vec3 p, int i) {
 		float front = (1.0 - smoothstep(0.0, ring.y, abs(line) * rough)) * mix(BLAST_LUMP_FLOOR, 1.0, lump);
 		return front * (1.0 - smoothstep(0.0, max(ring.z, 1e-6), up));
 	}
+	float lobe_m = max(ring.w, BLAST_WAVELENGTH_CELLS * params.cell.x);
+	float n = blast_noise((p - centre) / lobe_m + offset);
 	float d = distance(p, centre) * (1.0 + BLAST_ROUGHNESS * n);
 	return 1.0 - smoothstep(0.0, max(cfg.blast[i].w, 1e-6), d);
 }
@@ -587,6 +589,30 @@ float blast_source(ivec3 c) {
 		}
 	}
 	return source;
+}
+
+// Margin around an active source sphere, as a share of its radius, inside which the
+// confinement and the curl noise stay off: they carve terraces into a fresh fireball.
+const float BLAST_GATE_MARGIN_SHARE = 0.5;
+
+// 0 inside an active source (a sphere, or the disc a front ring sweeps), 1 away from
+// every one: the older column between and around chained shots keeps its confinement
+// and turbulence.
+float blast_gate(vec3 p) {
+	float gate = 1.0;
+	for (int i = 0; i < int(cfg.explosion.y); i++) {
+		vec4 ring = cfg.blast_ring[i];
+		vec3 offset = p - cfg.blast[i].xyz;
+		float reach = cfg.blast[i].w;
+		if (ring.y > 0.0) {
+			float beyond = smoothstep(reach, reach * (1.0 + BLAST_GATE_MARGIN_SHARE), length(offset.xz));
+			float above = smoothstep(ring.z, ring.z * (1.0 + BLAST_GATE_MARGIN_SHARE), max(offset.y, 0.0));
+			gate = min(gate, max(beyond, above));
+		} else if (cfg.blast_rate[i].x != 0.0) {
+			gate = min(gate, smoothstep(reach, reach * (1.0 + BLAST_GATE_MARGIN_SHARE), length(offset)));
+		}
+	}
+	return gate;
 }
 #endif
 

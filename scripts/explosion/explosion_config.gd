@@ -4,6 +4,8 @@ class_name ExplosionConfig extends Resource
 ## The solver refreshes its tile topology once per frame (or every topology_interval_steps) and keeps a one-tile
 ## dilation band, so the field may not travel further than this between refreshes.
 const BAND_CELLS := 8.0
+## Cells of the band a preset must leave unused, so a field at the clamp never lands on the band's last cell.
+const BAND_MARGIN_CELLS := 1.0
 ## Shortest curl-noise wavelength in cells, and the tile edge it may not be a multiple of.
 const TURBULENCE_MIN_CELLS := 5.0
 const TILE_CELLS := float(FireTilePool.TILE)
@@ -25,7 +27,7 @@ const VORTICITY_RAMP_S := 0.3
 @export_range(1.0, 1000.0, 1.0) var relief_max := FireGpuSolver.TILE_RELIEF_MAX
 ## Multiplies the cut-offs that keep a tile resident; above 1 the faint smoke tail is released sooner.
 @export_range(1.0, 1000.0, 0.5) var tile_keep_scale := 1.0
-## Dimensionless confinement applied after the pulse only; during it the field is off, at 8 it carves terraces into the fireball.
+## Dimensionless confinement applied outside the source spheres of running pulses only; inside them it is off, at 8 it carves terraces into the fireball.
 @export_range(0.0, 50.0, 0.1) var vorticity_strength := 0.0
 ## Fire-X Tab. 3 radiative loss; higher cools the fireball into smoke sooner.
 @export_range(0.0, 6.0, 0.1) var radiation_coefficient := 1.0
@@ -33,12 +35,14 @@ const VORTICITY_RAMP_S := 0.3
 @export_range(0.00001, 0.01, 0.00001) var soot_keep_fraction := 0.001
 ## Half-life of the soot in cells cooler than 500 K; the smoke thins out in proportion and the render draws none below the tile keep bar.
 @export_range(0.5, 300.0, 0.5) var soot_half_life_s := 5.0
-## Curl-noise disturbance, scaled by |u - wind|^2 / wavelength: dimensionless, 0 disables it. Acts after the pulse, on the same ramp as confinement.
+## Curl-noise disturbance, scaled by |u - wind|^2 / wavelength: dimensionless, 0 disables it. Acts outside the source spheres of running pulses, ramped in after a reset.
 @export_range(0.0, 2.0, 0.01) var turbulence_strength := 0.0
 @export_range(0.1, 50.0, 0.05) var turbulence_wavelength_m := 1.0
 ## Window of face temperature the disturbance acts in: zero at both edges, peak in the middle.
 @export_range(250.0, 4000.0, 10.0) var turbulence_band_lo_k := 500.0
 @export_range(250.0, 4000.0, 10.0) var turbulence_band_hi_k := 1800.0
+## Wavelength of the lobes on a source sphere's front as a share of its final radius, never under 4 cells; 0 keeps 4 cells. The pressure projection filters out lobes much shorter than the sphere, which leaves a smooth drum.
+@export_range(0.0, 2.0, 0.05) var lobe_radius_share := 0.0
 ## Time the noise pattern takes to drift one wavelength.
 @export_range(0.05, 10.0, 0.05) var turbulence_evolution_s := 0.5
 ## Emission temperature window of the render: no glow below the first, full glow from the second; both 0 = off.
@@ -60,8 +64,7 @@ func turbulence_octaves() -> int:
 
 ## Cells a field moving at [param speed_mps] crosses in one frame's substeps.
 func band_cells(speed_mps: float) -> float:
-	var steps := max_substeps_per_frame if topology_interval_steps <= 0 else mini(max_substeps_per_frame, topology_interval_steps)
-	return speed_mps * float(steps) / (float(simulation_hz) * cell_size_m)
+	return FireGpuSolver.band_cells(speed_mps, float(simulation_hz), max_substeps_per_frame, topology_interval_steps, cell_size_m)
 
 
 func validate() -> String:
@@ -79,9 +82,9 @@ func validate() -> String:
 		return "soft_budget_tiles must be within 0 and pool_slots"
 	if relief_max < 1.0:
 		return "relief_max must be at least 1"
-	if band_cells(velocity_clamp_mps) > BAND_CELLS:
-		return "velocity_clamp_mps crosses %.1f cells per frame, tile band is %d" % [
-			band_cells(velocity_clamp_mps), int(BAND_CELLS)]
+	if band_cells(velocity_clamp_mps) + BAND_MARGIN_CELLS > BAND_CELLS:
+		return "velocity_clamp_mps crosses %.1f cells per frame, tile band is %d with %d to spare" % [
+			band_cells(velocity_clamp_mps), int(BAND_CELLS), int(BAND_MARGIN_CELLS)]
 	if lid_damping_per_s < 0.0 or lid_base_m < 0.0:
 		return "lid_damping_per_s and lid_base_m must not be negative"
 	if lid_damping_per_s > 0.0 and lid_thickness_m <= 0.0:

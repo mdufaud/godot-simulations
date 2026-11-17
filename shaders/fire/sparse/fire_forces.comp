@@ -38,7 +38,7 @@ float turbulence_dv(vec3 p, int axis, float temp, float u_rel, float dt) {
 		c += 0.7937005 * blast_curl_noise_fine(p, params.event.x, axis, 0.5 * lambda,
 			0.6299605 * cfg.turbulence.w);
 	}
-	return cfg.explosion.z * band * u_rel * u_rel / lambda * c * dt;
+	return cfg.explosion.z * blast_gate(p) * band * u_rel * u_rel / lambda * c * dt;
 }
 #endif
 

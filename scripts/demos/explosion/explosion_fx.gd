@@ -9,6 +9,15 @@ const FLASH_RANGE_GAIN := 1.5
 ## A huge charge lights the ground around it, not the whole plain, and only briefly.
 const FLASH_MAX_RANGE_M := 1800.0
 const FLASH_MAX_S := 4.0
+## Blasts of this radius and above are big: they get a screen flash and the dust front, smaller ones only the local light.
+const BIG_BLAST_MIN_M := 500.0
+## Below the SimMenu layer, above the 3D view.
+const SCREEN_FLASH_LAYER := 0
+## The charge's flash energy that whitens the screen at full strength.
+const SCREEN_FLASH_ENERGY := 100.0
+const SCREEN_FLASH_PEAK := 0.7
+const SCREEN_FLASH_RISE_S := 0.05
+const SCREEN_FLASH_DECAY_S := 1.4
 const SPARK_BARREL_RADIUS_M := 1.2
 const SPARK_MAX_SPEED_MPS := 28.0
 ## Front speed of the visible shock of a small blast at its start: the shell slows down to the blast radius.
@@ -24,6 +33,8 @@ static var _ring_material: ShaderMaterial
 var system: ExplosionSystem
 var _scenery: ExplosionScenery
 var _hearth: OmniLight3D
+var _screen_flash: ColorRect
+var _screen_flash_tween: Tween
 
 
 ## Wires the effects to [param source]; [param hearth] is the light that follows each detonation.
@@ -37,11 +48,16 @@ func attach(source: ExplosionSystem, hearth: OmniLight3D, scenery: ExplosionScen
 func on_detonated(origin: Vector3, charge: ExplosionCharge, carry_velocity: Vector3) -> void:
 	_hearth.position = origin
 	_flash(origin, charge)
+	_screen_flash_burst(charge)
 	_ring(origin, charge)
 	_sparks(origin, charge, carry_velocity)
 
 
 func clear() -> void:
+	if _screen_flash_tween != null:
+		_screen_flash_tween.kill()
+	_screen_flash_tween = null
+	_screen_flash = null
 	for child in get_children():
 		child.queue_free()
 
@@ -61,8 +77,32 @@ func _flash(origin: Vector3, charge: ExplosionCharge) -> void:
 	tween.finished.connect(light.queue_free)
 
 
+## The omni light cannot reach a camera kilometres away: a big blast also whitens the screen, white first then warm.
+func _screen_flash_burst(charge: ExplosionCharge) -> void:
+	var strength := clampf(charge.flash_energy / SCREEN_FLASH_ENERGY, 0.0, 1.0)
+	if is_small_blast(charge) or strength <= 0.0:
+		return
+	if _screen_flash == null:
+		var layer := CanvasLayer.new()
+		layer.layer = SCREEN_FLASH_LAYER
+		_screen_flash = ColorRect.new()
+		_screen_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
+		_screen_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_screen_flash.material = CanvasItemMaterial.new()
+		_screen_flash.material.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+		layer.add_child(_screen_flash)
+		add_child(layer)
+	if _screen_flash_tween != null:
+		_screen_flash_tween.kill()
+	_screen_flash.color = Color(1.0, 1.0, 1.0, 0.0)
+	_screen_flash_tween = _screen_flash.create_tween()
+	_screen_flash_tween.tween_property(_screen_flash, "color", Color(1.0, 1.0, 1.0, SCREEN_FLASH_PEAK * strength), SCREEN_FLASH_RISE_S)
+	_screen_flash_tween.tween_property(_screen_flash, "color", Color(FLASH_COLOR, 0.0), SCREEN_FLASH_DECAY_S) \
+		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+
+
 static func is_small_blast(charge: ExplosionCharge) -> bool:
-	return charge.blast_radius_m < ExplosionDustRing.INFLOW_MIN_BLAST_M
+	return charge.blast_radius_m < BIG_BLAST_MIN_M
 
 
 ## Fraction of the travel done [param t_s] after the start for a front that starts at [param speed_mps] and slows down.

@@ -5,6 +5,8 @@
 
 shared uint visual_max_bits;
 
+const float EDGE_FADE_CELLS = 4.0;
+
 void main() {
 	ivec3 c = cell_coord();
 	if (gl_LocalInvocationIndex == 0u) {
@@ -21,7 +23,22 @@ void main() {
 	// No render-side edge fade: the volume ends where the plume ends rather than at
 	// an AABB plane, and the tile that would be cut against is two dilation tiles of
 	// still ambient air past anything visible.
+#ifdef FIRE_BLAST
+	// Content that reaches a tile face with no tile behind it, or the domain's side or top, is cut there, so the render fades it out over the last cells before that face instead of drawing the cut. The ground is no face.
+	float fade = 1.0;
+	for (int axis = 0; axis < 3; axis++) {
+		for (int side = 0; side < 2; side++) {
+			ivec3 toward = ivec3(0);
+			toward[axis] = side == 0 ? -1 : 1;
+			float depth = side == 0 ? float(gl_LocalInvocationID[axis]) + 0.5 : 7.5 - float(gl_LocalInvocationID[axis]);
+			if (depth < EDGE_FADE_CELLS && (c + toward).y >= 0 && sparse_texel(c + toward).x < 0) {
+				fade = min(fade, smoothstep(0.0, EDGE_FADE_CELLS, depth));
+			}
+		}
+	}
+#else
 	const float fade = 1.0;
+#endif
 
 	// A carries the steam marker (vapour of evaporation origin, fire_evaporate),
 	// not Y_H2O: Fire-X Sec. 5.6 samples "vapor" as its own field, and combustion

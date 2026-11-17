@@ -10288,15 +10288,19 @@ func _run_explosion_actions() -> void:
 	var late_ball: RigidBody3D = null
 	for child in demo.projectile_root.get_children():
 		late_ball = child as RigidBody3D if late_ball == null else late_ball
-	await _actions_wait(demo, 0.5)
+	var late_found := late_ball != null
+	for i in 240:
+		if late_ball == null or not is_instance_valid(late_ball) or late_ball.get_colliding_bodies().size() > 0:
+			break
+		await process_frame
 	var late_target: ExplosiveBarrel = demo._scenery._barrels[0]
 	if late_ball != null and is_instance_valid(late_ball):
 		late_ball.linear_velocity = Vector3.ZERO
 		late_ball.global_position = late_target.global_position + Vector3(ExplosiveBarrel.RADIUS_M + 0.1, 0.0, 0.0)
 	await _actions_wait(demo, 1.0)
-	print("EXPLOSION ACTIONS late_hit ball_found=%s barrel_detonated=%s" % [str(late_ball != null),
+	print("EXPLOSION ACTIONS late_hit ball_found=%s barrel_detonated=%s" % [str(late_found),
 		str(not is_instance_valid(late_target) or late_target.detonated)])
-	_check(late_ball != null and (not is_instance_valid(late_target) or late_target.detonated),
+	_check(late_found and (not is_instance_valid(late_target) or late_target.detonated),
 		"explosion_actions: a ball that touched the ground first still detonates a barrel it reaches later")
 
 	var expected := ["Detonate", "Detonate", "Detonate"]
@@ -11982,6 +11986,275 @@ func _run_explosion_k1_shots() -> void:
 	await _boot_frames(2)
 	print("K1 SHOTS DONE")
 	quit(0)
+
+
+# explosion_samespot <scene> <interval_s> <count> <clamp_mps|0> <out_dir> [speed=,scale=,soot=,budget=,relief= overrides]: one charge detonated at a single point every interval of solver time; PNGs 0.1, 0.2 and 0.3 s after each detonation from the second on. clamp_mps > 0 overrides the solver clamp at runtime only.
+func _run_explosion_samespot() -> void:
+	var scene_index := int(_extra[0])
+	var interval_s := float(_extra[1])
+	var count := int(_extra[2])
+	var clamp_mps := float(_extra[3])
+	var out_dir := ProjectSettings.globalize_path(String(_extra[4]))
+	DirAccess.make_dir_recursive_absolute(out_dir)
+	var demo := await _settings_boot()
+	demo.set_scene(scene_index)
+	for i in 60:
+		await process_frame
+	demo.set_capture_ui(false)
+	var system: ExplosionSystem = demo.explosion
+	var solver: FireGpuSolver = system.solver
+	if clamp_mps > 0.0:
+		solver.blast_velocity_clamp_mps = clamp_mps
+	var audit_dir := ""
+	var gate := false
+	var growth := 0.0
+	var top_view := false
+	if _extra.size() > 5:
+		for term in String(_extra[5]).split(","):
+			var kv := term.split("=")
+			match kv[0]:
+				"growth":
+					growth = float(kv[1])
+				"top":
+					top_view = true
+				"speed":
+					solver.blast_keep_speed_mps = float(kv[1])
+				"scale":
+					solver.tile_keep_scale = float(kv[1])
+				"soot":
+					solver.blast_soot_keep = float(kv[1])
+				"budget":
+					solver.tile_budget = int(kv[1])
+				"relief":
+					solver.blast_relief_max = float(kv[1])
+				"half":
+					solver.blast_soot_half_life_s = float(kv[1])
+				"pin":
+					RenderingServer.call_on_render_thread(_audit_pin.bind(solver))
+				"audit":
+					audit_dir = String(kv[1])
+				"gate":
+					gate = true
+	var charge := ExplosionActions.scaled_charge(ExplosionScenery.base_charge(scene_index), 1.0)
+	if growth > 0.0:
+		charge.growth_ratio = growth
+	var origin := ExplosionActions.aim_point(demo.camera, Vector2(root.size) * Vector2(0.5, 0.62), 20.0)
+	origin.y = charge.radius_m
+	demo.set_capture_fixed_delta(float(system.config.max_substeps_per_frame) / float(system.config.simulation_hz))
+	print("SAMESPOT cfg scene=%d interval=%.2f count=%d clamp=%.1f peak_source=%.1f settled_offset=%.3f origin=%s" % [
+		scene_index, interval_s, count, solver.blast_velocity_clamp_mps, system.peak_source_mps(system.settled_charge(charge)), system.settled_charge(charge).formation_offset_s, origin])
+	var det_times: Array[float] = []
+	system.detonated.connect(func(_o, _c, _v): det_times.append(solver.simulation_time))
+	var fired := 0
+	var next_s := solver.simulation_time
+	var shots_done := {}
+	var end_s := solver.simulation_time + interval_s * count + 1.0
+	var next_print_s := 0.0
+	var audit_state := {"resident": {}, "released": {}, "worst_hot": 0, "worst_soot": 0, "sample": 0}
+	var audit_frame := 0
+	var audit_images := 0
+	while solver.simulation_time < end_s:
+		await process_frame
+		var now := solver.simulation_time
+		if fired < count and now >= next_s:
+			system.detonate(origin, charge)
+			fired += 1
+			next_s += interval_s
+		for k in det_times.size():
+			if k < 1:
+				continue
+			for delay_s in [0.1, 0.2, 0.3]:
+				var key := "%d_%d" % [k, int(delay_s * 10.0)]
+				if not shots_done.has(key) and now - det_times[k] >= delay_s:
+					shots_done[key] = true
+					await RenderingServer.frame_post_draw
+					var path := "%s/s%d_det%d_%dms.png" % [out_dir, scene_index, k + 1, int(delay_s * 1000.0)]
+					root.get_viewport().get_texture().get_image().save_png(path)
+					print("SAMESPOT SHOT det=%d delay=%.1f resident=%d path=%s" % [k + 1, now - det_times[k], int(solver.get_debug_pool_stats().get("resident", 0)), path])
+		if top_view and det_times.size() == count and now - det_times[count - 1] >= 0.2:
+			top_view = false
+			demo.orbit_cam.yaw += 45.0
+			demo.orbit_cam.pitch = -60.0
+			demo.orbit_cam.min_pitch = -90.0
+			await process_frame
+			await process_frame
+			await RenderingServer.frame_post_draw
+			root.get_viewport().get_texture().get_image().save_png("%s/top.png" % out_dir)
+		if audit_dir != "" and det_times.size() > 0:
+			audit_frame += 1
+			if audit_frame % 1 == 0:
+				var last_delay := now - det_times[det_times.size() - 1]
+				var want_image := det_times.size() == count and (audit_images == 0 and last_delay >= 0.1 or audit_images == 1 and last_delay >= 0.2 or audit_images == 2 and last_delay >= 0.3)
+				if want_image:
+					audit_images += 1
+				await _tile_audit(solver, origin, audit_state, audit_dir, "s%d_det%d_%dms" % [scene_index, det_times.size(), int(last_delay * 1000.0)] if want_image else "", now)
+		if now >= next_print_s:
+			var stats := solver.get_debug_pool_stats()
+			var budget := float(stats.get("budget", 1))
+			var soft := budget if solver.tile_budget <= 0 else minf(float(solver.tile_budget), budget)
+			var relief := lerpf(solver.blast_relief_max, 1.0, clampf(maxf(float(stats.get("free", 0)) - (budget - soft), 0.0) / (soft * FireGpuSolver.TILE_RELIEF_FRACTION), 0.0, 1.0))
+			print("SAMESPOT t=%.2f det=%d resident=%d cores=%d free=%d relief=%.2f exhausted=%d" % [now, det_times.size(), int(stats.get("resident", 0)), int(stats.get("cores", 0)), int(stats.get("free", 0)), relief, int(stats.get("exhausted", 0))])
+			next_print_s += 0.25
+	if audit_dir != "":
+		print("SAMESPOT AUDIT worst_hot_face_cells=%d worst_soot_face_cells=%d" % [audit_state.worst_hot, audit_state.worst_soot])
+		if gate:
+			var faces: int = audit_state.worst_hot + audit_state.worst_soot
+			print("%s explosion_faces visible face cells %d" % ["TEST PASS" if faces == 0 and audit_state.sample > 0 else "TEST FAIL", faces])
+			demo.queue_free()
+			await _boot_frames(2)
+			quit(0 if faces == 0 and audit_state.sample > 0 else 1)
+			return
+	demo.queue_free()
+	await _boot_frames(2)
+	print("SAMESPOT DONE")
+	quit(0)
+
+
+const AUDIT_HOT_DISPLAY := 0.2
+const AUDIT_SOOT_DISPLAY := 0.02
+const AUDIT_RELEASE_WINDOW := 40
+
+
+func _audit_pin(solver: FireGpuSolver) -> void:
+	var dims := solver.sim_dims()
+	var half := Vector3(dims.x, 0.0, dims.z) * solver.cell_size * 0.5
+	var lo := Vector3i((Vector3(-FireGpuSolver.PIN_HALF_XZ, 0.0, -FireGpuSolver.PIN_HALF_XZ) + half) / solver.cell_size) / FireTilePool.TILE
+	var hi := Vector3i((Vector3(FireGpuSolver.PIN_HALF_XZ, FireGpuSolver.PIN_HEIGHT, FireGpuSolver.PIN_HALF_XZ) + half) / solver.cell_size) / FireTilePool.TILE
+	var vtis := PackedInt32Array()
+	for z in range(lo.z, hi.z + 1):
+		for y in range(lo.y, hi.y + 1):
+			for x in range(lo.x, hi.x + 1):
+				vtis.append(FireTilePool.vti_of(Vector3i(x, y, z)))
+	solver._pool.bootstrap(vtis, lo, hi)
+
+
+func _audit_read(solver: FireGpuSolver, out: Dictionary) -> void:
+	var rd: RenderingDevice = solver._rd
+	var suffix := "_a" if solver._parity == 0 else "_b"
+	out["meta"] = solver._pool.read_slot_meta()
+	out["scal"] = rd.texture_get_data(solver._tex["scal" + suffix], 0).to_float32_array()
+	out["scal2"] = rd.texture_get_data(solver._tex["scal2" + suffix], 0).to_float32_array()
+	out["display"] = rd.texture_get_data(solver._tex["display"], 0)
+	out["done"] = true
+
+
+## Counts visible cells (hot gas, soot) on faces of resident tiles that touch a non-resident tile, split by whether that neighbour was released within the last AUDIT_RELEASE_WINDOW samples; writes a z-slice through [param origin] when [param image_name] is set.
+func _tile_audit(solver: FireGpuSolver, origin: Vector3, state: Dictionary, out_dir: String, image_name: String, now_s: float) -> void:
+	var read := {}
+	RenderingServer.call_on_render_thread(_audit_read.bind(solver, read))
+	if not await _fire_parity_wait(read, 20000):
+		print("SAMESPOT AUDIT read timeout")
+		return
+	var pool: FireTilePool = solver._pool
+	var cells := pool.atlas_cells()
+	var meta: PackedInt32Array = read.meta
+	var scal: PackedFloat32Array = read.scal
+	var scal2: PackedFloat32Array = read.scal2
+	var display: PackedByteArray = read.display
+	var resident := {}
+	for slot in meta.size() / 4:
+		if meta[slot * 4 + 2] == 1:
+			resident[meta[slot * 4]] = slot
+	var prev: Dictionary = state.resident
+	var released: Dictionary = state.released
+	var sample: int = int(state.get("sample", 0)) + 1
+	state["sample"] = sample
+	for vti in prev:
+		if not resident.has(vti):
+			released[vti] = sample
+	for vti in resident:
+		released.erase(vti)
+	state.resident = resident
+	var tile := FireTilePool.TILE
+	var amb := solver.ambient_temperature
+	var pool_stats := solver.get_debug_pool_stats()
+	var budget := float(pool_stats.get("budget", 1))
+	var soft := budget if solver.tile_budget <= 0 else minf(float(solver.tile_budget), budget)
+	var relief := lerpf(solver.blast_relief_max, 1.0, clampf(maxf(float(pool_stats.get("free", 0)) - (budget - soft), 0.0) / (soft * FireGpuSolver.TILE_RELIEF_FRACTION), 0.0, 1.0))
+	var hot := [0, 0]
+	var soot := [0, 0]
+	var dirs := [Vector3i(1, 0, 0), Vector3i(-1, 0, 0), Vector3i(0, 1, 0), Vector3i(0, -1, 0), Vector3i(0, 0, 1), Vector3i(0, 0, -1)]
+	for vti in resident:
+		var vt := FireTilePool.vt_of(vti)
+		var org := pool.atlas_origin(resident[vti])
+		for d in dirs:
+			var nvt: Vector3i = vt + d
+			if nvt.y < 0 or resident.has(FireTilePool.vti_of(nvt)):
+				continue
+			var recent: int = 0 if released.has(FireTilePool.vti_of(nvt)) and sample - int(released[FireTilePool.vti_of(nvt)]) <= AUDIT_RELEASE_WINDOW else 1
+			for a in tile:
+				for b in tile:
+					var l := Vector3i(a, b, 0)
+					if d.x != 0:
+						l = Vector3i(0 if d.x < 0 else tile - 1, a, b)
+					elif d.y != 0:
+						l = Vector3i(a, 0 if d.y < 0 else tile - 1, b)
+					else:
+						l = Vector3i(a, b, 0 if d.z < 0 else tile - 1)
+					var c := org + l
+					var idx := (c.z * cells.y + c.y) * cells.x + c.x
+					if display.decode_half(idx * 8) > AUDIT_HOT_DISPLAY:
+						hot[recent] += 1
+					if display.decode_half(idx * 8 + 2) > AUDIT_SOOT_DISPLAY:
+						soot[recent] += 1
+	state.worst_hot = maxi(state.worst_hot, hot[0] + hot[1])
+	state.worst_soot = maxi(state.worst_soot, soot[0] + soot[1])
+	if hot[0] + hot[1] + soot[0] + soot[1] > 0 or image_name != "":
+		print("SAMESPOT AUDIT t=%.2f relief=%.1f resident=%d released_recent=%d hot_face_cells(after_release=%d other=%d) soot_face_cells(after_release=%d other=%d)" % [now_s, relief, resident.size(), released.size(), hot[0], hot[1], soot[0], soot[1]])
+	if image_name != "":
+		_audit_image(solver, origin, resident, released, scal, scal2, out_dir + "/" + image_name + "_tiles.png")
+
+
+func _audit_image(solver: FireGpuSolver, origin: Vector3, resident: Dictionary, released: Dictionary, scal: PackedFloat32Array, scal2: PackedFloat32Array, path: String) -> void:
+	var pool: FireTilePool = solver._pool
+	var cells := pool.atlas_cells()
+	var dims := solver.sim_dims()
+	var tile := FireTilePool.TILE
+	var half := Vector3(dims.x, 0.0, dims.z) * solver.cell_size * 0.5
+	var oc := Vector3i((origin + half) / solver.cell_size)
+	var ovt := oc / tile
+	var radius := 10
+	var rows := 16
+	var scale := 4
+	var width := (2 * radius + 1) * tile
+	var height := rows * tile
+	var image := Image.create(width * scale, height * scale, false, Image.FORMAT_RGB8)
+	var amb := solver.ambient_temperature
+	for ty in rows:
+		for tx in range(-radius, radius + 1):
+			var vt := Vector3i(ovt.x + tx, ty, ovt.z)
+			var vti := FireTilePool.vti_of(vt)
+			var bg := Color(0.0, 0.0, 0.0)
+			var org := Vector3i.ZERO
+			var live := resident.has(vti)
+			if live:
+				bg = Color(0.14, 0.14, 0.14)
+				org = pool.atlas_origin(resident[vti])
+			elif released.has(vti):
+				bg = Color(0.0, 0.3, 0.0)
+			for ly in tile:
+				for lx in tile:
+					var col := bg
+					if live:
+						var c := org + Vector3i(lx, ly, oc.z % tile)
+						var idx := (c.z * cells.y + c.y) * cells.x + c.x
+						col.r = clampf(col.r + (scal[idx * 4] - amb) / 1500.0, 0.0, 1.0)
+						col.g = clampf(col.g + (scal[idx * 4] - amb) / 3000.0, 0.0, 1.0)
+						col.b = clampf(col.b + scal2[idx * 4 + 1] * 2.0, 0.0, 1.0)
+					var px := ((tx + radius) * tile + lx) * scale
+					var py := (height - 1 - (ty * tile + ly)) * scale
+					for oy in scale:
+						for ox in scale:
+							var edge := (lx == 0 or ly == 0) and ox == 0 and oy == 0
+							image.set_pixel(px + ox, py + oy, Color(0.5, 0.5, 0.5) if edge and live else col)
+	image.save_png(path)
+	print("SAMESPOT AUDIT image=%s origin_vt=%s" % [path, ovt])
+
+
+# explosion_faces: 16 charges 0.15 s apart on one spot, scene 0; fails when the display still shows hot gas or soot on a face of a resident tile with no tile behind it, which is the cut the explosion clip report shows.
+func _run_explosion_faces() -> void:
+	_extra = PackedStringArray(["0", "0.15", "16", "0", "res://tmp/probe_faces", "audit=res://tmp/probe_faces,gate=1"])
+	await _run_explosion_samespot()
 
 
 # explosion_leak <step,...>: boots the demo, runs the steps (scene0|scene1|scene2|next|throw|detonate|barrels|reset|wait), frees it and quits; run with --verbose to list leaked objects at exit.

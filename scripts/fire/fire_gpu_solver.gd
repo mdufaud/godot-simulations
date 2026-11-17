@@ -102,7 +102,7 @@ const STAT_MASS_SCALE := 1e9
 ##   torch3     tip radius, temperature, speed, pilot fraction
 ##   explosion  velocity clamp, blast count, curl-noise strength (0 = off), keep speed
 ##   blast_carry per slot: horizontal velocity [m/s] added once inside the source sphere
-##   blast_ring per slot: ring radius [m], ring half width [m], ring height [m]; a zero half width is a sphere
+##   blast_ring per slot: ring radius [m], ring half width [m], ring height [m], sphere lobe wavelength [m] (0 = 4 cells); a zero half width is a sphere
 ##   blast_soot soot keep unit, decay rate [1/s], base keep threshold, reserved slots
 ##   blast_relief relief slots, relief max (the tile pool's keep-bar ramp, for the soot floor)
 ##   turbulence curl-noise wavelength [m], band low [K], band high [K], evolution time [s]
@@ -1542,7 +1542,7 @@ func prepare_topology_render() -> void:
 	var tcl := _rd.compute_list_begin()
 	var relief := _relief_params()
 	_pool.record(tcl, _frame, TILE_ACTIVITY_THRESHOLD * tile_keep_scale, TILE_HOLD_FRAMES,
-		TILE_DILATE_RADIUS, wind, relief.x, relief.y, relief.z)
+		_dilate_radius(), wind, relief.x, relief.y, relief.z)
 	_rd.compute_list_end()
 	if profiling:
 		_rd.capture_timestamp("fire/topology_end")
@@ -1551,6 +1551,20 @@ func prepare_topology_render() -> void:
 		_push_constant(0, Vector3.ZERO, 1.0, 0.0), false)
 	_rd.compute_list_end()
 	_topology_prepared = true
+
+
+## Cells a field moving at [param speed_mps] crosses between two topology refreshes: [param catchup_steps] substeps per frame at [param hz], or [param interval_steps] when that is smaller and above 0.
+static func band_cells(speed_mps: float, hz: float, catchup_steps: int, interval_steps: int, cell_m: float) -> float:
+	var steps := catchup_steps if interval_steps <= 0 else mini(catchup_steps, interval_steps)
+	return speed_mps * float(steps) / (hz * cell_m)
+
+
+## Tiles the dilation band spans: under FIRE_BLAST the farthest the flow can travel between two topology refreshes at the velocity clamp, at most the shipped TILE_DILATE_RADIUS (the tile_dilate.comp thread grid).
+func _dilate_radius() -> int:
+	if not blast_enabled:
+		return TILE_DILATE_RADIUS
+	var travel_cells := band_cells(blast_velocity_clamp_mps, 1.0 / timestep, max_catchup_steps, topology_interval_steps, cell_size)
+	return clampi(ceili(travel_cells / float(FireTilePool.TILE)), 1, TILE_DILATE_RADIUS)
 
 
 ## Soot concentration below which fire_display draws nothing, at pool relief factor [param relief] (1 with the pool not under pressure).

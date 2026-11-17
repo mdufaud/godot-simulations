@@ -22,6 +22,9 @@ const EMBER_COUNT := 24
 const EMBER_LIFETIME_S := 0.9
 const EMBER_SIZE_M := 0.07
 const VISIBILITY_M := 30.0
+## A ball that only touched the ground keeps rolling this long, so it can still reach a barrel.
+const GROUND_ROLL_WINDOW_S := 1.0
+const TRAIL_LINGER_S := 0.25
 
 static var _noise: NoiseTexture2D
 static var _flame_material: ShaderMaterial
@@ -56,16 +59,31 @@ static func attach(ball: RigidBody3D, preset: ProjectilePreset) -> void:
 	light.light_energy = LIGHT_ENERGY
 	light.omni_range = LIGHT_RANGE_M
 	ball.add_child(light)
-	ball.body_entered.connect(_burn_out.bind(ball), CONNECT_ONE_SHOT)
+	ball.body_entered.connect(_burn_out.bind(ball, preset), CONNECT_ONE_SHOT)
+	if not preset.explodes:
+		ball.body_entered.connect(_despawn_on_barrel.bind(ball))
 
 
-## First contact: the flames and the light go out, so a ball resting on the ground adds no cost.
-static func _burn_out(_other: Node, ball: RigidBody3D) -> void:
+## First contact: the flames and the light go out, the smoke and embers stay behind in the world, and a ball that does not explode despawns after the roll window.
+static func _burn_out(_other: Node, ball: RigidBody3D, preset: ProjectilePreset) -> void:
+	var world := ball.get_parent()
 	for child in ball.get_children():
-		if child is GPUParticles3D:
-			child.emitting = false
-		elif child is OmniLight3D:
+		if child is OmniLight3D:
 			child.queue_free()
+		elif child is GPUParticles3D:
+			var particles := child as GPUParticles3D
+			particles.emitting = false
+			if not particles.local_coords and world != null:
+				particles.reparent(world, true)
+				particles.get_tree().create_timer(particles.lifetime + TRAIL_LINGER_S).timeout.connect(particles.queue_free)
+	if not preset.explodes and not ball.is_queued_for_deletion():
+		ball.get_tree().create_timer(GROUND_ROLL_WINDOW_S).timeout.connect(ball.queue_free)
+
+
+## Runs after the launcher reported the contact, so the barrel detonation is already out.
+static func _despawn_on_barrel(other: Node, ball: RigidBody3D) -> void:
+	if other is ExplosiveBarrel:
+		ball.queue_free()
 
 
 static func _core() -> ShaderMaterial:

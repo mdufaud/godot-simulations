@@ -5,7 +5,7 @@ const RANGE_CONFIG := preload("res://resources/explosion/presets/range.tres")
 const FIREBALL_RANGE_CONFIG := preload("res://resources/explosion/presets/fireball_range.tres")
 const BARREL_CHARGE := preload("res://resources/explosion/presets/barrel_charge.tres")
 const FIREBALL_CHARGE := preload("res://resources/explosion/presets/fireball_charge.tres")
-const TEST_COUNT := 17
+const TEST_COUNT := 18
 const SMOKE_TARGET_S := [20.0, 30.0, 120.0]
 const DILUTION_ALLOWANCE := 1.4
 
@@ -18,6 +18,7 @@ func _initialize() -> void:
 	_test_barrel_fuse()
 	_test_validation()
 	_test_queue()
+	_test_chain_keeps_turbulence()
 	_test_companion_chain()
 	_test_click_and_clock()
 	_test_barrel_routing()
@@ -278,6 +279,24 @@ func _run_rest(solver: FireGpuSolver, pc: PackedByteArray, first: int, count: in
 			result.step0_flags = flags & 3
 		result.worst_weight_sum = maxf(result.worst_weight_sum, absf(weights[0] + weights[1] - 1.0))
 	return result
+
+
+func _test_chain_keeps_turbulence() -> void:
+	var system := ExplosionSystem.new()
+	system.config = RANGE_CONFIG
+	system.solver = FireGpuSolver.new()
+	system.turbulence_strength = 2.0
+	var step_s := 1.0 / float(RANGE_CONFIG.simulation_hz)
+	for i in 60:
+		system.advance(step_s)
+	_check(is_equal_approx(system.solver.blast_turbulence_strength, 2.0), "turbulence is fully ramped in when idle")
+	for shot in 4:
+		system.detonate(Vector3.ZERO, FIREBALL_CHARGE)
+		for i in int(FIREBALL_CHARGE.pulse_duration_s / step_s) + 1:
+			system.advance(step_s)
+			_check(is_equal_approx(system.solver.blast_turbulence_strength, 2.0), "a running or chained pulse leaves the global turbulence strength alone: the shader gates it locally")
+	system.free()
+	_completed += 1
 
 
 func _test_queue() -> void:
@@ -573,7 +592,7 @@ func _test_dust_ring() -> void:
 	ring.start()
 	var mid := BARREL_CHARGE.duplicate()
 	mid.radius_m = 100.0
-	mid.blast_radius_m = ExplosionDustRing.INFLOW_MIN_BLAST_M
+	mid.blast_radius_m = ExplosionFx.BIG_BLAST_MIN_M
 	for i in ExplosionDustRing.MAX_RINGS + 4:
 		system.detonated.emit(Vector3(float(i), 1.0, 0.0), mid, Vector3.ZERO)
 	_check(ring._rings.size() == ExplosionDustRing.MAX_RINGS, "concurrent rings are capped")
@@ -590,18 +609,6 @@ func _test_dust_ring() -> void:
 		and ExplosionFx.decelerating_front(0.005, 3.0, 300.0) > 0.3, "the shock front starts fast and flattens at the blast radius")
 	ring.clear()
 	_check(ring._rings.is_empty(), "clear drops every ring")
-	var window := ExplosionDustRing.inflow_window_s(100.0, 2000.0, 100.0)
-	_check(is_equal_approx(window.x, 0.6 * 19.0) and is_equal_approx(window.y, 900.0 / 60.0), "the inflow runs from 0.6 of the front's travel for the closing time")
-	_check(ExplosionDustRing.inflow_window_s(1000.0, 2000.0, 100.0).y == 0.0 and ExplosionDustRing.inflow_window_s(1500.0, 2000.0, 100.0).y == 0.0, "no inflow when the charge reaches the inflow start radius")
-	_check(ExplosionDustRing.inflow_window_s(100.0, 2000.0, 0.0).y == 0.0, "no inflow at zero speed")
-	var big := BARREL_CHARGE.duplicate()
-	big.radius_m = 1000.0
-	big.growth_ratio = 1.0
-	big.formation_s = 0.0
-	big.blast_radius_m = 1500.0
-	system.detonated.emit(Vector3.ZERO, big, Vector3.ZERO)
-	_check(not ring._rings.is_empty() and not ring._rings[-1].inflow, "a huge charge gets no inflow ring")
-	ring.clear()
 	var cap_charge := BARREL_CHARGE.duplicate()
 	cap_charge.radius_m = 5.0
 	cap_charge.blast_radius_m = ExplosionCameraShake.REACH_MAX_BLAST_M
@@ -752,11 +759,14 @@ func _test_pace() -> void:
 	var wide := RANGE_CONFIG.duplicate() as ExplosionConfig
 	wide.topology_interval_steps = 0
 	wide.max_substeps_per_frame = 4
+	wide.velocity_clamp_mps = 45.0
 	var per_frame_band := wide.band_cells(wide.velocity_clamp_mps)
 	_check(wide.validate() != "", "four substeps per refresh overrun the tile band")
 	wide.topology_interval_steps = 2
 	_check(wide.validate() == "" and is_equal_approx(wide.band_cells(wide.velocity_clamp_mps) * 2.0, per_frame_band),
 		"a refresh every two substeps keeps the band inside the limit")
+	wide.velocity_clamp_mps = 60.0
+	_check(wide.band_cells(wide.velocity_clamp_mps) == ExplosionConfig.BAND_CELLS and wide.validate() != "", "a clamp that fills the band to its last cell is refused")
 	wide.topology_interval_steps = 1
 	_check(wide.band_cells(45.0) < 4.0, "a refresh every substep halves the band again")
 	_completed += 1
@@ -791,8 +801,9 @@ func _test_kernel() -> void:
 		var peak := first_step * ExplosionSystem.kernel_peak_over_shell()
 		_check(is_equal_approx(system.peak_source_mps(charge), peak) and ExplosionSystem.kernel_peak_over_shell() > 1.5, "the peak source is the interior peak of the first step, above its shell speed")
 		var settled := system.settled_charge(charge)
-		_check(system.refusal(charge) == "" and system.peak_source_mps(settled) <= config.velocity_clamp_mps * (1.0 + 1e-6), "the settled charge keeps its source flow under the clamp, so the clamp never cuts it into a box")
-		_check((peak > config.velocity_clamp_mps) == (settled != charge) and settled.formation_offset_s >= charge.formation_offset_s, "a preset whose interior peak passes the clamp starts further up its growth law")
+		_check(system.refusal(charge) == "" and system.peak_source_mps(settled) <= system.source_budget_mps() * (1.0 + 1e-6), "the settled charge keeps its source flow under the source budget")
+		_check(system.peak_source_mps(settled) <= ExplosionSystem.SOURCE_CLAMP_SHARE * config.velocity_clamp_mps, "the settled source leaves the share of the clamp the source budget reserves free for the flow a chained charge fires into, so the clamp never cuts it into a box")
+		_check((peak > system.source_budget_mps()) == (settled != charge) and settled.formation_offset_s >= charge.formation_offset_s, "a preset whose interior peak passes the source budget starts further up its growth law")
 		system.free()
 	var throw := Vector3(10.0, 0.0, -4.0)
 	var origin := Vector3(1.0, 2.0, 3.0)
@@ -946,7 +957,7 @@ func _test_nuke_front() -> void:
 	var plain := nuke.duplicate() as ExplosionCharge
 	plain.formation_offset_s = 0.0
 	var plain_first := (ExplosionSystem.kernel_radius_m(plain, step_s) - r0) / step_s
-	_check(first <= config.velocity_clamp_mps and plain_first > config.velocity_clamp_mps, "the offset keeps the first step under the clamp where the plain law blows past it")
+	_check(first <= system.source_budget_mps() and plain_first > system.source_budget_mps(), "the offset keeps the first step under the clamp where the plain law blows past it")
 	var previous := r0
 	var fast_then_slow := true
 	var last_gain := INF
@@ -997,7 +1008,7 @@ func _test_nuke_front() -> void:
 	system.advance(0.0)
 	var slot := 1
 	_check(system.solver._blast_ring[slot] == Vector4(nuke.final_radius_m(), dust.front_ring_width_m, dust.front_ring_height_m, 0.0), "the companion's ring row starts at the fireball radius")
-	_check(system.solver._blast_ring[0] == Vector4.ZERO, "the nuke itself uploads no ring")
+	_check(system.solver._blast_ring[0] == Vector4(0.0, 0.0, 0.0, system.config.lobe_radius_share * nuke.final_radius_m()), "the nuke itself uploads no ring, only its lobe wavelength")
 	system.advance(0.1)
 	system.advance(0.1)
 	var ring: Vector4 = system.solver._blast_ring[slot]

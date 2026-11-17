@@ -19,7 +19,7 @@ var config: ExplosionConfig
 var solver: FireGpuSolver
 ## Negative follows the frame delta; a capture harness sets a fixed step of simulated seconds, which bypasses Engine.time_scale (bodies still follow it).
 var fixed_delta_s := -1.0
-## Curl-noise strength the solver ramps in after each pulse; starts at the config value, a capture harness may override it.
+## Curl-noise strength the solver ramps in after a reset; starts at the config value, a capture harness may override it.
 var turbulence_strength := 0.0
 ## Multiplies the shock speed handed to rigid bodies by [signal blast]; read when a charge is released.
 var blast_force_scale := 1.0
@@ -31,6 +31,7 @@ var _pending: Array[Dictionary] = []
 var _slots: Array[Dictionary] = []
 var _started := false
 var _vorticity_ramp := 0.0
+var _confinement_ramp := 0.0
 var _exhaust_warned := false
 
 
@@ -168,21 +169,28 @@ func peak_source_mps(charge: ExplosionCharge) -> float:
 
 
 const FORMATION_OFFSET_MAX_S := 5.0
+## Share of the velocity clamp a source flow may take; the rest is headroom for the flow a chained charge fires into.
+const SOURCE_CLAMP_SHARE := 0.75
 
 
-## [param charge], or a copy whose growth law starts far enough up its curve for the source flow to stay under the velocity clamp.
+## Fastest source flow a charge may drive.
+func source_budget_mps() -> float:
+	return config.velocity_clamp_mps * SOURCE_CLAMP_SHARE
+
+
+## [param charge], or a copy whose growth law starts far enough up its curve for the source flow to stay under the source budget.
 func settled_charge(charge: ExplosionCharge) -> ExplosionCharge:
-	if not charge.grows() or peak_source_mps(charge) <= config.velocity_clamp_mps:
+	if not charge.grows() or peak_source_mps(charge) <= source_budget_mps():
 		return charge
 	var settled := charge.duplicate() as ExplosionCharge
 	settled.formation_offset_s = FORMATION_OFFSET_MAX_S
-	if peak_source_mps(settled) > config.velocity_clamp_mps:
+	if peak_source_mps(settled) > source_budget_mps():
 		return charge
 	var lo := charge.formation_offset_s
 	var hi := FORMATION_OFFSET_MAX_S
 	for i in 40:
 		settled.formation_offset_s = 0.5 * (lo + hi)
-		if peak_source_mps(settled) > config.velocity_clamp_mps:
+		if peak_source_mps(settled) > source_budget_mps():
 			lo = settled.formation_offset_s
 		else:
 			hi = settled.formation_offset_s
@@ -201,7 +209,7 @@ func slowest_peak_mps(charge: ExplosionCharge) -> float:
 
 ## Speed the clamp leaves above the source flow of [param charge] for a carried impulse.
 func carry_headroom_mps(charge: ExplosionCharge) -> float:
-	return maxf(config.velocity_clamp_mps - peak_source_mps(charge), 0.0)
+	return maxf(source_budget_mps() - peak_source_mps(charge), 0.0)
 
 
 ## "" when [param charge] and its companions may run on this config, else the reason they may not.
@@ -221,10 +229,10 @@ func _refusal_link(charge: ExplosionCharge, parent: ExplosionCharge) -> String:
 		if ride_s > charge.pulse_duration_s:
 			return "the front ring needs %.1f s to reach its cap, longer than its %.1f s pulse" % [ride_s, charge.pulse_duration_s]
 	var peak := peak_source_mps(settled_charge(charge))
-	if peak > config.velocity_clamp_mps:
-		return "peak source speed %.1f m/s exceeds the %.1f m/s velocity clamp" % [peak, config.velocity_clamp_mps]
+	if peak > source_budget_mps():
+		return "peak source speed %.1f m/s exceeds the %.1f m/s source budget" % [peak, source_budget_mps()]
 	if charge.carry_fraction > 0.0 and not charge.grows() and carry_headroom_mps(charge) <= 0.0:
-		return "carry_fraction needs headroom under the %.1f m/s velocity clamp" % config.velocity_clamp_mps
+		return "carry_fraction needs headroom under the %.1f m/s source budget" % source_budget_mps()
 	if charge.companion != null:
 		return _refusal_link(charge.companion, charge)
 	return ""
@@ -238,7 +246,7 @@ func max_charge_scale(charge: ExplosionCharge) -> float:
 	for i in ExplosionCharge.MAX_COMPANIONS + 1:
 		if link == null:
 			break
-		limit = minf(limit, config.velocity_clamp_mps / slowest_peak_mps(link))
+		limit = minf(limit, source_budget_mps() / slowest_peak_mps(link))
 		if parent != null and link.has_front_ring():
 			var span_m := link.radius_m - parent.final_radius_m()
 			if span_m > 0.0:
@@ -265,6 +273,7 @@ func reset() -> void:
 		return
 	solver.reset_clock()
 	_vorticity_ramp = 0.0
+	_confinement_ramp = 0.0
 	clear_smoke()
 
 
@@ -369,6 +378,7 @@ func _upload_blasts(sim_dt: float) -> void:
 		var radius_m := kernel_radius_m(charge, age)
 		var soot_fraction := charge.soot_fraction
 		var ring_reach_m := 0.0
+		ring[i] = Vector4(0.0, 0.0, 0.0, config.lobe_radius_share * charge.final_radius_m())
 		if charge.has_front_ring():
 			var front: Vector2 = _slots[i].front
 			var ring_m := front_ring_radius_m(charge, front, age)
@@ -438,17 +448,18 @@ func _push_afterwind() -> void:
 	solver.set_afterwind(Vector4.ZERO, Vector4.ZERO)
 
 
-## Confinement stays off while a pulse drives the flow, then ramps to the configured strength.
+## The curl noise ramps in after a reset and is gated locally by the solver (blast_gate in fire_common.comp). Confinement stays off while any pulse runs, then ramps in.
 func _ramp_vorticity(sim_dt: float) -> void:
 	var pulsing := not _pending.is_empty()
 	for slot in _slots:
 		if not slot.is_empty() and not slot.charge.continuous:
 			pulsing = true
 	if pulsing:
-		_vorticity_ramp = 0.0
+		_confinement_ramp = 0.0
 	else:
-		_vorticity_ramp = minf(_vorticity_ramp + sim_dt / ExplosionConfig.VORTICITY_RAMP_S, 1.0)
-	solver.vorticity_strength = config.vorticity_strength * _vorticity_ramp
+		_confinement_ramp = minf(_confinement_ramp + sim_dt / ExplosionConfig.VORTICITY_RAMP_S, 1.0)
+	_vorticity_ramp = minf(_vorticity_ramp + sim_dt / ExplosionConfig.VORTICITY_RAMP_S, 1.0)
+	solver.vorticity_strength = config.vorticity_strength * _confinement_ramp
 	solver.blast_turbulence_strength = turbulence_strength * _vorticity_ramp
 
 
