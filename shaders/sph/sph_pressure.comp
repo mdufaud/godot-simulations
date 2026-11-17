@@ -3,6 +3,9 @@ void main() {
 	if (i >= uint(params.grid_dims.w)) {
 		return;
 	}
+	if (skip_dead(velocities.data[i].w)) {
+		return;
+	}
 	vec3 pos = predicted.data[i].xyz;
 	float density = densities.data[i];
 	float near_density = near_densities.data[i];

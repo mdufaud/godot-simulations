@@ -3,11 +3,20 @@ void main() {
 	if (i >= uint(params.grid_dims.w)) {
 		return;
 	}
+	if (skip_dead(velocities.data[i].w)) {
+		return;
+	}
 	vec3 pos = predicted.data[i].xyz;
 	float density = 0.0;
 	float near = 0.0;
+	int neighbours = 0;
 	// Self included (dst = 0) so density is never zero -> no div-by-zero later.
+	bool count_only = drag_in_density();
 	FOREACH_NEIGHBOR(pos,
+		if (count_only && neighbours >= 9) {
+			s_ = end_;
+			continue;
+		}
 		vec3 d = predicted.data[j].xyz - pos;
 		float r2 = dot(d, d);
 		if (r2 >= params.kernel.y) {
@@ -16,7 +25,13 @@ void main() {
 		float dst = sqrt(r2);
 		density += sph_density_k(dst);
 		near += sph_near_density_k(dst);
+		neighbours++;
 	)
 	densities.data[i] = density;
 	near_densities.data[i] = near;
+	// Same drag sph_pressure applies; the self term is in the count.
+	if (drag_in_density() && neighbours < 9) {
+		vec4 vel = velocities.data[i];
+		velocities.data[i] = vec4(vel.xyz - vel.xyz * params.sim.x * 0.75, vel.w);
+	}
 }

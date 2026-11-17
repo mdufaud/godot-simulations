@@ -54,7 +54,7 @@ func _run() -> void:
 	root.add_child(_demo)
 	await process_frame
 	_demo.set_frozen(true)
-	_demo.apply_preset(4)
+	_demo.set_quality_profile(0)
 	for frame in 360:
 		await process_frame
 		if _demo.capture_ready():

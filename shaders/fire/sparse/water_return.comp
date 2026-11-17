@@ -148,11 +148,11 @@ void main() {
 
 	// A droplet whose mass has drained to almost nothing has effectively soaked
 	// away: banish it below the world so it stops rendering as a stray blob and
-	// drops out of the domain the next scatter skips. The SPH integrator then just
-	// lets it fall further, never to return.
+	// drops out of the domain the next scatter skips. Mass 0 makes the SPH passes
+	// treat it as inert (skip_dead_particles) until an emission recycles the slot.
 	if (m_new < params.drain_cutoff) {
 		part.positions[pidx].y = -1000.0;
-		vel.velocities[pidx].w = 0.0;
+		vel.velocities[pidx] = vec4(0.0);
 		return;
 	}
 

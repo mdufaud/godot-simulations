@@ -17,6 +17,7 @@ var shadow_material := ShaderMaterial.new()
 var _density_texture: Texture3DRD
 var _light_texture: Texture3DRD
 var _dye_texture: Texture3DRD
+var _rest_textures: Array[Texture3DRD] = []
 var _light_table := Image.create_empty(LIGHT_TEXELS, MAX_VOLUME_LIGHTS, false, Image.FORMAT_RGBAF)
 var _light_table_texture := ImageTexture.create_from_image(_light_table)
 
@@ -50,6 +51,14 @@ func bind(solver: SmokeSolver) -> void:
 	material.set_shader_parameter("density_tex", _density_texture)
 	material.set_shader_parameter("light_tex", _light_texture)
 	material.set_shader_parameter("dye_tex", _dye_texture)
+	_rest_textures.clear()
+	material.set_shader_parameter("rest_uv_scale", Vector3(solver.grid_dims())
+		/ (float(SmokeSolver.REST_DOWNSAMPLE) * Vector3(solver.rest_dims())))
+	for index in 2:
+		var rest := Texture3DRD.new()
+		rest.texture_rd_rid = solver.rest_texture_rid(index)
+		_rest_textures.append(rest)
+		material.set_shader_parameter("rest%d_tex" % (index + 1), rest)
 	shadow_material.set_shader_parameter("light_tex", _light_texture)
 	visible = true
 
@@ -63,9 +72,14 @@ func release() -> void:
 	for texture in [_density_texture, _light_texture, _dye_texture]:
 		if texture != null:
 			texture.texture_rd_rid = RID()
+	for rest in _rest_textures:
+		rest.texture_rd_rid = RID()
+	_rest_textures.clear()
 	_density_texture = null
 	_light_texture = null
 	_dye_texture = null
+	material.set_shader_parameter("rest1_tex", null)
+	material.set_shader_parameter("rest2_tex", null)
 	material.set_shader_parameter("density_tex", null)
 	material.set_shader_parameter("light_tex", null)
 	material.set_shader_parameter("dye_tex", null)
@@ -81,6 +95,9 @@ func sync(config: SmokeConfig, sun_direction: Vector3, sun_radiance: Color,
 	material.set_shader_parameter("extinction_per_m", config.extinction_per_m)
 	material.set_shader_parameter("scattering_albedo", config.scattering_albedo)
 	material.set_shader_parameter("phase_g", config.phase_g)
+	material.set_shader_parameter("detail_erosion",
+		config.detail_erosion_fraction if _rest_textures.size() == 2 and _rest_textures[0].texture_rd_rid.is_valid() else 0.0)
+	material.set_shader_parameter("detail_wavelength_m", config.detail_wavelength_m)
 	material.set_shader_parameter("smoke_color", config.smoke_color)
 	material.set_shader_parameter("sun_direction", sun_direction)
 	material.set_shader_parameter("sun_radiance", sun)

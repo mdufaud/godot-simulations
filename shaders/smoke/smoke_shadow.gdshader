@@ -1,6 +1,6 @@
 shader_type spatial;
 // next_pass overlay that darkens a surface by the smoke between it and the sun.
-// The light volume holds the transmittance from each cell to the sun, so a point
+// The light volume holds the optical depth from each cell to the sun, so a point
 // outside the grid reads it where its sun ray enters the grid.
 render_mode unshaded, blend_mul, depth_draw_never, cull_back, fog_disabled, shadows_disabled;
 
@@ -30,7 +30,7 @@ void fragment() {
 	float t1 = min(min(t_far.x, t_far.y), t_far.z);
 	float transmittance = 1.0;
 	if (t1 > t0) {
-		transmittance = texture(light_tex, (world_pos + dir * t0 - domain_origin_m) / domain_extent_m).r;
+		transmittance = exp(-texture(light_tex, (world_pos + dir * t0 - domain_origin_m) / domain_extent_m).r);
 	}
 	// Only the direct-sun share of the surface's light is shadowed.
 	const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);

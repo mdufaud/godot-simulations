@@ -93,6 +93,13 @@ void main() {
 	if (i >= uint(params.grid_dims.w)) {
 		return;
 	}
+	if (skip_dead(velocities.data[i].w)) {
+		if (last_substep()) {
+			uint w = uint(params.misc.x);
+			imageStore(position_tex, ivec2(int(i % w), int(i / w)), vec4(positions.data[i].xyz, 0.0));
+		}
+		return;
+	}
 	vec3 pos = predicted.data[i].xyz;
 	float yield_stress = scene.fluid_rheology.x;
 	float carried = positions.data[i].w;
@@ -281,7 +288,7 @@ void main() {
 	}
 	positions.data[i] = vec4(p, temp);
 	velocities.data[i] = vec4(v, velocities.data[i].w);
-	if (params.misc.z == 1) {
+	if (last_substep()) {
 		uint w = uint(params.misc.x);
 		ivec2 texel = ivec2(int(i % w), int(i / w));
 		float attrib = params.material == MATERIAL_OIL || is_lava() || params.material == MATERIAL_ASTRAL || params.material == MATERIAL_PRISMATIC_SLIME || params.material == MATERIAL_LIGHT_PASTE ? temp : length(v);

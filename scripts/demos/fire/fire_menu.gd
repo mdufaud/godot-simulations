@@ -11,7 +11,6 @@ var oxygen_bar: ProgressBar
 var temp_bar: ProgressBar
 var wood_bar: ProgressBar
 var wood_label: Label
-var preset_status_label: Label
 
 var _wood_group: VBoxContainer
 var _gas_group: VBoxContainer
@@ -34,7 +33,7 @@ func build(host) -> void:
 	var solver: FireGpuSolver = host.solver
 	var water: FireWater = host.water
 	var wood_pile: WoodPile = host.wood_pile
-	var quality: FireQuality = host.quality
+	var quality: SimQualityState = host.quality
 
 	fuel_bar = menu.add_progress_bar("Fuel", 100.0)
 	oxygen_bar = menu.add_progress_bar("Oxygen", 100.0)
@@ -42,18 +41,16 @@ func build(host) -> void:
 
 	menu.add_separator()
 	menu.add_section("Quality")
-	menu.add_option_button("Performance preset",
-		FireQuality.PRESET_NAMES, quality.preset, quality.set_preset)
-	preset_status_label = menu.add_label("")
-	preset_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	quality.attach_menu_option(menu)
 	var pool_quality_names: Array[String] = []
 	for budget in FireGpuSolver.POOL_BUDGETS:
 		pool_quality_names.append("%d tiles" % budget)
-	# Registered so presets carry the atlas: rung 2 (2048) for every base preset,
-	# rung 3 (4096) for Ultra.
+	# Bound so tiers carry the atlas: 2048 slots up to High, 4096 for Ultra.
 	var pool_option := menu.add_option_button("Pool budget", pool_quality_names,
 		FireGpuSolver.POOL_BUDGETS.find(solver.pool_budget), host.set_pool_budget)
-	quality.register("pool", pool_option, host.set_pool_budget)
+	quality.bind("pool_budget_tiles", pool_option,
+		func(budget: int): host.set_pool_budget(FireGpuSolver.POOL_BUDGETS.find(budget)),
+		func(budget: int) -> int: return FireGpuSolver.POOL_BUDGETS.find(budget))
 
 	menu.add_separator()
 	_wood_section = menu.add_section("Wood")
@@ -161,7 +158,7 @@ func build(host) -> void:
 	menu.add_section("Flow")
 	var vorticity_strength := menu.add_slider("Vorticity strength", 0.0, 50.0,
 		solver.vorticity_strength, func(v: float): solver.vorticity_strength = v)
-	quality.register("vorticity_strength", vorticity_strength,
+	quality.bind("vorticity_strength", vorticity_strength,
 		func(v: float): solver.vorticity_strength = v)
 	menu.add_slider("Turbulence Cs", 0.0, 0.4, solver.smagorinsky_cs,
 		func(v: float): solver.smagorinsky_cs = v)
@@ -177,15 +174,12 @@ func build(host) -> void:
 	# flame (reaction ~6, T ~2100 K) and is the default.
 	menu.add_slider("Wood flame boost", 1.0, 100.0, 16.0, host.set_wood_flame_boost,
 		true, 1.0)
-	# Budget the Auto ladder aims at; thresholds derive from it.
-	menu.add_slider("Target FPS", 30.0, 240.0, 60.0, host.set_target_fps,
-		true, 5.0)
 
 	_build_performance_section(host, menu, solver, quality)
 
 
 func _build_performance_section(host, menu: SimMenu, solver: FireGpuSolver,
-		quality: FireQuality) -> void:
+		quality: SimQualityState) -> void:
 	var presentation: FirePresentation = host.presentation
 	menu.add_separator()
 	menu.add_section("Performance")
@@ -193,87 +187,91 @@ func _build_performance_section(host, menu: SimMenu, solver: FireGpuSolver,
 		float(solver.pressure_iterations),
 		func(v: float): solver.pressure_iterations = int(v))
 	pressure_slider.step = 2.0
-	quality.register("pressure", pressure_slider,
+	quality.bind("pressure_iterations", pressure_slider,
 		func(v: float): solver.pressure_iterations = int(v))
 	var keep_slider := menu.add_slider("Tile keep threshold", 1.0, 4.0,
 		solver.tile_keep_scale, func(v: float): solver.tile_keep_scale = v)
 	keep_slider.step = 0.25
-	quality.register("tile_keep", keep_slider,
+	quality.bind("tile_keep_scale", keep_slider,
 		func(v: float): solver.tile_keep_scale = v)
 	var budget_slider := menu.add_slider("Tile budget (0 = pool)", 0.0, 4096.0,
 		float(solver.tile_budget), func(v: float): solver.tile_budget = int(v))
 	budget_slider.step = 256.0
-	quality.register("tile_budget", budget_slider,
+	quality.bind("tile_budget_tiles", budget_slider,
 		func(v: float): solver.tile_budget = int(v))
 	# Entry order is the enum order, not the quality order: the third mode was
 	# appended so that a preset storing 0 or 1 keeps meaning what it meant.
 	var advection_option := menu.add_option_button("Advection",
 		["MacCormack", "Semi-Lagrangian", "MacCormack (scalars)"],
 		solver.advection_mode, host.set_advection_mode)
-	quality.register("advection", advection_option, host.set_advection_mode)
+	quality.bind("advection_mode", advection_option, host.set_advection_mode)
 	var vorticity_option := menu.add_option_button("Vorticity mode",
 		["Full", "Reduced", "Off"], solver.vorticity_mode, host.set_vorticity_mode)
-	quality.register("vorticity_mode", vorticity_option, host.set_vorticity_mode)
+	quality.bind("vorticity_mode", vorticity_option, host.set_vorticity_mode)
 	var vorticity_frequency := menu.add_slider("Vorticity frequency", 1.0, 4.0,
 		float(solver.vorticity_interval),
 		func(v: float): solver.vorticity_interval = int(v))
 	vorticity_frequency.step = 1.0
-	quality.register("vorticity_frequency", vorticity_frequency,
+	quality.bind("vorticity_interval", vorticity_frequency,
 		func(v: float): solver.vorticity_interval = int(v))
 	var simulation_rate_names := ["5 Hz", "10 Hz", "15 Hz", "30 Hz", "60 Hz", "120 Hz"]
 	var simulation_rate := menu.add_option_button("Simulation rate", simulation_rate_names,
-		FireQuality.SIMULATION_RATES.find(solver.simulation_hz), host.set_simulation_hz)
-	quality.register("simulation_hz", simulation_rate, host.set_simulation_hz)
+		FireQualityProfile.SIMULATION_RATES_HZ.find(solver.simulation_hz), host.set_simulation_hz)
+	quality.bind("simulation_hz", simulation_rate,
+		func(hz: int): host.set_simulation_hz(FireQualityProfile.SIMULATION_RATES_HZ.find(hz)),
+		func(hz: int) -> int: return FireQualityProfile.SIMULATION_RATES_HZ.find(hz))
 	var temporal_interpolation := menu.add_toggle("Temporal interpolation",
 		presentation.temporal_interpolation, presentation.set_temporal_interpolation)
-	quality.register("temporal", temporal_interpolation,
+	quality.bind("temporal", temporal_interpolation,
 		presentation.set_temporal_interpolation)
 	var catchup := menu.add_slider("Max catch-up substeps", 1.0, 4.0,
 		float(solver.max_catchup_steps), host.set_max_catchup_steps)
 	catchup.step = 1.0
-	quality.register("catchup", catchup, host.set_max_catchup_steps)
-	var water_substeps := menu.add_slider("Water SPH substeps", 4.0, 16.0,
+	quality.bind("catchup_steps", catchup, host.set_max_catchup_steps)
+	var water_substeps := menu.add_slider("Water SPH substeps", 2.0, 16.0,
 		float(host.water_substeps), host.set_water_substeps)
 	water_substeps.step = 1.0
-	quality.register("water_substeps", water_substeps, host.set_water_substeps)
+	quality.bind("water_substeps", water_substeps, host.set_water_substeps)
 	var water_adaptive := menu.add_toggle("Adaptive water substeps",
 		host.water_adaptive_substeps, host.set_water_adaptive_substeps)
-	quality.register("water_adaptive", water_adaptive, host.set_water_adaptive_substeps)
+	quality.bind("water_adaptive", water_adaptive, host.set_water_adaptive_substeps)
 	var water_cap := menu.add_slider("Water particle cap", 1024.0, 16384.0,
 		float(host.water_particle_cap), host.set_water_particle_cap)
 	water_cap.step = 1024.0
-	quality.register("water_cap", water_cap, host.set_water_particle_cap)
+	quality.bind("water_cap", water_cap, host.set_water_particle_cap)
 	var march_step := menu.add_slider("Volume march step", 0.25, 4.0, 0.75,
 		func(v: float): presentation.set_volume_parameter("march_step", v))
 	march_step.step = 0.05
-	quality.register("march_step", march_step,
+	quality.bind("march_step_cells", march_step,
 		func(v: float): presentation.set_volume_parameter("march_step", v))
 	var march_budget := menu.add_slider("Volume march budget", 64.0, 512.0, 320.0,
 		func(v: float): presentation.set_volume_parameter("march_budget", int(v)))
 	march_budget.step = 8.0
-	quality.register("march_budget", march_budget,
+	quality.bind("march_budget_steps", march_budget,
 		func(v: float): presentation.set_volume_parameter("march_budget", int(v)))
 	var march_distance := menu.add_slider("Volume max distance", 16.0, 128.0, 80.0,
 		func(v: float): presentation.set_volume_parameter("max_distance", v))
 	march_distance.step = 1.0
-	quality.register("march_distance", march_distance,
+	quality.bind("march_distance_m", march_distance,
 		func(v: float): presentation.set_volume_parameter("max_distance", v))
 	var water_scale := menu.add_slider("Water render scale", 0.25, 1.0, 1.0,
 		presentation.set_water_render_scale)
 	water_scale.step = 0.05
-	quality.register("water_scale", water_scale, presentation.set_water_render_scale)
+	quality.bind("water_scale", water_scale, presentation.set_water_render_scale)
 	var render_scale := menu.add_slider("Global render scale", 0.4, 1.0, 1.0,
 		host.set_render_scale)
 	render_scale.step = 0.05
-	quality.register("render_scale", render_scale, host.set_render_scale)
-	var msaa := menu.add_option_button("Anti-aliasing", FireQuality.MSAA_NAMES,
-		FireQuality.MSAA_MODES.find(host.viewport_guard.msaa()), host.set_msaa)
-	quality.register("msaa", msaa, host.set_msaa)
+	quality.bind("render_scale", render_scale, host.set_render_scale)
+	var msaa := menu.add_option_button("Anti-aliasing", FireQualityProfile.MSAA_NAMES,
+		FireQualityProfile.MSAA_MODES.find(host.viewport_guard.msaa()), host.set_msaa)
+	quality.bind("msaa", msaa,
+		func(mode: int): host.set_msaa(FireQualityProfile.MSAA_MODES.find(mode)),
+		func(mode: int) -> int: return FireQualityProfile.MSAA_MODES.find(mode))
 	var volume_half := menu.add_toggle("Half-res volume pass", false,
 		presentation.set_half_res)
-	quality.register("volume_half", volume_half, presentation.set_half_res)
+	quality.bind("volume_half", volume_half, presentation.set_half_res)
 	# Fire/water composition (lot H) and the smoke-light/jitter knobs (lot J).
-	# Deliberate look knobs, not preset keys: they trade realism for cost on
+	# Deliberate look knobs, not tier keys: they trade realism for cost on
 	# this machine and stay where the user puts them.
 	menu.add_toggle("Water depth composite", presentation.water_depth_composite,
 		host.set_water_depth_composite)
@@ -284,14 +282,12 @@ func _build_performance_section(host, menu: SimMenu, solver: FireGpuSolver,
 		host.set_smoke_light_gain, true, 0.01)
 	menu.add_slider("Light flicker", 0.0, 0.3, presentation.flicker_amount,
 		host.set_light_flicker, true, 0.01)
-	menu.add_toggle("Animated jitter", true, host.set_animated_jitter)
+	menu.add_toggle("Animated jitter", false, host.set_animated_jitter)
 	menu.add_slider("Upsample depth tolerance", 0.005, 0.08, 0.05,
 		host.set_depth_tolerance, true, 0.005)
-	# Apply the default preset rather than only labelling it. Every slider above was
-	# built with the Reference value baked into its constructor, so a demo that never
-	# applied its own default ran the reference configuration whatever the preset
-	# selector said it was.
-	quality.set_preset(quality.preset)
+	# Apply the stored tier rather than only labelling it: every slider above was
+	# built with a baked constructor value, and no bound widget has been pushed yet.
+	quality.restore()
 
 
 ## Shows the widgets that belong to the active fuel and hides the others.

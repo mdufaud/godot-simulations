@@ -5,7 +5,7 @@ extends Node3D
 ## this node owns the frame order — emitters, then the grid step, then the water —
 ## and hands the rest to the demo helpers in scripts/demos/fire/: FirePresentation
 ## (volume + water surface), FireInteraction (weapons), FireMenu (UI), FireHud
-## (debug overlay) and FireQuality (performance ladder).
+## (debug overlay) and FireQualityProfile (quality tiers).
 ##
 ## Fire-X: Wrede et al., ACM TOG 44(6) art. 268 (SIGGRAPH Asia 2025).
 ##
@@ -29,7 +29,7 @@ var config: FireConfig = FireConfig.new()
 var water: FireWater
 var presentation: FirePresentation
 var interaction: FireInteraction
-var quality: FireQuality
+var quality := SimQualityState.new()
 var hud: FireHud
 var menu_builder: FireMenu
 
@@ -41,6 +41,12 @@ var _capture_fixed_delta := -1.0
 # --- Fuel mode ---
 var gas_mode := true
 var gas_reinjection_enabled := true
+## Flame-failure device: the gas valve closes when the burner flame is out and
+## stays closed until relight (Ignite, Reset, tap reopened).
+var gas_valve := GasBurnerValve.new()
+## Flame sensor sphere over the burner head, relative to the emitter.
+const FLAME_SENSOR_OFFSET := Vector3(0.0, 0.6, 0.0)
+const FLAME_SENSOR_RADIUS_M := 1.0
 const CAMPFIRE_SPAWN := Vector3(0.0, 1.2, 4.0)
 var _gas_fuel_index := 0
 
@@ -61,6 +67,7 @@ var emitter_rate := 0.2
 
 # --- Water simulation budget, pushed into the render-thread closure each frame ---
 var water_particle_cap := 16384
+const WATER_MAX_SUBSTEPS := 16
 var water_substeps := 16
 var water_adaptive_substeps := false
 
@@ -124,6 +131,7 @@ func _ready() -> void:
 	presentation.sparks = spark_particles
 	add_child(presentation)
 	presentation.start()
+	presentation.apply_smoke_look()
 	_apply_flame_billow()
 
 	interaction = FireInteraction.new()
@@ -134,7 +142,7 @@ func _ready() -> void:
 	interaction.presentation = presentation
 	interaction.set_particle_cap(water_particle_cap)
 
-	quality = FireQuality.new()
+	quality.setup(FireQualityProfile, "fire_quality_profile", Callable())
 	hud = FireHud.new()
 	hud.solver = solver
 	hud.water = water
@@ -151,11 +159,8 @@ func _process(delta: float) -> void:
 	var frame_delta := _capture_fixed_delta if _capture_fixed_delta >= 0.0 else delta
 	_frame_ms = frame_delta * 1000.0 if _frame_ms == 0.0 else lerpf(
 		_frame_ms, frame_delta * 1000.0, 0.1)
-	quality.frame_ms = _frame_ms
-	quality.update(frame_delta)
-	menu_builder.preset_status_label.text = quality.status_text()
 	if not solver.initialized:
-		hud.update(_frame_ms, quality.status_text(), presentation.temporal_interpolation)
+		hud.update(_frame_ms, quality.label(), presentation.temporal_interpolation)
 		return
 	presentation.update_volume()
 	if _frozen:
@@ -166,7 +171,7 @@ func _process(delta: float) -> void:
 		# sampling.
 		presentation.update_half_res()
 		presentation.update_water_surface()
-		hud.update(_frame_ms, quality.status_text(), presentation.temporal_interpolation)
+		hud.update(_frame_ms, quality.label(), presentation.temporal_interpolation)
 		return
 
 	# Last frame's reduction, read up front: the wood bed is driven by the per-log
@@ -180,7 +185,8 @@ func _process(delta: float) -> void:
 	presentation.refresh_temporal_blend()
 	if run_fire:
 		if gas_mode:
-			if gas_reinjection_enabled:
+			gas_valve.update(float(stats["sensor_temperature"]), sim_dt)
+			if gas_reinjection_enabled and gas_valve.is_open():
 				solver.push_event(FireGpuSolver.EVENT_FUEL, emitter_position,
 					emitter_radius, emitter_rate * sim_dt)
 		else:
@@ -221,7 +227,8 @@ func _process(delta: float) -> void:
 			solver.poll_render()
 		if water.initialized:
 			water.sph.substeps = water_steps
-			water.sph.max_substeps = water_steps
+			water.sph.min_substeps = water_steps
+			water.sph.max_substeps = WATER_MAX_SUBSTEPS
 			water.sph.adaptive_substeps = water_adaptive
 			water.step_dt = sim_dt
 			water.set_particle_cap(water_cap)
@@ -239,7 +246,10 @@ func _process(delta: float) -> void:
 	presentation.update_half_res()
 	presentation.update_effects(stats, frame_delta)
 	_update_ui_stats(stats)
-	hud.update(_frame_ms, quality.status_text(), presentation.temporal_interpolation)
+	hud.update(_frame_ms, quality.label(), presentation.temporal_interpolation)
+	if gas_mode and hud.overlay != null:
+		hud.overlay.text += "\ngas: %s | sensor %d K" % [
+			gas_valve.state_name(), int(stats["sensor_temperature"])]
 
 
 func _exit_tree() -> void:
@@ -270,6 +280,8 @@ func set_fuel_mode(use_gas: bool) -> void:
 	gas_mode = use_gas
 	solver.reset_clock()
 	gas_pipe.visible = use_gas
+	solver.flame_sensor_position = emitter_position + FLAME_SENSOR_OFFSET
+	solver.flame_sensor_radius_m = FLAME_SENSOR_RADIUS_M if use_gas else 0.0
 	wood_pile.visible = not use_gas
 
 	# Wood volatiles are a CO/CH4/tar mix, so the campfire runs on the methane
@@ -324,6 +336,7 @@ func drop_log() -> void:
 
 func _light_fire() -> void:
 	if gas_mode:
+		gas_valve.relight()
 		if gas_reinjection_enabled and emitter_rate > 0.0:
 			solver.push_event(FireGpuSolver.EVENT_IGNITE, Vector3(0, 0.5, 0), 1.0, 0.4)
 		return
@@ -363,11 +376,14 @@ func set_gas_fuel(index: int) -> void:
 
 func set_gas_reinjection(on: bool) -> void:
 	gas_reinjection_enabled = on
+	if on:
+		ignite_gas()
 
 
 func ignite_gas() -> void:
 	if not gas_mode:
 		return
+	gas_valve.relight()
 	solver.push_event(FireGpuSolver.EVENT_IGNITE, Vector3(0, 0.5, 0), 1.0, 0.4)
 
 
@@ -393,10 +409,6 @@ func set_smothering(on: bool) -> void:
 
 func set_wood_flame_boost(value: float) -> void:
 	wood_pile.set_flame_boost(value)
-
-
-func set_target_fps(value: float) -> void:
-	quality.set_target_fps(value)
 
 
 func set_wind_enabled(on: bool) -> void:
@@ -458,8 +470,8 @@ func set_vorticity_mode(index: int) -> void:
 
 
 func set_simulation_hz(index: int) -> void:
-	var rate_index := clampi(index, 0, FireQuality.SIMULATION_RATES.size() - 1)
-	solver.set_simulation_hz(FireQuality.SIMULATION_RATES[rate_index])
+	var rate_index := clampi(index, 0, FireQualityProfile.SIMULATION_RATES_HZ.size() - 1)
+	solver.set_simulation_hz(FireQualityProfile.SIMULATION_RATES_HZ[rate_index])
 	if solver.initialized:
 		RenderingServer.call_on_render_thread(solver.capture_interpolation_state_render)
 
@@ -475,7 +487,7 @@ func set_max_catchup_steps(value: float) -> void:
 
 
 func set_water_substeps(value: float) -> void:
-	water_substeps = clampi(int(value), 4, 16)
+	water_substeps = clampi(int(value), 2, 16)
 
 
 func set_water_adaptive_substeps(on: bool) -> void:
@@ -495,7 +507,7 @@ func set_render_scale(value: float) -> void:
 ## ViewportGuard puts back whatever this scene found.
 func set_msaa(index: int) -> void:
 	viewport_guard.set_msaa(
-		FireQuality.MSAA_MODES[clampi(index, 0, FireQuality.MSAA_MODES.size() - 1)])
+		FireQualityProfile.MSAA_MODES[clampi(index, 0, FireQualityProfile.MSAA_MODES.size() - 1)])
 
 
 ## Swap the tile pool budget. The 4096-tile rung also grows the atlas, and the
@@ -560,25 +572,15 @@ func _update_ui_stats(stats: Dictionary) -> void:
 # =========================================================================
 
 ## Hooks for tools/capture_demo.gd and tools/fps_probe.gd, same contract as the
-## other demos. Presets go through FireQuality.set_preset, so a captured run
+## other demos. Tiers go through SimQualityState.set_tier, so a captured run
 ## boots exactly the way a menu-driven run does.
 
 func capture_ready() -> bool:
 	return solver.initialized and presentation.texture_bound
 
 
-func apply_preset(index: int) -> void:
-	quality.set_preset(clampi(index, 0, FireQuality.PRESET_NAMES.size() - 1))
-
-
-## Shared-tool tier (0 Low .. 3 Ultra) mapped onto the fire ladder. Ultra is the
-## real preset (paper iteration counts, 4096-slot atlas), not a Reference alias.
 func set_quality_profile(tier: int) -> void:
-	match clampi(tier, 0, 3):
-		0: quality.set_preset(FireQuality.Preset.PERFORMANCE)
-		1: quality.set_preset(FireQuality.Preset.BALANCED)
-		2: quality.set_preset(FireQuality.Preset.QUALITY)
-		3: quality.set_preset(FireQuality.Preset.ULTRA)
+	quality.set_tier(tier)
 
 
 func set_frozen(on: bool) -> void:
@@ -653,8 +655,8 @@ func capture_metadata(path: String) -> String:
 	var stats := solver.get_stats()
 	var pool := solver.get_debug_pool_stats()
 	var clock := solver.get_clock_stats()
-	return "CAPTURE META preset=%s mode=%s pressure=%d sim_hz=%d frame_ms=%.1f temp=%d reaction=%.3f div=%.4f tiles=%d/%d ratio=%.3f path=%s" % [
-		FireQuality.PRESET_NAMES[quality.preset],
+	return "CAPTURE META tier=%s mode=%s pressure=%d sim_hz=%d frame_ms=%.1f temp=%d reaction=%.3f div=%.4f tiles=%d/%d ratio=%.3f path=%s" % [
+		quality.label(),
 		"gas" if gas_mode else "wood",
 		solver.pressure_iterations, solver.simulation_hz,
 		_frame_ms, int(stats["max_temperature"]), stats["total_reaction"],

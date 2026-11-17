@@ -290,6 +290,9 @@ func _init_sph() -> void:
 	sph.active_count = 0
 
 	sph.substeps = 16
+	sph.skip_dead_particles = true
+	sph.fuse_airborne_drag = true
+	sph.cap_bucket_neighbours = true
 	sph.pressure_mult = 0.0
 	sph.near_pressure_mult = 0.0
 	sph.viscosity_strength = 0.1
@@ -616,7 +619,9 @@ func _return_push() -> PackedByteArray:
 func step_droplets(delta: float) -> void:
 	if not initialized or particles_active == 0:
 		return
-	sph.stability_speed = droplet_speed_max
+	# The readback lags MEASURE_INTERVAL frames: the nozzle speed plus a fall margin
+	# keeps the CFL bound true from the first emitted frame.
+	sph.stability_speed = maxf(droplet_speed_max, jet_velocity + 1.0)
 	sph.step_render(delta)
 
 

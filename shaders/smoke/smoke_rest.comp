@@ -1,0 +1,34 @@
+layout(set = 0, binding = 0) uniform sampler3D velocity_field[3];
+layout(set = 0, binding = 1) uniform sampler3D rest1_src;
+layout(set = 0, binding = 2) uniform sampler3D rest2_src;
+layout(set = 0, binding = 3, rgba16f) uniform restrict writeonly image3D rest1_dst;
+layout(set = 0, binding = 4, rgba16f) uniform restrict writeonly image3D rest2_dst;
+layout(set = 0, binding = 5, rgba16f) uniform restrict writeonly image3D rest1_out;
+layout(set = 0, binding = 6, rgba16f) uniform restrict writeonly image3D rest2_out;
+
+// Rest displacement d [m] of two render-time detail lattices carried by the flow:
+// d_new(x) = d_old(x - u dt) - u(x) dt, so noise read at x + d rides the smoke. Push
+// constants of this stage reuse counts: x, y = substeps into the period of lattice 1
+// and 2, z = reset flags (bit 0 lattice 1, bit 1 lattice 2), w = period in substeps.
+// The out textures hold d in xyz and the triangle weight of the phase in w, which is
+// zero on the reset substep, so a reset never pops.
+void main() {
+	ivec3 c = ivec3(gl_GlobalInvocationID);
+	ivec3 rest_dims = (pc.dims.xyz + REST_DOWNSAMPLE - 1) / REST_DOWNSAMPLE;
+	if (any(greaterThanEqual(c, rest_dims))) {
+		return;
+	}
+	// The lattice texels are REST_DOWNSAMPLE cells wide; rest coordinates are smooth.
+	vec3 center = (vec3(c) + 0.5) * float(REST_DOWNSAMPLE);
+	vec3 u_dt = sample_velocity(velocity_field[0], velocity_field[1], velocity_field[2], center) * pc.sim.x;
+	vec3 back = (center - u_dt / pc.domain.w) / (float(REST_DOWNSAMPLE) * vec3(rest_dims));
+	vec3 r1 = (pc.counts.z & 1) != 0 ? vec3(0.0) : texture(rest1_src, back).xyz - u_dt;
+	vec3 r2 = (pc.counts.z & 2) != 0 ? vec3(0.0) : texture(rest2_src, back).xyz - u_dt;
+	float period = float(pc.counts.w);
+	float w1 = 1.0 - abs(2.0 * float(pc.counts.x) / period - 1.0);
+	float w2 = 1.0 - abs(2.0 * float(pc.counts.y) / period - 1.0);
+	imageStore(rest1_dst, c, vec4(r1, 0.0));
+	imageStore(rest2_dst, c, vec4(r2, 0.0));
+	imageStore(rest1_out, c, vec4(r1, w1));
+	imageStore(rest2_out, c, vec4(r2, w2));
+}

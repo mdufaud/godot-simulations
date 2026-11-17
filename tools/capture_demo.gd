@@ -85,6 +85,9 @@ var _ab_debug_mode := 1
 var _ab_pre_filter := false
 var _ab_billow: Array[Vector2] = []
 var _ab_tags: Array[String] = []
+var _pose := PackedFloat64Array()
+var _ab_vars: Array[String] = []
+var _ab_var_values: Dictionary = {}
 var _gpu_samples: Array[float] = []
 var _solver_samples: Array[float] = []
 var _display_samples: Array[float] = []
@@ -142,6 +145,19 @@ func _initialize() -> void:
 			"ab_tags":
 				for tag_text in value.split(",", false):
 					_ab_tags.append(tag_text)
+			"ab_var":
+				var named := value.split(":", true, 1)
+				var assigned := {}
+				if named.size() == 2:
+					for pair_text in named[1].split(";", false):
+						var pair := pair_text.split("=", true, 1)
+						assigned[String(pair[0])] = float(pair[1]) if pair.size() == 2 else 1.0
+				_ab_vars.append(String(named[0]))
+				_ab_var_values[String(named[0])] = assigned
+			"pose":
+				_pose.clear()
+				for pose_text in value.split(",", false):
+					_pose.append(float(pose_text))
 			"vol_debug": _vol_debug = int(value)
 			"diag_tiles": _diag_tiles = value == "1"
 			"ab_debug": _ab_debug = value == "1" or value.to_lower() == "true"
@@ -151,7 +167,7 @@ func _initialize() -> void:
 			"nbody_seed": _nbody_seed = int(value)
 			"nbody_time_scale": _nbody_time_scale = float(value)
 			"out": _out = value
-			"preset": _preset = int(value)
+			"preset", "tier": _preset = int(value)
 			"pool": _pool = int(value)
 			"height": _height_gain = float(value)
 			"height_after":
@@ -262,6 +278,8 @@ func _run() -> void:
 		_demo.set_capture_medium(_medium)
 	if _preset >= 0 and _demo.has_method("apply_preset"):
 		_demo.apply_preset(_preset)
+	elif _preset >= 0 and _demo.has_method("set_quality_profile"):
+		_demo.set_quality_profile(_preset)
 	# Pool last: it is the explicit atlas override and wins over a preset's own
 	# pool key.
 	if _pool >= 0 and _demo.has_method("set_pool_budget"):
@@ -351,6 +369,8 @@ func _run() -> void:
 		_demo.set_water_depth_composite(_wcomp == 1)
 	if not _fuel.is_empty() and _demo.has_method("set_capture_fuel"):
 		_demo.set_capture_fuel(_fuel == "gas")
+	if _pose.size() == 5 and _demo.get("player") != null:
+		_demo.player.set_pose(Vector3(_pose[0], _pose[1], _pose[2]), _pose[3], _pose[4])
 	if _torch and _demo.has_method("set_flamethrower"):
 		_demo.set_flamethrower(true)
 	if _travel_speed >= 0.0 and _demo.has_method("set_capture_travel_speed"):
@@ -459,7 +479,10 @@ func _run() -> void:
 		if _interaction and _demo.has_method("throw_crate") and waited == toss_frame:
 			_demo.throw_crate()
 		if waited == _ab_at:
-			await _run_temperature_ab()
+			if _ab_vars.is_empty():
+				await _run_temperature_ab()
+			else:
+				await _run_variant_ab()
 			return
 		var capture_frame := waited + 1
 		if _shots.is_empty() and _every > 0 and waited > 0 and waited % _every == 0:
@@ -614,6 +637,79 @@ func _run_temperature_ab() -> void:
 				variant, 1 if suffix != "" else 0, _median(root_ms), _median(volume_ms)])
 	print("CAPTURE DONE target=%s ab=%d" % [_scene_path, variants.size()])
 	quit(0)
+
+
+## Frozen-field A/B of arbitrary volume parameters: every `ab_var=name:key=value;key=value` variant
+## is rendered from the one frozen field in this process. A key is a shader parameter of the volume
+## material, `up.key` one of the half-res upsample material, `half` the half-res switch. Parameters a
+## variant does not set go back to their value before the first variant. Only the scrolling noise and the
+## animated jitter are pinned, so a still frame is comparable; everything else is what the demo runs.
+func _run_variant_ab() -> void:
+	var presentation: Object = _demo.get("presentation")
+	if presentation == null:
+		push_error("CAPTURE FAIL: target has no presentation")
+		quit(1)
+		return
+	_demo.set_frozen(true)
+	paused = true
+	presentation.set_volume_parameter("scroll_speed", 0.0)
+	presentation.set_volume_parameter("animated_jitter", false)
+	var base := _out.get_basename()
+	var volume_viewport: SubViewport = presentation.get("_volume_vp")
+	var volume_rid := volume_viewport.get_viewport_rid() if volume_viewport != null else RID()
+	if volume_rid.is_valid():
+		RenderingServer.viewport_set_measure_render_time(volume_rid, true)
+	var baseline := {}
+	for variant in _ab_vars:
+		for key: String in _ab_var_values[variant]:
+			if not baseline.has(key):
+				baseline[key] = _read_ab_param(presentation, key)
+	for variant in _ab_vars:
+		var assigned: Dictionary = baseline.duplicate()
+		assigned.merge(_ab_var_values[variant], true)
+		var half_before: bool = presentation.get("_volume_half_res")
+		for key: String in assigned:
+			_write_ab_param(presentation, key, assigned[key])
+		var half_changed: bool = bool(presentation.get("_volume_half_res")) != half_before
+		for settle in (14 if half_changed else 6):
+			await process_frame
+		var root_ms: Array[float] = []
+		var volume_ms: Array[float] = []
+		for sample in 20:
+			await process_frame
+			root_ms.append(RenderingServer.viewport_get_measured_render_time_gpu(root.get_viewport_rid()))
+			if volume_rid.is_valid():
+				volume_ms.append(RenderingServer.viewport_get_measured_render_time_gpu(volume_rid))
+		await _grab("%s_%s.png" % [base, variant])
+		var volume_median := _median(volume_ms) if presentation.get("_volume_half_res") else 0.0
+		print("AB variant=%s gpu_root_ms=%.3f gpu_volume_ms=%.3f gpu_total_ms=%.3f" % [
+			variant, _median(root_ms), volume_median, _median(root_ms) + volume_median])
+	print("CAPTURE DONE target=%s ab=%d" % [_scene_path, _ab_vars.size()])
+	quit(0)
+
+
+func _ab_material(presentation: Object, key: String) -> ShaderMaterial:
+	return presentation.get("_volume_composite_mat") if key.begins_with("up.") else presentation.volume_material
+
+
+func _read_ab_param(presentation: Object, key: String) -> Variant:
+	if key == "half":
+		return 1.0 if presentation.get("_volume_half_res") else 0.0
+	var material := _ab_material(presentation, key)
+	var name := key.trim_prefix("up.")
+	var current: Variant = material.get_shader_parameter(name)
+	if current == null:
+		current = RenderingServer.shader_get_parameter_default(material.shader.get_rid(), name)
+	return current
+
+
+func _write_ab_param(presentation: Object, key: String, value: Variant) -> void:
+	if key == "half":
+		presentation.set_half_res(float(value) != 0.0)
+	elif key.begins_with("up."):
+		presentation.set_upsample_parameter(key.trim_prefix("up."), value)
+	else:
+		presentation.set_volume_parameter(key, value)
 
 
 func _num(value: float) -> String:

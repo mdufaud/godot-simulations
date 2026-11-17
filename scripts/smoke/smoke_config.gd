@@ -24,6 +24,15 @@ class_name SmokeConfig extends Resource
 ## 120 Hz inside the simulation rate; about 2.5x the GPU time and 292 B per cell.
 @export var flow_maps := false
 
+@export_group("Detail")
+## Share of the thin smoke that sub-cell noise carved by the flow may remove;
+## 0 leaves the detail lattices unallocated.
+@export_range(0.0, 1.0, 0.01) var detail_erosion_fraction := 0.85
+## Wavelength of the coarsest noise octave; the march step floors it.
+@export_range(0.05, 4.0, 0.01) var detail_wavelength_m := 0.4
+## Period of the two detail lattices; each resets once per period, half a period apart.
+@export_range(0.5, 30.0, 0.1) var detail_period_s := 3.0
+
 @export_group("Air")
 @export_range(0.0, 0.5, 0.001) var buoyancy_mps2_per_k := 0.04
 @export_range(0.0, 5.0, 0.01) var smoke_weight_mps2 := 0.5
@@ -62,6 +71,8 @@ func validate() -> String:
 	if density_decay_hz < 0.0 or temperature_decay_hz < 0.0 or velocity_decay_hz < 0.0 \
 			or wind_relax_hz < 0.0:
 		return "decay rates must not be negative"
+	if detail_wavelength_m <= 0.0 or detail_period_s <= 0.0:
+		return "detail wavelength and period must be positive"
 	if extinction_per_m < 0.0:
 		return "extinction_per_m must not be negative"
 	if scattering_albedo < 0.0 or scattering_albedo > 1.0:

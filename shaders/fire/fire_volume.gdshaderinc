@@ -98,6 +98,13 @@ uniform float billow_rise_base : hint_range(0.0, 1.0) = 0.3;
 // billow_fade_full (0 and 0 = no fade). Cold translucent smoke would otherwise show the crease sheets as veins.
 uniform float billow_fade_start : hint_range(0.0, 1.0) = 0.0;
 uniform float billow_fade_full : hint_range(0.0, 1.0) = 0.0;
+// Owner of the visibility thresholds. A sample contributes where trilinear R + G exceeds this; the steam
+// gate (marker > STEAM_GATE_RATIO x this) and the smoke taps scale off it, and fire.gdshader derives the tile skip from it.
+const float STEAM_GATE_RATIO = 0.1;
+uniform float visible_floor : hint_range(0.0, 0.05) = 0.01;
+// Soft density erosion of cold smoke from the flow-anchored billow noise, 0 = off (the scrolling world
+// noise stays). On, that world noise fades out below the billow fade temperatures and this takes over there.
+uniform float cold_detail : hint_range(0.0, 1.0) = 0.0;
 
 varying vec3 cam_obj;
 varying vec3 pos_obj;
@@ -259,10 +266,10 @@ float billow_height(vec3 world_p, float ds_m) {
 // position x + d of two lattices (d1, d2) and blended by their weights w with the
 // variance-preserving rule (w1 n1 + w2 n2) / |w| (Neyret 2003), so the contrast does
 // not dip where both weigh the same. Without any weight it is the static lattice.
-float billow_height_rest(vec3 world_p, vec3 d1, vec3 d2, vec2 w, float ds_m) {
+float billow_signed_rest(vec3 world_p, vec3 d1, vec3 d2, vec2 w, float ds_m) {
 	float norm = length(w);
 	if (norm < 1e-4) {
-		return billow_height(world_p, ds_m);
+		return billow_signed(world_p, ds_m);
 	}
 	float n = 0.0;
 	if (w.x > 1e-3 * norm) {
@@ -271,7 +278,11 @@ float billow_height_rest(vec3 world_p, vec3 d1, vec3 d2, vec2 w, float ds_m) {
 	if (w.y > 1e-3 * norm) {
 		n += w.y * billow_signed(world_p + d2, ds_m);
 	}
-	return clamp(abs(n / norm) * BILLOW_CREASE_GAIN, 0.0, 1.0);
+	return n / norm;
+}
+
+float billow_height_rest(vec3 world_p, vec3 d1, vec3 d2, vec2 w, float ds_m) {
+	return clamp(abs(billow_signed_rest(world_p, d1, d2, w, ds_m)) * BILLOW_CREASE_GAIN, 0.0, 1.0);
 }
 
 // Temperature the emission is evaluated at: the solver's, cooled in the crevices
@@ -279,7 +290,7 @@ float billow_height_rest(vec3 world_p, vec3 d1, vec3 d2, vec2 w, float ds_m) {
 float billow_emission_temperature(vec4 s, float bh, float strength) {
 	float T_kelvin = ambient_temperature
 		+ s.r * (display_temperature - ambient_temperature);
-	if (billow_mode >= 2 && strength > 0.0 && s.r + s.g > 0.01) {
+	if (billow_mode >= 2 && strength > 0.0 && s.r + s.g > visible_floor) {
 		T_kelvin *= 1.0 - billow_cool * strength * (1.0 - bh);
 	}
 	return T_kelvin;
@@ -308,7 +319,7 @@ float billow_strength_at(float height, float t_norm) {
 // phase value for this ray, both evaluated by the caller.
 void accumulate(vec4 s, vec3 p, vec3 world_p, float height, float ds, float time,
 		vec4 light_tap_a, vec4 light_tap_b, float light_dist,
-		float sun_occl, float sun_phase, float billow_h,
+		float sun_occl, float sun_phase, float billow_h, float cold_n,
 		inout vec3 col, inout float trans, out float blue_out) {
 	blue_out = 0.0;
 	// Steam. Only the cool part of the vapour field is drawn: water made by
@@ -316,20 +327,33 @@ void accumulate(vec4 s, vec3 p, vec3 world_p, float height, float ds, float time
 	// that has drifted out of the flame is the white cloud a hose produces.
 	// Bright, forward-scattering and non-emissive, so it reads as steam
 	// rather than as more smoke.
-	float steam = s.a * (1.0 - smoothstep(0.05, 0.35, s.r)) * steam_strength;
-	if (steam > 0.001) {
+	// The gate is on the marker amount (STEAM_GATE_RATIO of visible_floor, the same ratio fire_display.comp
+	// scales steam by in the per-tile peak), not on the strength-scaled brightness.
+	float steam_amount = s.a * (1.0 - smoothstep(0.05, 0.35, s.r));
+	float steam = steam_amount * steam_strength;
+	if (steam_amount > visible_floor * STEAM_GATE_RATIO) {
 		col += trans * vec3(0.85, 0.88, 0.92) * steam * ds;
 		trans *= exp(-steam * steam_absorption * ds);
 	}
 
-	if (s.r + s.g > 0.01) {
+	if (s.r + s.g > visible_floor) {
 		// Detail noise modulates the density only: temperature stays the solver's, so
 		// the T^4 emission cannot be eroded into speckle.
 		// World space: keying the noise off the object-space point made the
 		// pattern swim whenever the display proxy followed the resident tiles.
 		vec3 np = world_p * noise_scale - vec3(0.0, time * scroll_speed, 0.0);
 		float n = texture(noise_tex, np).r;
-		float density_mod = mix(1.0, 0.85 + 0.3 * n, noise_detail);
+		// Cold gas (below the billow fade) has no flow-anchored crease detail, so the scrolling world noise
+		// is replaced there by a soft erosion from the anchored lattices; hot gas keeps the legacy noise.
+		float hot = billow_fade_full > billow_fade_start
+			? smoothstep(billow_fade_start, billow_fade_full, s.r) : 1.0;
+		float noise_w = cold_detail > 0.0 ? hot : 1.0;
+		float density_mod = mix(1.0, 0.85 + 0.3 * n, noise_detail * noise_w);
+		if (cold_detail > 0.0) {
+			float soft = smoothstep(-0.6, 0.6, cold_n);
+			float eroded = (1.0 - cold_detail * (1.0 - soft)) / (1.0 - 0.5 * cold_detail);
+			density_mod *= mix(eroded, 1.0, hot);
+		}
 		float t_eff = s.r;
 		float T_kelvin = ambient_temperature
 			+ t_eff * (display_temperature - ambient_temperature);
@@ -397,7 +421,7 @@ void accumulate(vec4 s, vec3 p, vec3 world_p, float height, float ds, float time
 void accumulate(vec4 s, vec3 p, vec3 world_p, float height, float ds, float time,
 		vec4 light_tap_a, vec4 light_tap_b, float light_dist,
 		inout vec3 col, inout float trans, out float blue_out) {
-	float bh = billow_mode > 0 && billow_strength > 0.0 && s.r + s.g > 0.01 ? billow_height(world_p, ds) : 1.0;
+	float bh = billow_mode > 0 && billow_strength > 0.0 && s.r + s.g > visible_floor ? billow_height(world_p, ds) : 1.0;
 	accumulate(s, p, world_p, height, ds, time, light_tap_a, light_tap_b, light_dist,
-		1.0, 1.0, bh, col, trans, blue_out);
+		1.0, 1.0, bh, 0.0, col, trans, blue_out);
 }

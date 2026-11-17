@@ -26,7 +26,7 @@ const SHADER_DIR := "res://shaders/smoke/"
 const STAGES: Array[String] = ["obstacles", "advect", "maccormack", "forces", "curl",
 	"vorticity", "divergence", "project", "light", "mg_smooth", "mg_restrict", "mg_prolong",
 	"lfm_advect", "lfm_forward", "lfm_march", "lfm_pull", "lfm_error", "lfm_correct",
-	"lfm_store", "lfm_keep", "lfm_add"]
+	"lfm_store", "lfm_keep", "lfm_add", "rest"]
 ## Binding of the per-level parameters (smoke_mg_common.comp) in each multigrid stage.
 const MG_LEVELS_BINDING := {"mg_smooth": 2, "mg_restrict": 4, "mg_prolong": 4}
 const WG := Vector3i(8, 8, 4)
@@ -52,6 +52,16 @@ const FLOW_MAP_STEPS := 5
 ## Flow maps hold about one cell per step (the reference code's Courant number):
 ## each simulation step splits into steps of at most 1 / FLOW_MAP_RATE_HZ.
 const FLOW_MAP_RATE_HZ := 120.0
+## Detail rest lattices (smoke_rest.comp): ping-pong pair per lattice plus the out
+## textures the renderer samples (xyz displacement m, w weight).
+const REST_KEYS: Array[String] = ["rest1_a", "rest1_b", "rest2_a", "rest2_b", "rest1_out",
+	"rest2_out"]
+## Cells per lattice texel on each axis: rest coordinates are smooth, the noise they
+## carry is sub-cell.
+const REST_DOWNSAMPLE := 2
+## GPU bytes per grid cell of the detail lattices (six RGBA16F textures at 1 / REST_DOWNSAMPLE
+## per axis), on top of [method bytes_per_cell], when config.detail_erosion_fraction is above 0.
+const REST_BYTES_PER_CELL := 48 / (REST_DOWNSAMPLE * REST_DOWNSAMPLE * REST_DOWNSAMPLE)
 ## STAGE_* flags of smoke_common.comp.
 const STAGE_SCALARS_ONLY := 1
 const STAGE_VELOCITY_ONLY := 2
@@ -102,6 +112,11 @@ var _static_occupancy := PackedFloat32Array()
 var _timing_store := GpuTimingStore.new()
 # Render thread: step of the current flow-map cycle.
 var _flow_step := 0
+# Render thread: substeps since the rest lattices started, and which of the pair is the source.
+var _rest_count := 0
+var _rest_parity := 0
+var _rest_steps := 0
+var _rest_base := 0
 
 
 ## Validates the config and queues GPU allocation; [method is_ready] turns true
@@ -119,7 +134,7 @@ func start() -> String:
 		occupancy.resize(_cell_count())
 	RenderingServer.call_on_render_thread(
 		_init_render.bind(_dims, _light_dims, occupancy.to_byte_array(), config.maccormack,
-			config.flow_maps))
+			config.flow_maps, config.detail_erosion_fraction > 0.0))
 	return ""
 
 
@@ -176,11 +191,29 @@ func advance(substeps: int) -> void:
 		return
 	var pc := make_push_constants(source_count(), _obstacles.size() / (OBSTACLE_VEC4S * 4), 0)
 	RenderingServer.call_on_render_thread(_advance_render.bind(maxi(substeps, 0),
-		config.pressure_vcycles, pc, _sources.to_byte_array(), _obstacles.to_byte_array()))
+		config.pressure_vcycles, pc, _sources.to_byte_array(), _obstacles.to_byte_array(),
+		rest_period_steps()))
+
+
+## Reset period of the detail lattices in substeps: even, so the half-period offset of
+## the second lattice is a whole number of substeps.
+func rest_period_steps() -> int:
+	return maxi(2, 2 * roundi(config.detail_period_s * config.sim_rate_hz * 0.5))
 
 
 func density_texture_rid() -> RID:
 	return _textures.get("scalar", RID())
+
+
+## Texels per axis of a detail lattice.
+func rest_dims() -> Vector3i:
+	return (grid_dims() + Vector3i.ONE * (REST_DOWNSAMPLE - 1)) / REST_DOWNSAMPLE
+
+
+## Detail lattice [param index] (0 or 1): xyz displacement m, w blend weight. Invalid
+## when config.detail_erosion_fraction is 0.
+func rest_texture_rid(index: int) -> RID:
+	return _textures.get("rest%d_out" % (index + 1), RID())
 
 
 func light_texture_rid() -> RID:
@@ -361,6 +394,7 @@ static func glsl_defines() -> String:
 		"#define STAGE_MAP_START %d" % STAGE_MAP_START,
 		"#define STAGE_FORCE_FIELD %d" % STAGE_FORCE_FIELD,
 		"#define STAGE_CLOSED %d" % STAGE_CLOSED,
+		"#define REST_DOWNSAMPLE %d" % REST_DOWNSAMPLE,
 	])) + "\n"
 
 
@@ -389,7 +423,7 @@ func _set_ready(value: bool) -> void:
 
 
 func _init_render(dims: Vector3i, light_dims: Vector3i, occupancy: PackedByteArray,
-		maccormack: bool, flow_maps: bool) -> void:
+		maccormack: bool, flow_maps: bool, rest: bool) -> void:
 	_free_render()
 	_rd = GpuPreflight.device("SmokeSolver")
 	if _rd == null:
@@ -420,6 +454,11 @@ func _init_render(dims: Vector3i, light_dims: Vector3i, occupancy: PackedByteArr
 		_textures["mg_b%d" % level] = _create_texture(levels[level], CHANNEL_FORMATS[2])
 		_textures["mg_p%d" % level] = _create_texture(levels[level], CHANNEL_FORMATS[1])
 	_textures["light"] = _create_texture(light_dims, CHANNEL_FORMATS[2])
+	if rest:
+		for key in REST_KEYS:
+			_textures[key] = _create_texture(
+				(dims + Vector3i.ONE * (REST_DOWNSAMPLE - 1)) / REST_DOWNSAMPLE,
+				RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT)
 	_buffers["sources"] = _rd.storage_buffer_create(MAX_SOURCES * SOURCE_VEC4S * 16)
 	_buffers["obstacles"] = _rd.storage_buffer_create(MAX_OBSTACLES * OBSTACLE_VEC4S * 16)
 	var level_params := mg_level_params(dims).to_byte_array()
@@ -457,6 +496,15 @@ func _init_render(dims: Vector3i, light_dims: Vector3i, occupancy: PackedByteArr
 		_make_set("mg_prolong", fields.duplicate(), "mg_prolong%d" % level)
 	_make_set("project", [_image("pressure"), _image("walls"), _image("velocity")])
 	_make_set("light", [_sampled("scalar"), _image("light")])
+	if rest:
+		_make_set("rest", [_sampled("velocity"), _sampled("rest1_a"), _sampled("rest2_a"),
+			_image("rest1_b"), _image("rest2_b"), _image("rest1_out"), _image("rest2_out")], "rest0")
+		_make_set("rest", [_sampled("velocity"), _sampled("rest1_b"), _sampled("rest2_b"),
+			_image("rest1_a"), _image("rest2_a"), _image("rest1_out"), _image("rest2_out")], "rest1")
+	_rest_count = 0
+	_rest_parity = 0
+	_rest_steps = 0
+	_rest_base = 0
 	if flow_maps:
 		_make_flow_map_sets()
 	_flow_step = 0
@@ -496,9 +544,10 @@ func _make_flow_map_sets() -> void:
 
 
 func _advance_render(substeps: int, vcycles: int, pc: PackedByteArray,
-		sources: PackedByteArray, obstacles: PackedByteArray) -> void:
+		sources: PackedByteArray, obstacles: PackedByteArray, rest_steps: int) -> void:
 	if _rd == null or _pipelines.is_empty():
 		return
+	var quanta := substeps
 	_read_timings()
 	if not sources.is_empty():
 		_rd.buffer_update(_buffers["sources"], 0, sources.size(), sources)
@@ -539,10 +588,34 @@ func _advance_render(substeps: int, vcycles: int, pc: PackedByteArray,
 		cl = _mark(cl, "smoke/pressure")
 		_dispatch(cl, "project", pc, face_groups)
 		cl = _mark(cl, "smoke/project")
+	if _uniform_sets.has("rest0"):
+		for step in quanta:
+			_rest_step(cl, pc, _groups(_dims_of("rest1_a")), rest_steps)
+		cl = _mark(cl, "smoke/rest")
 	_dispatch(cl, "light", pc, _groups(_dims_of("light")))
 	cl = _mark(cl, "smoke/light")
 	_rd.compute_list_end()
 	_rd.capture_timestamp("smoke/end")
+
+
+# One substep of the detail lattices. Lattice k resets on the substep its phase is 0.
+func _rest_step(cl: int, pc: PackedByteArray, groups: Vector3i, steps: int) -> void:
+	var rest_pc := pc.duplicate()
+	var flags := 0
+	if steps != _rest_steps:
+		_rest_steps = steps
+		_rest_base = _rest_count
+		flags = 3
+	for k in 2:
+		var phase := (_rest_count - _rest_base + k * (steps / 2)) % steps
+		if phase == 0:
+			flags |= 1 << k
+		rest_pc.encode_s32(96 + 4 * k, phase)
+	rest_pc.encode_s32(104, flags)
+	rest_pc.encode_s32(108, steps)
+	_dispatch(cl, "rest", rest_pc, groups, "rest%d" % _rest_parity)
+	_rest_parity = 1 - _rest_parity
+	_rest_count += 1
 
 
 # One leapfrog flow-map step (Sun et al. 2025): scalars advect as before; the
@@ -665,10 +738,15 @@ func _clear_render() -> void:
 		return
 	for field in ["velocity", "velocity_tmp", "scalar", "scalar_tmp", "dye", "dye_tmp", "pressure",
 			"divergence",
-			"curl", "light", "lfm_u0", "lfm_force", "lfm_error"]:
+			"curl", "light", "lfm_u0", "lfm_force", "lfm_error", "rest1_a", "rest1_b", "rest2_a",
+			"rest2_b", "rest1_out", "rest2_out"]:
 		for rid in _texture_ids(field):
 			_rd.texture_clear(rid, Color(0, 0, 0, 0), 0, 1, 0, 1)
 	_flow_step = 0
+	_rest_count = 0
+	_rest_parity = 0
+	_rest_steps = 0
+	_rest_base = 0
 
 
 func _upload_occupancy_render(occupancy: PackedByteArray) -> void:

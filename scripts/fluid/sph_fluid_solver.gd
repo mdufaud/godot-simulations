@@ -91,6 +91,14 @@ var min_substeps := 12
 var max_substeps := 16
 var stability_speed := 0.0
 var last_substeps := 0
+## Particles whose velocity.w is 0 are inert: parked in a far cell, no neighbour work.
+var skip_dead_particles := false
+## Drops the pressure pass when pressure, near pressure and cohesion are all 0 and
+## runs the airborne drag in the density pass instead, which then only counts
+## neighbours up to the drag threshold: densities are not computed. Water, no foam.
+var fuse_airborne_drag := false
+## Hash grid only: neighbour loops read at most 64 particles per cell.
+var cap_bucket_neighbours := false
 
 var tex_width := 256
 
@@ -568,8 +576,9 @@ func step_render(dt: float) -> void:
 		cl = _mark(cl, "sph/grid")
 		_dispatch(cl, "sph_density", pc, n_groups)
 		cl = _mark(cl, "sph/density")
-		_dispatch(cl, "sph_pressure", pc, n_groups)
-		cl = _mark(cl, "sph/pressure")
+		if not _pressure_pass_fused():
+			_dispatch(cl, "sph_pressure", pc, n_groups)
+			cl = _mark(cl, "sph/pressure")
 		if yield_stress > 0.0:
 			# Implicit yield-stress viscosity: Jacobi sweeps from the post-pressure
 			# velocity v* (see sph_viscosity.comp), then a snapshot of the solution
@@ -810,9 +819,21 @@ func _pack_push_constant(dt: float, last: int, seed: int = 0) -> PackedByteArray
 	pc.encode_s32(108, material)
 	pc.encode_s32(112, tex_width)
 	pc.encode_s32(116, -num_blocks if hash_grid_enabled else num_blocks)
-	pc.encode_s32(120, last)
+	var flags := last
+	if skip_dead_particles:
+		flags |= 2
+	if _pressure_pass_fused():
+		flags |= 4
+	if cap_bucket_neighbours and hash_grid_enabled:
+		flags |= 8
+	pc.encode_s32(120, flags)
 	pc.encode_s32(124, seed)
 	return pc
+
+
+func _pressure_pass_fused() -> bool:
+	return fuse_airborne_drag and pressure_mult == 0.0 and near_pressure_mult == 0.0 \
+		and cohesion_strength == 0.0 and material == 0 and not foam_enabled
 
 
 func _grid_cell_count() -> int:

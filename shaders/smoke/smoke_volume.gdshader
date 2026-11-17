@@ -3,10 +3,20 @@ shader_type spatial;
 // has no rotation, so object space differs from world space by a translation.
 render_mode unshaded, blend_mix, cull_front, depth_draw_never, depth_test_disabled;
 
+#include "res://shaders/volume/volume_filtering.gdshaderinc"
+
 uniform sampler3D density_tex : filter_linear, repeat_disable;
+// Optical depth toward the sun (r) and the zenith (g), interpolated before exp().
 uniform sampler3D light_tex : filter_linear, repeat_disable;
 // Density-weighted albedo of the sources: dye / density is the local smoke colour.
 uniform sampler3D dye_tex : filter_linear, repeat_disable;
+// Flow-carried detail lattices: xyz rest displacement m, w blend weight.
+uniform sampler3D rest1_tex : filter_linear, repeat_disable;
+uniform sampler3D rest2_tex : filter_linear, repeat_disable;
+// The lattices have one texel per few cells and may overhang the grid.
+uniform vec3 rest_uv_scale = vec3(1.0);
+uniform float detail_erosion = 0.0;
+uniform float detail_wavelength_m = 0.6;
 uniform sampler2D depth_texture : hint_depth_texture, filter_nearest;
 uniform sampler2D jitter_noise : filter_nearest, repeat_enable;
 uniform vec3 volume_extent = vec3(1.0);
@@ -34,6 +44,79 @@ const int OCTAVES = 3;
 const float OCTAVE_EXTINCTION = 0.5;
 const float OCTAVE_WEIGHT = 0.5;
 const float OCTAVE_PHASE = 0.5;
+// Cubic B-spline density and dye where the trilinear density says there is smoke.
+const bool CUBIC_FILTER = true;
+const bool JITTER = true;
+const float CUBIC_MIN_DENSITY = 1e-4;
+const float CUBIC_MIN_TRANSMITTANCE = 0.02;
+// Erosion only acts on thin smoke; at this density it has faded out.
+const float DETAIL_DENSITY_MAX = 8.0;
+
+vec3 detail_gradient(vec3 cell) {
+	uvec3 v = uvec3(ivec3(floor(cell)) + 32768);
+	v = v * 1664525u + 1013904223u;
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	v ^= v >> 16u;
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	return vec3(v) * (2.0 / 4294967295.0) - 1.0;
+}
+
+float detail_gradient_noise(vec3 q) {
+	vec3 i = floor(q);
+	vec3 f = q - i;
+	vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+	float g000 = dot(detail_gradient(i), f);
+	float g100 = dot(detail_gradient(i + vec3(1.0, 0.0, 0.0)), f - vec3(1.0, 0.0, 0.0));
+	float g010 = dot(detail_gradient(i + vec3(0.0, 1.0, 0.0)), f - vec3(0.0, 1.0, 0.0));
+	float g110 = dot(detail_gradient(i + vec3(1.0, 1.0, 0.0)), f - vec3(1.0, 1.0, 0.0));
+	float g001 = dot(detail_gradient(i + vec3(0.0, 0.0, 1.0)), f - vec3(0.0, 0.0, 1.0));
+	float g101 = dot(detail_gradient(i + vec3(1.0, 0.0, 1.0)), f - vec3(1.0, 0.0, 1.0));
+	float g011 = dot(detail_gradient(i + vec3(0.0, 1.0, 1.0)), f - vec3(0.0, 1.0, 1.0));
+	float g111 = dot(detail_gradient(i + vec3(1.0, 1.0, 1.0)), f - vec3(1.0, 1.0, 1.0));
+	return mix(mix(mix(g000, g100, u.x), mix(g010, g110, u.x), u.y),
+		mix(mix(g001, g101, u.x), mix(g011, g111, u.x), u.y), u.z);
+}
+
+// Signed fbm in about [-1, 1]: three octaves, each on a rotated lattice. The coarsest
+// wavelength is floored at two march steps ds and an octave finer than that fades out,
+// so no octave is narrower than the march can resolve.
+float detail_signed(vec3 p, float ds) {
+	const mat3 rot = mat3(vec3(0.36, 0.48, -0.8), vec3(-0.8, 0.6, 0.0), vec3(0.48, 0.64, 0.6));
+	float wavelength = max(detail_wavelength_m, 2.0 * ds);
+	vec3 q = p / wavelength;
+	float sum = 0.0;
+	float amp = 1.0;
+	float norm = 0.0;
+	for (int i = 0; i < 3; i++) {
+		float fade = smoothstep(ds, 2.0 * ds, wavelength * pow(0.5, float(i)));
+		sum += amp * fade * detail_gradient_noise(q + vec3(17.3, 9.1, 31.7) * float(i));
+		norm += amp;
+		q = rot * q * 2.0;
+		amp *= 0.5;
+	}
+	return clamp(sum / (0.6 * norm), -1.0, 1.0);
+}
+
+// Two lattices blended with the variance-preserving rule (Neyret 2003); before any
+// weight exists it is the static lattice.
+float detail_carve(vec3 p, vec3 d1, vec3 d2, vec2 w, float ds) {
+	float norm = length(w);
+	if (norm < 1e-4) {
+		return detail_signed(p, ds);
+	}
+	float n = 0.0;
+	if (w.x > 1e-3 * norm) {
+		n += w.x * detail_signed(p + d1, ds);
+	}
+	if (w.y > 1e-3 * norm) {
+		n += w.y * detail_signed(p + d2, ds);
+	}
+	return clamp(n / norm, -1.0, 1.0);
+}
 
 varying vec3 pos_obj;
 varying vec3 cam_obj;
@@ -114,7 +197,7 @@ void fragment() {
 	vec3 tint = smoke_color * scattering_albedo;
 	float ds = cell_size_m * march_step_cells;
 	// Static blue noise: no shimmer without temporal accumulation, and no pattern.
-	float jitter = texelFetch(jitter_noise, ivec2(FRAGCOORD.xy) % textureSize(jitter_noise, 0), 0).r;
+	float jitter = JITTER ? texelFetch(jitter_noise, ivec2(FRAGCOORD.xy) % textureSize(jitter_noise, 0), 0).r : 0.5;
 	float t = t0 + ds * jitter;
 	vec3 color = vec3(0.0);
 	float transmittance = 1.0;
@@ -125,18 +208,33 @@ void fragment() {
 		vec3 inset = half_size - abs(p);
 		float edge = min(min(inset.x, inset.z), half_size.y - p.y);
 		float raw_density = texture(density_tex, uvw).r;
-		float density = raw_density * smoothstep(0.0, edge_fade_m, edge);
+		vec3 raw_dye = vec3(0.0);
+		bool smoky = raw_density > CUBIC_MIN_DENSITY;
+		if (CUBIC_FILTER && smoky && transmittance > CUBIC_MIN_TRANSMITTANCE) {
+			raw_density = max(sample_bspline_3d(density_tex, uvw).r, 1e-6);
+			raw_dye = sample_bspline_3d(dye_tex, uvw).rgb;
+		} else if (smoky) {
+			raw_dye = texture(dye_tex, uvw).rgb;
+		}
+		float carve = 1.0;
+		if (detail_erosion > 0.0 && smoky && raw_density < DETAIL_DENSITY_MAX) {
+			vec4 r1 = texture(rest1_tex, uvw * rest_uv_scale);
+			vec4 r2 = texture(rest2_tex, uvw * rest_uv_scale);
+			float crest = smoothstep(-0.6, 0.6, detail_carve(p, r1.xyz, r2.xyz, vec2(r1.w, r2.w), ds));
+			carve = 1.0 - detail_erosion * (1.0 - crest) * (1.0 - smoothstep(0.0, DETAIL_DENSITY_MAX, raw_density));
+		}
+		float density = raw_density * carve * smoothstep(0.0, edge_fade_m, edge);
 		if (density > 1e-4) {
-			vec3 albedo = tint * clamp(texture(dye_tex, uvw).rgb / raw_density, 0.0, 1.0);
+			vec3 albedo = tint * clamp(raw_dye / raw_density, 0.0, 1.0);
 			float absorbed = 1.0 - exp(-extinction_per_m * density * ds);
-			vec2 light = texture(light_tex, uvw).rg;
-			float log_sun = log(max(light.r, 1e-6));
+			vec2 light = texture(light_tex, uvw).rg; // optical depth
+			float log_sun = -light.r;
 			float sun = 0.0;
 			for (int o = 0; o < OCTAVES; o++) {
 				sun += octave_phase[o] * exp(log_sun * pow(OCTAVE_EXTINCTION, float(o)));
 			}
 			// The zenith ray stands for the whole sky dome, which sees thinner smoke.
-			vec3 radiance = albedo * (sun_radiance * sun + ambient_radiance * sqrt(light.g)
+			vec3 radiance = albedo * (sun_radiance * sun + ambient_radiance * exp(-0.5 * light.g)
 				+ local_lights(p, ray_dir));
 			color += transmittance * absorbed * radiance;
 			transmittance *= 1.0 - absorbed;

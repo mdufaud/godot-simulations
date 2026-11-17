@@ -78,6 +78,10 @@ const STAT_WOOD := 11
 const STAT_BOUNDS := STAT_WOOD + MAX_LOGS
 const STAT_DIAG := STAT_BOUNDS + 6
 const STATS_WORDS := STAT_DIAG + 16
+## The flame-sensor word sits past STATS_WORDS: the parity probes hash the first
+## STATS_WORDS words, which the sensor must not change for a solver that has none.
+const STAT_SENSOR := STATS_WORDS
+const STATS_BUFFER_WORDS := STATS_WORDS + 1
 const STAT_SCALE := 1000.0
 const STAT_MASS_SCALE := 1e9
 ## std430 layout of fire_common.comp's Config buffer: [name, vec4 count] in order.
@@ -107,6 +111,7 @@ const STAT_MASS_SCALE := 1e9
 ##   blast_relief relief slots, relief max (the tile pool's keep-bar ramp, for the soot floor)
 ##   turbulence curl-noise wavelength [m], band low [K], band high [K], evolution time [s]
 ##   turbulence2 curl-noise octave count (2 adds the lambda / 2 octave)
+##   sensor     flame sensor sphere: pos.xyz, radius [m] (radius 0 = off)
 ##   diag       flags (bit0 counters, bit1 Cp probe), probe T [K],
 ##              Eq. 27 evaporation Cp A/B (0 gas [shipped], 1 liquid),
 ##              droplet h model (0 constant [shipped], 1 Ranz-Marshall)
@@ -122,6 +127,7 @@ const CONFIG_LAYOUT := [
 	["blast", MAX_BLASTS], ["blast_rate", MAX_BLASTS], ["explosion", 1],
 	["turbulence", 1], ["turbulence2", 1], ["blast_carry", MAX_BLASTS], ["blast_soot", 1],
 	["blast_relief", 1], ["lid", 1], ["afterwind", 2], ["blast_ring", MAX_BLASTS],
+	["sensor", 1],
 ]
 
 enum { EVENT_FUEL = 1, EVENT_IGNITE = 2, EVENT_WATER = 3, EVENT_SMOTHER = 4,
@@ -349,6 +355,10 @@ var display_temperature := 2600.0 ## Renderer normalisation only
 var reaction_reference := 50.0 ## Renderer normalisation only [mol/(m^3.s)]
 var torch_length := 5.0
 var torch_nozzle_radius := 0.3
+## Flame sensor: peak gas temperature in this sphere comes back as
+## get_stats()["sensor_temperature"] (kelvins). Radius 0 disables it.
+var flame_sensor_position := Vector3.ZERO
+var flame_sensor_radius_m := 0.0
 var torch_tip_radius := 0.9
 var torch_rate := 1.5
 var torch_temperature := 1500.0
@@ -556,7 +566,7 @@ var _time_accumulator := 0.0
 
 func _init() -> void:
 	liquid_drain_rate = config.liquid_drain_rate_per_s
-	_stats.resize(STATS_WORDS)
+	_stats.resize(STATS_BUFFER_WORDS)
 	_wood.resize(MAX_LOGS * 8)
 
 
@@ -783,6 +793,7 @@ func get_stats() -> Dictionary:
 		wood_temps[i] = float(s[STAT_WOOD + i])
 	return {
 		"wood_temperatures": wood_temps,
+		"sensor_temperature": float(s[STAT_SENSOR]),
 		"max_temperature": float(s[STAT_MAX_T]),
 		"total_reaction": float(s[STAT_REACTION_SUM]) / STAT_SCALE,
 		"max_reaction": float(s[STAT_REACTION_MAX]) / STAT_SCALE,
@@ -1041,7 +1052,7 @@ func init_render() -> void:
 		return
 
 	var stats_bytes := PackedByteArray()
-	stats_bytes.resize(STATS_WORDS * 4)
+	stats_bytes.resize(STATS_BUFFER_WORDS * 4)
 	_stats_buf = _rd.storage_buffer_create(stats_bytes.size(), stats_bytes)
 
 	# The coarse level of the pressure solve. One unknown per atlas slot, so both
@@ -1846,7 +1857,8 @@ static func glsl_defines() -> String:
 		"#define BLAST_REPAINT_FLAG %s" % glsl_float(BLAST_REPAINT_FLAG),
 		"#define STAT_BOUNDS %d" % STAT_BOUNDS,
 		"#define STAT_DIAG %d" % STAT_DIAG,
-		"#define STATS_WORDS %d" % STATS_WORDS,
+		"#define STAT_SENSOR %d" % STAT_SENSOR,
+		"#define STATS_WORDS %d" % STATS_BUFFER_WORDS,
 		"#define STAT_SCALE %s" % glsl_float(STAT_SCALE),
 		"#define STAT_MASS_SCALE %s" % glsl_float(STAT_MASS_SCALE),
 		"#define R_GAS %s" % glsl_float(R_GAS),
@@ -1951,6 +1963,9 @@ func _upload_config() -> void:
 		_put_vec4s(v, "afterwind", _afterwind)
 		_blast_mutex.unlock()
 
+	_put_config(v, "sensor", [flame_sensor_position.x, flame_sensor_position.y,
+		flame_sensor_position.z, flame_sensor_radius_m])
+
 	# Diagnostic block: flags in x, the Cp probe temperature in y.
 	_put_config(v, "diag", [(1.0 if diagnostic_counters else 0.0)
 		+ (2.0 if diagnostic_cp_probe else 0.0), diagnostic_probe_temperature,
@@ -1974,15 +1989,15 @@ func _fetch_stats() -> void:
 	if _stats_pending or not _stats_buf.is_valid():
 		return
 	_stats_pending = true
-	_rd.buffer_get_data_async(_stats_buf, _on_stats_ready, 0, STATS_WORDS * 4)
+	_rd.buffer_get_data_async(_stats_buf, _on_stats_ready, 0, STATS_BUFFER_WORDS * 4)
 
 
 func _on_stats_ready(bytes: PackedByteArray) -> void:
 	_stats_pending = false
-	if bytes.size() < STATS_WORDS * 4:
+	if bytes.size() < STATS_BUFFER_WORDS * 4:
 		return
 	_stats_mutex.lock()
-	for i in STATS_WORDS:
+	for i in STATS_BUFFER_WORDS:
 		_stats[i] = bytes.decode_u32(i * 4)
 	var lo := Vector3i(int(_stats[STAT_BOUNDS]), int(_stats[STAT_BOUNDS + 1]),
 		int(_stats[STAT_BOUNDS + 2]))

@@ -5,14 +5,14 @@ extends SimQualityProfile
 ## the frame's other big cost. Low also halves the simulation rate. Every tier
 ## keeps MacCormack: first-order advection blurs rings and fog away at Low's cells.
 
-const GRID_CELL_BUDGETS := [150000, 400000, 1300000, 3100000]
+const GRID_CELL_BUDGETS := [150000, 400000, 1300000, 2000000, 3100000]
 const SIM_RATES_HZ := [30.0, 60.0]
 const LIGHT_DOWNSAMPLES := [4, 2, 1]
 
 const GRID_CELL_BUDGET := {
 	Tier.LOW: 150000,
-	Tier.MEDIUM: 400000,
-	Tier.HIGH: 1300000,
+	Tier.MEDIUM: 1300000,
+	Tier.HIGH: 2000000,
 	Tier.ULTRA: 3100000,
 }
 const SIM_RATE_HZ := {Tier.LOW: 30.0, Tier.MEDIUM: 60.0, Tier.HIGH: 60.0, Tier.ULTRA: 60.0}

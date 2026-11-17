@@ -25,7 +25,7 @@ func _run() -> void:
 	root.add_child(demo)
 	await process_frame
 	demo.set_frozen(true)
-	demo.apply_preset(4) # Performance: fastest substep, full chemistry untouched
+	demo.set_quality_profile(0) # Low: fastest substep, full chemistry untouched
 	for frame in 360:
 		await process_frame
 		if demo.capture_ready():

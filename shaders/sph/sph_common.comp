@@ -235,6 +235,27 @@ layout(push_constant, std430) uniform Params {
 }
 params;
 
+// misc.z bit 0 = last sub-step, bit 1 = mass-0 particles are inert (vel.w == 0),
+// bit 2 = the airborne drag runs in sph_density because sph_pressure is skipped.
+bool last_substep() {
+	return (params.misc.z & 1) != 0;
+}
+
+bool skip_dead(float mass) {
+	return (params.misc.z & 2) != 0 && mass <= 0.0;
+}
+
+bool drag_in_density() {
+	return (params.misc.z & 4) != 0;
+}
+
+// misc.z bit 3: hash-grid neighbour loops read at most this many particles per cell.
+const uint NEIGHBOUR_BUCKET_CAP = 64u;
+
+uint neighbour_bucket_cap() {
+	return (params.misc.z & 8) != 0 ? NEIGHBOUR_BUCKET_CAP : 0xFFFFFFFFu;
+}
+
 bool is_lava() {
 	return params.material == MATERIAL_LAVA || params.material == MATERIAL_FLUID_LAVA;
 }
@@ -467,10 +488,14 @@ vec3 orthonormal(vec3 v) {
 					uint bucket_ = cell_index(nc_); \
 					uint start_ = cell_start.data[bucket_]; \
 					uint end_ = start_ + cell_count.data[bucket_]; \
+					uint taken_ = 0u; \
 					for (uint s_ = start_; s_ < end_; s_++) { \
 						uint j = s_; \
 						if (any(notEqual(cell_of(predicted.data[j].xyz), nc_))) { \
 							continue; \
+						} \
+						if (++taken_ > neighbour_bucket_cap()) { \
+							break; \
 						} \
 						BODY \
 					} \

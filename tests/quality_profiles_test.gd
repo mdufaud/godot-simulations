@@ -12,7 +12,7 @@ const QUALITY_KEYS := [
 	"cloth_quality_profile", "destruction_quality_profile", "grass_quality_profile",
 	"mixwell_quality_profile", "fractal_quality_profile", "non_euclidean_quality_profile",
 	"ssr_quality_profile", "ambient_fluid_quality_profile", "parallax_quality_profile",
-	"smoke_quality_profile", "softbody_quality_profile",
+	"smoke_quality_profile", "softbody_quality_profile", "fire_quality_profile",
 ]
 
 ## Profile script → the exact key set values(tier) must return for every tier.
@@ -49,6 +49,12 @@ func _profile_table() -> void:
 			"march_step_cells", "light_downsample", "light_step_cells", "maccormack",
 			"scene_shadows", "msaa"],
 		SoftBodyQualityProfile: ["lattice_cell_m", "substeps", "iterations", "max_bodies", "msaa"],
+		FireQualityProfile: ["pressure_iterations", "advection_mode", "vorticity_mode",
+			"vorticity_interval", "vorticity_strength", "simulation_hz", "temporal",
+			"catchup_steps", "water_substeps", "water_adaptive", "water_cap",
+			"march_step_cells", "march_budget_steps", "march_distance_m", "water_scale",
+			"render_scale", "msaa", "volume_half", "tile_keep_scale", "tile_budget_tiles",
+			"pool_budget_tiles"],
 	}
 
 
@@ -56,7 +62,6 @@ func _initialize() -> void:
 	_profile_table()
 	_test_base_class()
 	_test_profile_tables()
-	_test_fire_render_scale_ownership()
 	_test_game_manager_seeds()
 	_test_state_machine()
 	_test_widget_pushes()
@@ -90,23 +95,12 @@ func _test_profile_tables() -> void:
 			for key in keys:
 				_check(values.has(key), "%s tier %d misses key '%s'" % [
 					profile_script.get_class(), tier, key])
-			_check(not values.has("render_scale"),
-				"%s tier %d must preserve the manual viewport render scale" % [
-					profile_script.get_class(), tier])
+			if not keys.has("render_scale"):
+				_check(not values.has("render_scale"),
+					"%s tier %d must preserve the manual viewport render scale" % [
+						profile_script.get_class(), tier])
 	_test_ocean_tables()
 	_test_lever_caps()
-
-
-func _test_fire_render_scale_ownership() -> void:
-	for preset in range(FireQuality.Preset.AUTO):
-		_check(not FireQuality.preset_values(preset).has("render_scale"),
-			"Fire fixed preset %d must preserve the manual viewport render scale" % preset)
-	for level in FireQuality.AUTO_MAX_LEVEL + 1:
-		_check(FireQuality.auto_values(level).has("render_scale"),
-			"Fire Auto level %d must retain adaptive render scale" % level)
-		# A pool key rebuilds the whole GPU side whenever the ladder reasserts a level.
-		_check(not FireQuality.auto_values(level).has("pool"),
-			"Fire Auto level %d must leave the user's atlas alone" % level)
 
 
 func _test_ocean_tables() -> void:
@@ -193,10 +187,11 @@ func _test_lever_caps() -> void:
 	var smoke := SmokeQualityProfile
 	for tier in 4:
 		var values: Dictionary = smoke.values(tier)
-		# The dye fields put Ultra's grid at ~473 MiB (light volume excluded); the
-		# ceiling keeps it, and any further field, under half a gigabyte.
-		_check(values.grid_cell_budget * SmokeSolver.bytes_per_cell(values.maccormack)
-				<= 512 * 1024 * 1024,
+		# The dye fields put Ultra's grid at ~473 MiB (light volume excluded), the detail
+		# lattices add REST_BYTES_PER_CELL; the ceiling keeps it, and any further field,
+		# under half a gigabyte.
+		_check(values.grid_cell_budget * (SmokeSolver.bytes_per_cell(values.maccormack)
+				+ SmokeSolver.REST_BYTES_PER_CELL) <= 512 * 1024 * 1024,
 			"smoke tier %d grid above 512 MiB" % tier)
 		_check(values.grid_cell_budget in smoke.GRID_CELL_BUDGETS
 			and values.sim_rate_hz in smoke.SIM_RATES_HZ

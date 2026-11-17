@@ -95,7 +95,7 @@ func reapply() -> void:
 
 
 ## Bind a tier key to the widget carrying it, so tiers move the visible control
-## instead of bypassing it (same pattern as FireQuality.register). [param node]
+## instead of bypassing it (the FireMenu pattern). [param node]
 ## may be null for a callback-only binding. For OptionButton bindings,
 ## [param to_index] translates the raw tier value into the item index (a
 ## particle count into its position in the count list, say); the callback

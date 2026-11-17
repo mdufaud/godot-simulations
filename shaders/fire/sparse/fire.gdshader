@@ -43,7 +43,12 @@ uniform float cell_size = 0.2;
 uniform vec3 virtual_origin = vec3(-204.8, 0.0, -204.8);
 uniform vec3 volume_origin = vec3(-6.4, 0.0, -6.4);
 uniform vec3 volume_extent = vec3(12.8, 19.2, 12.8);
-uniform float visual_occupancy_threshold = 0.01;
+// A tile is skipped when its peak is below visible_floor * tile_skip_ratio. The peak is taken in units of
+// each channel's sample gate (fire_display.comp: T, soot and reaction against visible_floor, steam against
+// its own gate), so at a ratio of 0.5 or less no tile holding a cell that passes a sample gate is skipped. 1
+// is the legacy behaviour. Best effort at tile faces: a sample within half a cell of a face (two for the
+// cubic) can still interpolate into a skipped neighbour, a cut of at most the threshold value.
+uniform float tile_skip_ratio : hint_range(0.0, 1.0) = 1.0;
 // Fine step inside an active tile, in cells. The dense march samples roughly
 // every 1.25 cells over its box diagonal, so this is the same sampling density.
 uniform float march_step : hint_range(0.25, 4.0) = 0.75;
@@ -70,6 +75,10 @@ uniform int temperature_filter : hint_range(0, 1) = 0;
 uniform float temperature_filter_floor = 0.25;
 // ... and so do samples the ray can barely see through what is already accumulated.
 uniform float temperature_filter_min_transmittance = 0.02;
+// Cubic B-spline reconstruction of soot (G) and steam (A) from the same fetches as the temperature one,
+// on samples whose trilinear value is above smoke_filter_floor and not already hidden. 0 = trilinear.
+uniform int smoke_filter : hint_range(0, 1) = 0;
+uniform float smoke_filter_floor = 0.02;
 
 int tile_cells() {
 	return 1 << tile_shift;
@@ -187,12 +196,12 @@ void sample_rest(vec3 vp, ivec3 current_tile, uint current_slot, ivec3 current_a
 	}
 }
 
-// Cubic B-spline R at a continuous virtual cell position, as eight trilinear
+// Cubic B-spline of the four channels at a continuous virtual cell position, as eight trilinear
 // fetches at weight-shifted positions (Sigg & Hadwiger 2005). The up to 2x2x2
 // tiles the 4^3 stencil touches are resolved once; a fetch whose 2^3 footprint
 // lies in one tile is then a single hardware fetch, otherwise it is read cell by
 // cell so atlas seams stay right.
-float temperature_cubic(vec3 vp, ivec3 current_tile, uint current_slot,
+vec4 volume_cubic(vec3 vp, ivec3 current_tile, uint current_slot,
 	ivec3 current_atlas, bool previous) {
 	vec3 g = vp - vec3(0.5);
 	ivec3 c0 = ivec3(floor(g));
@@ -218,7 +227,7 @@ float temperature_cubic(vec3 vp, ivec3 current_tile, uint current_slot,
 		}
 	}
 
-	float r = 0.0;
+	vec4 r = vec4(0.0);
 	int cached_k = -1;
 	ivec3 cached_origin = ivec3(0);
 	for (int n = 0; n < 8; n++) {
@@ -228,7 +237,7 @@ float temperature_cubic(vec3 vp, ivec3 current_tile, uint current_slot,
 		vec3 w = mix(w0, w1, vec3(up));
 		ivec3 kb = (b >> ivec3(tile_shift)) - lo;
 		ivec3 ke = ((b + ivec3(1)) >> ivec3(tile_shift)) - lo;
-		float v = 0.0;
+		vec4 v = vec4(0.0);
 		if (all(equal(kb, ke))) {
 			int k = kb.x + 2 * kb.y + 4 * kb.z;
 			if (slots[k] >= tile_slot_max) {
@@ -240,7 +249,7 @@ float temperature_cubic(vec3 vp, ivec3 current_tile, uint current_slot,
 			}
 			vec3 uvw = (vec3(cached_origin + (b & ivec3(tile_cells() - 1))) + vec3(0.5) + off)
 				/ atlas_cells;
-			v = previous ? texture(volume_tex_prev, uvw).r : texture(volume_tex, uvw).r;
+			v = previous ? texture(volume_tex_prev, uvw) : texture(volume_tex, uvw);
 		} else {
 			for (int m = 0; m < 8; m++) {
 				ivec3 o = ivec3(m & 1, (m >> 1) & 1, (m >> 2) & 1);
@@ -255,8 +264,8 @@ float temperature_cubic(vec3 vp, ivec3 current_tile, uint current_slot,
 					ivec3 texel = cached_origin + (cell & ivec3(tile_cells() - 1));
 					vec3 wt = mix(vec3(1.0) - off, off, vec3(o));
 					v += wt.x * wt.y * wt.z
-						* (previous ? texelFetch(volume_tex_prev, texel, 0).r
-							: texelFetch(volume_tex, texel, 0).r);
+						* (previous ? texelFetch(volume_tex_prev, texel, 0)
+							: texelFetch(volume_tex, texel, 0));
 				}
 			}
 		}
@@ -369,10 +378,11 @@ void fragment() {
 		previous_slot = indir_slot(ti, true);
 		previous_atlas = previous_slot < tile_slot_max ? slot_origin(previous_slot) : ivec3(0);
 	}
+	float tile_threshold = visible_floor * tile_skip_ratio;
 	bool resident = current_slot < tile_slot_max
-		&& visual_tile_signal(current_atlas, false) >= visual_occupancy_threshold;
+		&& visual_tile_signal(current_atlas, false) >= tile_threshold;
 	resident = resident || (use_prev && previous_slot < tile_slot_max
-		&& visual_tile_signal(previous_atlas, true) >= visual_occupancy_threshold);
+		&& visual_tile_signal(previous_atlas, true) >= tile_threshold);
 
 	for (int i = 0; i < march_budget; i++) {
 		if (resident && t_cursor < seg_end) {
@@ -390,22 +400,27 @@ void fragment() {
 					previous_atlas, true);
 				s = mix(previous, s, temporal_blend);
 			}
+			float visible_gate = smoothstep(temperature_filter_min_transmittance,
+				max(temperature_filter_min_transmittance * 2.0, 1e-4), trans);
 			float cubic_weight = temperature_filter == 0 ? 0.0
 				: smoothstep(temperature_filter_floor * 0.8, max(temperature_filter_floor, 1e-4), s.r)
-					* smoothstep(temperature_filter_min_transmittance,
-						max(temperature_filter_min_transmittance * 2.0, 1e-4), trans);
-			if (cubic_weight > 0.0) {
+					* visible_gate;
+			float smoke_weight = smoke_filter == 0 ? 0.0
+				: smoothstep(smoke_filter_floor * 0.25, max(smoke_filter_floor, 1e-5), max(s.g, s.a)) * visible_gate;
+			if (cubic_weight > 0.0 || smoke_weight > 0.0) {
 				// One call site for both atlases, so the compiler keeps a single
 				// copy of the 8-fetch body.
-				float cubic = 0.0;
+				vec4 cubic = vec4(0.0);
 				for (int pass = 0; pass < (use_prev ? 2 : 1); pass++) {
 					bool prev = pass == 1;
-					cubic += temperature_cubic(virtual_pos, ti,
+					cubic += volume_cubic(virtual_pos, ti,
 						prev ? previous_slot : current_slot,
 						prev ? previous_atlas : current_atlas, prev)
 						* (prev ? 1.0 - temporal_blend : (use_prev ? temporal_blend : 1.0));
 				}
-				s.r = mix(s.r, cubic, cubic_weight);
+				s.r = mix(s.r, cubic.r, cubic_weight);
+				s.g = mix(s.g, cubic.g, smoke_weight);
+				s.a = mix(s.a, cubic.a, smoke_weight);
 			}
 			if (debug_mode == 1) {
 				debug_max = max(debug_max, s.r);
@@ -418,7 +433,7 @@ void fragment() {
 				vec4 light_a = vec4(0.0);
 				vec4 light_b = vec4(0.0);
 				float light_dist = 0.0;
-				if (smoke_light_taps > 0 && s.g > 0.001
+				if (smoke_light_taps > 0 && s.g > visible_floor * 0.1
 						&& fire_light_rgb.r + fire_light_rgb.g + fire_light_rgb.b > 1e-5) {
 					light_dist = min(distance(sample_pos, fire_light_pos), smoke_light_range);
 					float frac = smoke_light_taps == 1 ? 0.5 : 0.33;
@@ -434,7 +449,7 @@ void fragment() {
 				// Sun self-shadow: Beer-Lambert over sun_shadow_taps samples
 				// along sun_dir through the same volume fetch.
 				float sun_occl = 1.0;
-				if (sun_on && sun_shadow_taps > 0 && s.g > 0.001) {
+				if (sun_on && sun_shadow_taps > 0 && s.g > visible_floor * 0.1) {
 					float sun_depth = 0.0;
 					float tap_step = sun_shadow_length / float(sun_shadow_taps);
 					for (int k = 0; k < sun_shadow_taps; k++) {
@@ -446,21 +461,27 @@ void fragment() {
 					sun_occl = exp(-smoke_absorption * sun_depth * tap_step);
 				}
 				float billow_h = 1.0;
-				if (billow_mode > 0 && billow_strength > 0.0 && s.r + s.g > 0.01) {
+				float cold_n = 0.0;
+				bool billow_on = billow_mode > 0 && billow_strength > 0.0;
+				bool cold_on = cold_detail > 0.0 && billow_rest && billow_fade_full > billow_fade_start;
+				if ((billow_on || cold_on) && s.r + s.g > visible_floor) {
 					if (billow_rest) {
 						vec4 rest_a;
 						vec4 rest_b;
 						sample_rest(virtual_pos, ti, current_slot, current_atlas, rest_a, rest_b);
-						billow_h = billow_height_rest(sample_pos, rest_a.xyz * billow_anchor, rest_b.xyz * billow_anchor,
+						cold_n = billow_signed_rest(sample_pos, rest_a.xyz * billow_anchor, rest_b.xyz * billow_anchor,
 							vec2(rest_a.w, rest_b.w), ds);
 					} else {
-						billow_h = billow_height(sample_pos, ds);
+						cold_n = billow_signed(sample_pos, ds);
+					}
+					if (billow_on) {
+						billow_h = clamp(abs(cold_n) * BILLOW_CREASE_GAIN, 0.0, 1.0);
 					}
 				}
 				float blue = 0.0;
 				vec3 col_before = col;
 				accumulate(s, p, sample_pos, sample_pos.y, ds, TIME, light_a,
-					light_b, light_dist, sun_occl, sun_phase, billow_h, col, trans, blue);
+					light_b, light_dist, sun_occl, sun_phase, billow_h, cold_n, col, trans, blue);
 				if (debug_mode == 4) {
 					float gained = dot(col - col_before, vec3(0.2126, 0.7152, 0.0722));
 					teff_num += gained * billow_emission_temperature(s, billow_h, billow_strength_at(sample_pos.y, s.r));
@@ -504,9 +525,9 @@ void fragment() {
 			previous_atlas = previous_slot < tile_slot_max ? slot_origin(previous_slot) : ivec3(0);
 		}
 		resident = current_slot < tile_slot_max
-			&& visual_tile_signal(current_atlas, false) >= visual_occupancy_threshold;
+			&& visual_tile_signal(current_atlas, false) >= tile_threshold;
 		resident = resident || (use_prev && previous_slot < tile_slot_max
-			&& visual_tile_signal(previous_atlas, true) >= visual_occupancy_threshold);
+			&& visual_tile_signal(previous_atlas, true) >= tile_threshold);
 		// Skipped tiles cost the sample lattice nothing: the cursor is snapped
 		// forward onto it rather than restarted, so the jitter pattern does not
 		// re-phase at every tile boundary and print the tile grid into the plume.

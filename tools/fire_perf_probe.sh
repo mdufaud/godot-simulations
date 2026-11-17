@@ -7,6 +7,8 @@
 #   tools/fire_perf_probe.sh label=p32 pressure=32 size=2560x1440 seconds=8
 #   tools/fire_perf_probe.sh label=atlas4096 pool=3
 #   tools/fire_perf_probe.sh -e FIRE_DISPLAY_F16=1 label=f16
+#   SCRIPT=res://tools/smoke_perf_probe.gd PASS_PATTERN='^PERF SMOKE' \
+#     OUT_PATTERN='^PERF ' tools/fire_perf_probe.sh tier=2
 #
 # -e VAR=VALUE prefixes pass environment variables to the probe process
 # (repeatable); every other argument goes to the probe script.
@@ -16,6 +18,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 GODOT="${GODOT:-godot}"
 TIMEOUT="${TIMEOUT:-300}"
+SCRIPT="${SCRIPT:-res://tools/fire_perf_probe.gd}"
+PASS_PATTERN="${PASS_PATTERN:-^PERF }"
+OUT_PATTERN="${OUT_PATTERN:-^PERF }"
+# Extra engine flags, word-split (e.g. GODOT_EXTRA="--gpu-index 0").
+GODOT_EXTRA="${GODOT_EXTRA:-}"
 LOG_DIR="${LOG_DIR:-${TMPDIR:-/tmp}/physics-test-perfprobe-$$}"
 
 ENV_ARGS=()
@@ -47,21 +54,21 @@ if ! physics_test_display_start "$LOG_DIR/virtual-display.log" >/dev/null; then
 fi
 
 status=0
-physics_test_run_process "$TIMEOUT" '^PERF ' "$LOG_DIR/probe.stdout.log" \
+physics_test_run_process "$TIMEOUT" "$PASS_PATTERN" "$LOG_DIR/probe.stdout.log" \
 	env -u DISPLAY ${PHYSICS_TEST_X11_DISPLAY:+"DISPLAY=$PHYSICS_TEST_X11_DISPLAY"} \
 	XDG_RUNTIME_DIR="$PHYSICS_TEST_XDG_RUNTIME_DIR" \
 	WAYLAND_DISPLAY="$PHYSICS_TEST_WAYLAND_DISPLAY" \
 	"${ENV_ARGS[@]}" \
-	"$GODOT" --path "$PROJECT_DIR" \
+	"$GODOT" --path "$PROJECT_DIR" ${GODOT_EXTRA:+$GODOT_EXTRA} \
 		--display-driver "$PHYSICS_TEST_DISPLAY_DRIVER" \
 		--rendering-driver vulkan \
 		--audio-driver Dummy \
 		--resolution 2560x1440 \
 		--log-file "$LOG_DIR/probe.godot.log" \
-		-s res://tools/fire_perf_probe.gd -- \
+		-s "$SCRIPT" -- \
 		"${PROBE_ARGS[@]}" || status=$?
 
-if rg -q 'SCRIPT ERROR:|PERF FAIL' "$LOG_DIR/probe.stdout.log"; then
+if rg -q 'SCRIPT ERROR:|PERF FAIL|REPRO FAIL' "$LOG_DIR/probe.stdout.log"; then
 	status=1
 fi
 if (( status != 0 )); then
@@ -70,4 +77,4 @@ if (( status != 0 )); then
 	exit "$status"
 fi
 
-grep -E '^PERF ' "$LOG_DIR/probe.stdout.log"
+grep -E "$OUT_PATTERN" "$LOG_DIR/probe.stdout.log"

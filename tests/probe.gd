@@ -9788,7 +9788,7 @@ func _camp_spectrum(series: PackedFloat64Array, rate_hz: float) -> Array:
 
 func _run_fire_camp() -> void:
 	var fuel_mode := _extra[0] if _extra.size() > 0 else "wood"
-	var preset := int(_extra[1]) if _extra.size() > 1 else 1
+	var preset := int(_extra[1]) if _extra.size() > 1 else 2
 	var warm_s := float(_extra[2]) if _extra.size() > 2 else 15.0
 	var measure_s := float(_extra[3]) if _extra.size() > 3 else 12.0
 	var label := _extra[4] if _extra.size() > 4 else fuel_mode
@@ -9798,7 +9798,7 @@ func _run_fire_camp() -> void:
 	var deadline := Time.get_ticks_msec() + 90000
 	while not demo.capture_ready() and Time.get_ticks_msec() < deadline:
 		await process_frame
-	demo.apply_preset(preset)
+	demo.set_quality_profile(preset)
 	for i in 3:
 		await process_frame
 	if fuel_mode == "gas":

@@ -55,8 +55,11 @@ void main() {
 #endif
 	store_display(c,
 		vec4(clamp(t_norm, 0.0, 1.0) * fade, soot_visible * fade, reaction, s2.w * fade));
+	// Per-tile peak in units of each channel's sample gate against visible_floor (fire.gdshader): T, soot and
+	// reaction at 1, steam scaled so its gate (visible_floor * STEAM_GATE_RATIO) lands on visible_floor.
+	const float STEAM_GATE_RATIO = 0.1;
 	float visual_signal = max(max(clamp(t_norm, 0.0, 1.0), s2.y),
-		max(s2.w, reaction));
+		max(s2.w / STEAM_GATE_RATIO, reaction));
 	atomicMax(visual_max_bits, floatBitsToUint(max(visual_signal, 0.0)));
 	barrier();
 	store_visual_activity(c, uintBitsToFloat(visual_max_bits));
@@ -126,6 +129,12 @@ void main() {
 		if (r > 0.0 && distance(wc, cfg.wood[i].xyz) <= r) {
 			atomicMax(stats.data[STAT_WOOD + i], uint(max(s.x, 0.0)));
 		}
+	}
+
+	// Flame sensor: peak gas temperature in the host's sensor sphere, the input of
+	// the gas burner's flame-failure device. Radius 0 leaves the word untouched.
+	if (cfg.sensor.w > 0.0 && distance(wc, cfg.sensor.xyz) <= cfg.sensor.w) {
+		atomicMax(stats.data[STAT_SENSOR], uint(max(s.x, 0.0)));
 	}
 
 	// Mass-fraction closure probe: sum over the burner column, read back as a

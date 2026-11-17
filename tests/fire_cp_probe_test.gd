@@ -68,7 +68,7 @@ func _run() -> void:
 	root.add_child(demo)
 	await process_frame
 	demo.set_frozen(true)
-	demo.apply_preset(4) # Performance: the probe does not need a converged plume
+	demo.set_quality_profile(0) # Low: the probe does not need a converged plume
 	for frame in 360:
 		await process_frame
 		if demo.capture_ready():

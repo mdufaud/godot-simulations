@@ -22,6 +22,14 @@ const LAYER_FIRE_VOLUME := 16
 const BLUE_NOISE: Texture2D = preload("res://resources/fire/blue_noise_64.png")
 const VOLUME_UPSAMPLE_SHADER := "res://shaders/fire/fire_volume_upsample.gdshader"
 const SPARK_WIND_DRAG := 2.0 ## 1/s
+## Smoke look (see [method apply_smoke_look]). Glow fades in over 800..1200 K, the Draper point and the
+## temperature emission is visible bright; visible_floor is the one owner of the sample and tile thresholds.
+const SMOKE_GLOW_FROM_K := 800.0
+const SMOKE_GLOW_FULL_K := 1200.0
+const SMOKE_VISIBLE_FLOOR := 0.01
+const SMOKE_TILE_SKIP_RATIO := 0.5
+const SMOKE_COLD_DETAIL := 0.6
+const SMOKE_UPSAMPLE_RADIUS := 1.5
 
 const FireSceneDistance = preload("res://scripts/fire/fire_scene_distance.gd")
 
@@ -200,6 +208,20 @@ func set_temperature_filter(mode: int) -> void:
 	set_volume_parameter("temperature_filter", temperature_filter)
 
 
+## Cold-smoke look of the fire demo: glow fades out below the Draper point, the scrolling world noise gives way to flow-anchored erosion below the billow fade,
+## tile skipping stays conservative against the sample gate, jitter is static and the half-res upsample
+## narrows the upsample tent from radius 2 to 1.5. Every one of these defaults to off in the shader, so a host that does not
+## call this (the explosion demo) renders as before.
+func apply_smoke_look() -> void:
+	set_volume_parameter("glow_visible_from_k", SMOKE_GLOW_FROM_K)
+	set_volume_parameter("glow_visible_full_k", SMOKE_GLOW_FULL_K)
+	set_volume_parameter("visible_floor", SMOKE_VISIBLE_FLOOR)
+	set_volume_parameter("tile_skip_ratio", SMOKE_TILE_SKIP_RATIO)
+	set_volume_parameter("cold_detail", SMOKE_COLD_DETAIL)
+	set_volume_parameter("animated_jitter", false)
+	set_upsample_parameter("filter_radius", SMOKE_UPSAMPLE_RADIUS)
+
+
 func set_volume_parameter(name: String, value: Variant) -> void:
 	if volume_material != null:
 		volume_material.set_shader_parameter(name, value)
@@ -209,6 +231,7 @@ func set_volume_parameter(name: String, value: Variant) -> void:
 func apply_billow(billow: FireBillowConfig, cell_size_m: float) -> void:
 	if billow == null or billow.mode == 0:
 		set_volume_parameter("billow_mode", 0)
+		set_volume_parameter("billow_rest", false)
 		return
 	set_volume_parameter("billow_mode", billow.mode)
 	set_volume_parameter("billow_strength", billow.strength)
