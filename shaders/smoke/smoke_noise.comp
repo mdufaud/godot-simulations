@@ -1,0 +1,45 @@
+layout(set = 0, binding = 0, rgba8) uniform restrict writeonly image3D noise_out;
+
+// Detail noise tile, written once at start: channel o holds gradient noise with
+// DETAIL_NOISE_PERIOD << o lattice cells across the tile, periodic on it, so the
+// volume shader reads all three fbm octaves with one repeat-sampled fetch.
+vec3 lattice_gradient(ivec3 cell, uint seed) {
+	uvec3 v = uvec3(cell + 32768) + uvec3(seed * 7919u, seed * 104729u, seed * 1299709u);
+	v = v * 1664525u + 1013904223u;
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	v ^= v >> 16u;
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	return vec3(v) * (2.0 / 4294967295.0) - 1.0;
+}
+
+float periodic_gradient_noise(vec3 q, int period, uint seed) {
+	vec3 i = floor(q);
+	vec3 f = q - i;
+	vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+	ivec3 c = ivec3(i);
+	float g[8];
+	for (int k = 0; k < 8; k++) {
+		ivec3 o = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+		g[k] = dot(lattice_gradient((c + o) % period, seed), f - vec3(o));
+	}
+	return mix(mix(mix(g[0], g[1], u.x), mix(g[2], g[3], u.x), u.y),
+		mix(mix(g[4], g[5], u.x), mix(g[6], g[7], u.x), u.y), u.z);
+}
+
+void main() {
+	ivec3 t = ivec3(gl_GlobalInvocationID);
+	// The pc test keeps the shared push-constant block live for the dispatch.
+	if (any(greaterThanEqual(t, ivec3(DETAIL_NOISE_SIZE))) || pc.dims.w < 0) {
+		return;
+	}
+	vec3 x = (vec3(t) + 0.5) / float(DETAIL_NOISE_SIZE);
+	const int P = DETAIL_NOISE_PERIOD;
+	vec3 n = vec3(periodic_gradient_noise(x * float(P), P, 1u),
+		periodic_gradient_noise(x * float(2 * P), 2 * P, 2u),
+		periodic_gradient_noise(x * float(4 * P), 4 * P, 3u));
+	imageStore(noise_out, t, vec4(n * 0.5 + 0.5, 0.0));
+}

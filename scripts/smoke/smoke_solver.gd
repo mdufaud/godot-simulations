@@ -26,7 +26,7 @@ const SHADER_DIR := "res://shaders/smoke/"
 const STAGES: Array[String] = ["obstacles", "advect", "maccormack", "forces", "curl",
 	"vorticity", "divergence", "project", "light", "mg_smooth", "mg_restrict", "mg_prolong",
 	"lfm_advect", "lfm_forward", "lfm_march", "lfm_pull", "lfm_error", "lfm_correct",
-	"lfm_store", "lfm_keep", "lfm_add", "rest"]
+	"lfm_store", "lfm_keep", "lfm_add", "rest", "noise"]
 ## Binding of the per-level parameters (smoke_mg_common.comp) in each multigrid stage.
 const MG_LEVELS_BINDING := {"mg_smooth": 2, "mg_restrict": 4, "mg_prolong": 4}
 const WG := Vector3i(8, 8, 4)
@@ -63,6 +63,12 @@ const REST_DOWNSAMPLE := 2
 ## GPU bytes per grid cell of the detail lattices (six RGBA16F textures at 1 / REST_DOWNSAMPLE
 ## per axis), on top of [method bytes_per_cell], when config.detail_erosion_fraction is above 0.
 const REST_BYTES_PER_CELL := 48 / (REST_DOWNSAMPLE * REST_DOWNSAMPLE * REST_DOWNSAMPLE)
+## Texels per axis of the periodic detail noise tile (smoke_noise.comp), RGBA8 holding n / 2 + 1 / 2.
+const DETAIL_NOISE_SIZE := 128
+## Lattice cells of the coarsest detail octave across the tile; octave o has PERIOD << o.
+const DETAIL_NOISE_PERIOD := 4
+## GPU bytes of the noise tile, a fixed cost next to REST_BYTES_PER_CELL.
+const DETAIL_NOISE_BYTES := DETAIL_NOISE_SIZE * DETAIL_NOISE_SIZE * DETAIL_NOISE_SIZE * 4
 ## STAGE_* flags of smoke_common.comp.
 const STAGE_SCALARS_ONLY := 1
 const STAGE_VELOCITY_ONLY := 2
@@ -216,6 +222,12 @@ func rest_dims() -> Vector3i:
 ## when config.detail_erosion_fraction is 0.
 func rest_texture_rid(index: int) -> RID:
 	return _textures.get("rest%d_out" % (index + 1), RID())
+
+
+## Periodic detail noise tile (DETAIL_NOISE_SIZE texels, rgb = octaves); invalid like the
+## lattices when config.detail_erosion_fraction is 0.
+func detail_noise_texture_rid() -> RID:
+	return _textures.get("detail_noise", RID())
 
 
 func light_texture_rid() -> RID:
@@ -398,6 +410,8 @@ static func glsl_defines() -> String:
 		"#define STAGE_CLOSED %d" % STAGE_CLOSED,
 		"#define STAGE_RK2 %d" % STAGE_RK2,
 		"#define REST_DOWNSAMPLE %d" % REST_DOWNSAMPLE,
+		"#define DETAIL_NOISE_SIZE %d" % DETAIL_NOISE_SIZE,
+		"#define DETAIL_NOISE_PERIOD %d" % DETAIL_NOISE_PERIOD,
 	])) + "\n"
 
 
@@ -462,6 +476,8 @@ func _init_render(dims: Vector3i, light_dims: Vector3i, occupancy: PackedByteArr
 			_textures[key] = _create_texture(
 				(dims + Vector3i.ONE * (REST_DOWNSAMPLE - 1)) / REST_DOWNSAMPLE,
 				RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT)
+		_textures["detail_noise"] = _create_texture(Vector3i.ONE * DETAIL_NOISE_SIZE,
+			RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM)
 	_buffers["sources"] = _rd.storage_buffer_create(MAX_SOURCES * SOURCE_VEC4S * 16)
 	_buffers["obstacles"] = _rd.storage_buffer_create(MAX_OBSTACLES * OBSTACLE_VEC4S * 16)
 	var level_params := mg_level_params(dims).to_byte_array()
@@ -504,6 +520,12 @@ func _init_render(dims: Vector3i, light_dims: Vector3i, occupancy: PackedByteArr
 			_image("rest1_b"), _image("rest2_b"), _image("rest1_out"), _image("rest2_out")], "rest0")
 		_make_set("rest", [_sampled("velocity"), _sampled("rest1_b"), _sampled("rest2_b"),
 			_image("rest1_a"), _image("rest2_a"), _image("rest1_out"), _image("rest2_out")], "rest1")
+		_make_set("noise", [_image("detail_noise")])
+		var noise_pc := PackedByteArray()
+		noise_pc.resize(PUSH_CONSTANT_BYTES)
+		var cl := _rd.compute_list_begin()
+		_dispatch(cl, "noise", noise_pc, _groups(Vector3i.ONE * DETAIL_NOISE_SIZE))
+		_rd.compute_list_end()
 	_rest_count = 0
 	_rest_parity = 0
 	_rest_steps = 0

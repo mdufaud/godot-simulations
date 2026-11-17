@@ -17,6 +17,7 @@ var shadow_material := ShaderMaterial.new()
 var _density_texture: Texture3DRD
 var _light_texture: Texture3DRD
 var _dye_texture: Texture3DRD
+var _noise_texture: Texture3DRD
 var _rest_textures: Array[Texture3DRD] = []
 var _light_table := Image.create_empty(LIGHT_TEXELS, MAX_VOLUME_LIGHTS, false, Image.FORMAT_RGBAF)
 var _light_table_texture := ImageTexture.create_from_image(_light_table)
@@ -59,6 +60,10 @@ func bind(solver: SmokeSolver) -> void:
 		rest.texture_rd_rid = solver.rest_texture_rid(index)
 		_rest_textures.append(rest)
 		material.set_shader_parameter("rest%d_tex" % (index + 1), rest)
+	_noise_texture = Texture3DRD.new()
+	_noise_texture.texture_rd_rid = solver.detail_noise_texture_rid()
+	material.set_shader_parameter("detail_noise_tex", _noise_texture)
+	material.set_shader_parameter("detail_noise_period", float(SmokeSolver.DETAIL_NOISE_PERIOD))
 	shadow_material.set_shader_parameter("light_tex", _light_texture)
 	visible = true
 
@@ -69,7 +74,7 @@ func is_bound() -> bool:
 
 func release() -> void:
 	visible = false
-	for texture in [_density_texture, _light_texture, _dye_texture]:
+	for texture in [_density_texture, _light_texture, _dye_texture, _noise_texture]:
 		if texture != null:
 			texture.texture_rd_rid = RID()
 	for rest in _rest_textures:
@@ -78,6 +83,8 @@ func release() -> void:
 	_density_texture = null
 	_light_texture = null
 	_dye_texture = null
+	_noise_texture = null
+	material.set_shader_parameter("detail_noise_tex", null)
 	material.set_shader_parameter("rest1_tex", null)
 	material.set_shader_parameter("rest2_tex", null)
 	material.set_shader_parameter("density_tex", null)

@@ -18,6 +18,10 @@ uniform vec3 rest_uv_scale = vec3(1.0);
 // Density removed at the noise trough (the most a sample loses); 0 disables the detail.
 uniform float detail_threshold_density = 0.0;
 uniform float detail_wavelength_m = 0.6;
+// Periodic detail noise tile (rgb = octaves as n / 2 + 1 / 2) and the coarsest octave's
+// lattice cells across it.
+uniform sampler3D detail_noise_tex : filter_linear, repeat_enable;
+uniform float detail_noise_period = 4.0;
 uniform sampler2D depth_texture : hint_depth_texture, filter_nearest;
 uniform sampler2D jitter_noise : filter_nearest, repeat_enable;
 uniform vec3 volume_extent = vec3(1.0);
@@ -45,7 +49,8 @@ const int OCTAVES = 3;
 const float OCTAVE_EXTINCTION = 0.5;
 const float OCTAVE_WEIGHT = 0.5;
 const float OCTAVE_PHASE = 0.5;
-// Cubic B-spline density and dye where the trilinear density says there is smoke.
+// Cubic B-spline density where the trilinear density says there is smoke; the dye stays
+// trilinear, its ratio to the trilinear density is the smooth smoke colour.
 const bool CUBIC_FILTER = true;
 const bool JITTER = true;
 const float CUBIC_MIN_DENSITY = 1e-4;
@@ -56,53 +61,16 @@ const float DETAIL_FADE_HI = 6.0;
 // Largest share of the local density the noise may remove (above 1 cuts holes).
 const float DETAIL_RELATIVE_MAX = 1.7;
 
-vec3 detail_gradient(vec3 cell) {
-	uvec3 v = uvec3(ivec3(floor(cell)) + 32768);
-	v = v * 1664525u + 1013904223u;
-	v.x += v.y * v.z;
-	v.y += v.z * v.x;
-	v.z += v.x * v.y;
-	v ^= v >> 16u;
-	v.x += v.y * v.z;
-	v.y += v.z * v.x;
-	v.z += v.x * v.y;
-	return vec3(v) * (2.0 / 4294967295.0) - 1.0;
-}
-
-float detail_gradient_noise(vec3 q) {
-	vec3 i = floor(q);
-	vec3 f = q - i;
-	vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-	float g000 = dot(detail_gradient(i), f);
-	float g100 = dot(detail_gradient(i + vec3(1.0, 0.0, 0.0)), f - vec3(1.0, 0.0, 0.0));
-	float g010 = dot(detail_gradient(i + vec3(0.0, 1.0, 0.0)), f - vec3(0.0, 1.0, 0.0));
-	float g110 = dot(detail_gradient(i + vec3(1.0, 1.0, 0.0)), f - vec3(1.0, 1.0, 0.0));
-	float g001 = dot(detail_gradient(i + vec3(0.0, 0.0, 1.0)), f - vec3(0.0, 0.0, 1.0));
-	float g101 = dot(detail_gradient(i + vec3(1.0, 0.0, 1.0)), f - vec3(1.0, 0.0, 1.0));
-	float g011 = dot(detail_gradient(i + vec3(0.0, 1.0, 1.0)), f - vec3(0.0, 1.0, 1.0));
-	float g111 = dot(detail_gradient(i + vec3(1.0, 1.0, 1.0)), f - vec3(1.0, 1.0, 1.0));
-	return mix(mix(mix(g000, g100, u.x), mix(g010, g110, u.x), u.y),
-		mix(mix(g001, g101, u.x), mix(g011, g111, u.x), u.y), u.z);
-}
-
-// Signed fbm in about [-1, 1]: three octaves, each on a rotated lattice. The coarsest
+// Signed fbm in about [-1, 1]: three octaves read from one fetch of the periodic noise
+// tile (smoke_noise.comp, octave o in channel o at 2^o times the frequency). The coarsest
 // wavelength is floored at two march steps ds and an octave finer than that fades out,
 // so no octave is narrower than the march can resolve.
 float detail_signed(vec3 p, float ds) {
-	const mat3 rot = mat3(vec3(0.36, 0.48, -0.8), vec3(-0.8, 0.6, 0.0), vec3(0.48, 0.64, 0.6));
+	const vec3 OCTAVE_SCALE = vec3(1.0, 0.5, 0.25);
 	float wavelength = max(detail_wavelength_m, 2.0 * ds);
-	vec3 q = p / wavelength;
-	float sum = 0.0;
-	float amp = 1.0;
-	float norm = 0.0;
-	for (int i = 0; i < 3; i++) {
-		float fade = smoothstep(ds, 2.0 * ds, wavelength * pow(0.5, float(i)));
-		sum += amp * fade * detail_gradient_noise(q + vec3(17.3, 9.1, 31.7) * float(i));
-		norm += amp;
-		q = rot * q * 2.0;
-		amp *= 0.5;
-	}
-	return clamp(sum / (0.6 * norm), -1.0, 1.0);
+	vec3 octaves = texture(detail_noise_tex, p / (wavelength * detail_noise_period)).rgb * 2.0 - 1.0;
+	vec3 amp = OCTAVE_SCALE * smoothstep(vec3(ds), vec3(2.0 * ds), wavelength * OCTAVE_SCALE);
+	return clamp(dot(octaves, amp) / (0.6 * (OCTAVE_SCALE.x + OCTAVE_SCALE.y + OCTAVE_SCALE.z)), -1.0, 1.0);
 }
 
 // Two lattices blended with the variance-preserving rule (Neyret 2003); before any
@@ -122,10 +90,10 @@ float detail_carve(vec3 p, vec3 d1, vec3 d2, vec2 w, float ds) {
 	return clamp(n / norm, -1.0, 1.0);
 }
 
-// The carve value is close to Gaussian (std DETAIL_NOISE_STD, measured on the lattices at
-// every tier's step); its normal CDF turns it into a level uniform on [0, 1], which
+// The carve value is close to Gaussian (std DETAIL_NOISE_STD, measured on the noise tile at
+// the Medium to Ultra steps, 0.19 at Low); its normal CDF turns it into a level uniform on [0, 1], which
 // threshold_remap's mean relies on. tanh form of the normal CDF, error under 2e-3.
-const float DETAIL_NOISE_STD = 0.205;
+const float DETAIL_NOISE_STD = 0.215;
 
 float detail_level(float carve) {
 	float z = -carve / DETAIL_NOISE_STD;
@@ -233,14 +201,15 @@ void fragment() {
 		// Open sides and top fade out instead of cutting the plume at the box.
 		vec3 inset = half_size - abs(p);
 		float edge = min(min(inset.x, inset.z), half_size.y - p.y);
-		float raw_density = texture(density_tex, uvw).r;
+		float linear_density = texture(density_tex, uvw).r;
+		float raw_density = linear_density;
 		vec3 raw_dye = vec3(0.0);
-		bool smoky = raw_density > CUBIC_MIN_DENSITY;
-		if (CUBIC_FILTER && smoky && transmittance > CUBIC_MIN_TRANSMITTANCE) {
-			raw_density = max(sample_bspline_3d(density_tex, uvw).r, 1e-6);
-			raw_dye = sample_bspline_3d(dye_tex, uvw).rgb;
-		} else if (smoky) {
+		bool smoky = linear_density > CUBIC_MIN_DENSITY;
+		if (smoky) {
 			raw_dye = texture(dye_tex, uvw).rgb;
+			if (CUBIC_FILTER && transmittance > CUBIC_MIN_TRANSMITTANCE) {
+				raw_density = max(sample_bspline_3d(density_tex, uvw).r, 1e-6);
+			}
 		}
 		float shaped = raw_density;
 		if (detail_threshold_density > 0.0 && smoky && raw_density < DETAIL_FADE_HI * detail_threshold_density) {
@@ -252,7 +221,7 @@ void fragment() {
 		}
 		float density = shaped * smoothstep(0.0, edge_fade_m, edge);
 		if (density > 1e-4) {
-			vec3 albedo = tint * clamp(raw_dye / raw_density, 0.0, 1.0);
+			vec3 albedo = tint * clamp(raw_dye / max(linear_density, 1e-6), 0.0, 1.0);
 			float absorbed = 1.0 - exp(-extinction_per_m * density * ds);
 			vec2 light = texture(light_tex, uvw).rg; // optical depth
 			float log_sun = -light.r;

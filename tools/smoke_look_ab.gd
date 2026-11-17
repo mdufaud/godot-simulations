@@ -14,6 +14,8 @@ extends SceneTree
 ## ds=N overrides the light downsample (rebuilds, so a separate run per value).
 
 const BASE_SHADER := "res://tmp/p3/smoke/volume_base.gdshader"
+## `head` variants: the committed shader saved here (git show HEAD:...), same parameters.
+const HEAD_SHADER := "res://tmp/p3/smoke/volume_head.gdshader"
 const NEW_SHADER := "res://shaders/smoke/smoke_volume.gdshader"
 const JITTER_LINE := "float jitter = texelFetch(jitter_noise, ivec2(FRAGCOORD.xy) % textureSize(jitter_noise, 0), 0).r;"
 const CROP := 512
@@ -28,6 +30,7 @@ var _budget := 0
 var _vort := -1.0
 var _clip := 0
 var _thr := -1.0
+var _action_every := 0
 var _label := "ab"
 var _out := "tmp/p3/smoke"
 var _variants := PackedStringArray(["base", "new"])
@@ -49,6 +52,7 @@ func _initialize() -> void:
 			"vort": _vort = float(split[1])
 			"clip": _clip = int(split[1])
 			"thr": _thr = float(split[1])
+			"action_every": _action_every = int(split[1])
 			"label": _label = split[1]
 			"out": _out = split[1]
 			"variants": _variants = split[1].split(",")
@@ -83,6 +87,8 @@ func _run() -> void:
 	Engine.max_fps = 0
 	_demo.set_capture_fixed_delta(1.0 / 60.0)
 	for i in _warmup:
+		if _action_every > 0 and i % _action_every == 30:
+			_demo.scene_action()
 		await process_frame
 	if _clip > 0:
 		await _record_clip()
@@ -111,6 +117,7 @@ func _run() -> void:
 		_demo.set_render_scale(tier_scale)
 		root.scaling_3d_mode = tier_mode
 		root.scaling_3d_scale = tier_scale
+		_demo.volume.visible = true
 		_apply_variant(variant, tier_march)
 		for i in 150:
 			await process_frame
@@ -132,19 +139,37 @@ func _apply_variant(variant: String, tier_march: float) -> void:
 	var is_base := variant.begins_with("base")
 	var code := FileAccess.get_file_as_string(BASE_SHADER) if is_base \
 		else (load(NEW_SHADER) as Shader).code
+	if variant.begins_with("head"):
+		code = FileAccess.get_file_as_string(HEAD_SHADER)
 	if variant.ends_with("nojit"):
 		code = code.replace(JITTER_LINE, "float jitter = 0.5;") if is_base \
 			else code.replace("const bool JITTER = true;", "const bool JITTER = false;")
-	if variant == "new_nocubic":
+	if variant.contains("nocubic"):
 		code = code.replace("const bool CUBIC_FILTER = true;", "const bool CUBIC_FILTER = false;")
 	if variant.ends_with("nodetail"):
 		_demo.solver.config.detail_erosion_fraction = 0.0
+	if variant.ends_with("novol"):
+		_demo.volume.visible = false
+	if variant.ends_with("march15"):
+		_demo.solver.config.march_step_cells = 1.5
+	if variant.contains("min1e3"):
+		code = code.replace("const float CUBIC_MIN_DENSITY = 1e-4;", "const float CUBIC_MIN_DENSITY = 1e-3;")
+	if variant.contains("min3e3"):
+		code = code.replace("const float CUBIC_MIN_DENSITY = 1e-4;", "const float CUBIC_MIN_DENSITY = 3e-3;")
+	if variant.ends_with("march1"):
+		_demo.solver.config.march_step_cells = 1.0
+	if variant.contains("nolights"):
+		code = code.replace("for (int l = 0; l < light_count; l++)", "for (int l = 0; l < 0; l++)")
 	if variant.ends_with("march05"):
 		_demo.solver.config.march_step_cells = 0.5
 	if variant.ends_with("scale1"):
 		_demo.set_render_scale(1.0)
 		root.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 		root.scaling_3d_scale = 1.0
+	if variant.ends_with("scale05"):
+		_demo.set_render_scale(0.5)
+		root.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+		root.scaling_3d_scale = 0.5
 	if is_base:
 		_demo.solver.config.detail_threshold_per_m = 0.0
 		_demo.volume.material.set_shader_parameter("detail_erosion", _demo.solver.config.detail_erosion_fraction)

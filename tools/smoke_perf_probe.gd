@@ -91,7 +91,7 @@ func _run() -> void:
 	var cells := config.grid_dims().x * config.grid_dims().y * config.grid_dims().z
 	var vram_mb := float(SmokeSolver.bytes_per_cell(config.maccormack, config.flow_maps)) * cells / 1048576.0
 	if config.detail_erosion_fraction > 0.0:
-		vram_mb += float(SmokeSolver.REST_BYTES_PER_CELL) * cells / 1048576.0
+		vram_mb += (float(SmokeSolver.REST_BYTES_PER_CELL) * cells + SmokeSolver.DETAIL_NOISE_BYTES) / 1048576.0
 	print("PERF SMOKECFG label=%s flow_maps=%d preset=%d grid=%s cell_m=%.4f cells=%d sim_steps_per_frame=%.2f sim_over_real=%.2f lfm_inner_per_sim_step=%d lfm_inner_per_frame=%.2f solver_vram_mb_est=%.0f vcycles=%d" % [
 		_label, int(config.flow_maps), _demo.preset_idx, str(config.grid_dims()),
 		config.cell_size_m(), cells, steps_per_frame, sim_dt / _seconds, lfm_inner,
