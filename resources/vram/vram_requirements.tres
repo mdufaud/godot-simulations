@@ -582,8 +582,8 @@ measured_on = "2026-11-17"
 [sub_resource type="Resource" id="Resource_l3aiq"]
 script = ExtResource("1_2j2uc")
 demo_key = "ssr_demo"
-fixed_bytes = 707952404
-bytes_per_pixel = 161.7206
+fixed_bytes = 732781498
+bytes_per_pixel = 64.0725
 adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
 measured_on = "2026-11-17"
 
@@ -591,8 +591,8 @@ measured_on = "2026-11-17"
 script = ExtResource("1_2j2uc")
 demo_key = "ssr_demo"
 tier = 1
-fixed_bytes = 707952404
-bytes_per_pixel = 161.7206
+fixed_bytes = 734048372
+bytes_per_pixel = 99.0062
 adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
 measured_on = "2026-11-17"
 
@@ -600,8 +600,8 @@ measured_on = "2026-11-17"
 script = ExtResource("1_2j2uc")
 demo_key = "ssr_demo"
 tier = 2
-fixed_bytes = 707952404
-bytes_per_pixel = 161.7206
+fixed_bytes = 735127514
+bytes_per_pixel = 127.2765
 adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
 measured_on = "2026-11-17"
 
@@ -609,8 +609,8 @@ measured_on = "2026-11-17"
 script = ExtResource("1_2j2uc")
 demo_key = "ssr_demo"
 tier = 3
-fixed_bytes = 707952404
-bytes_per_pixel = 161.7206
+fixed_bytes = 736570911
+bytes_per_pixel = 161.8556
 adapter = "AMD Radeon RX 9070 XT (RADV GFX1201)"
 measured_on = "2026-11-17"
 
