@@ -59,6 +59,11 @@ uniform vec4 geometry_region_m = vec4(-6.0, -7.0, 16.0, 24.0);
 // Cells across the domain when the mesh is one quad of four vertices per solver cell, zero for a shared-vertex grid.
 uniform ivec2 cell_grid = ivec2(0);
 uniform float cell_size_m = 0.125;
+// The surface drawn as tiles (RiverSystem.SURFACE_TILE_M), a coarse one at surface_coarse_m: INSTANCE_CUSTOM flags
+// the sides (-x, +x, -z, +z) a fine tile shares with a coarse one.
+uniform bool surface_tiles = false;
+uniform float surface_tile_m = 8.0;
+uniform float surface_coarse_m = 1.0;
 
 const vec2 RUN_UP_SLOPE = vec2(0.7, 1.2);
 const vec2 PLANE_REACH_M = vec2(0.6, 1.5);
@@ -217,6 +222,18 @@ bool cell_corner(vec2 centre, int corner, out float level, out vec2 slope, out b
 }
 
 void vertex() {
+	if (surface_tiles && cell_grid.x == 0) {
+		// A border vertex on a coarse neighbour's side moves onto that tile's lattice: no crack between the two.
+		vec2 corner_m = MODEL_MATRIX[3].xz - surface_tile_m * 0.5;
+		vec2 local = VERTEX.xz - corner_m;
+		vec2 snapped = corner_m + floor(local / surface_coarse_m + 0.5) * surface_coarse_m;
+		if ((INSTANCE_CUSTOM.x > 0.5 && local.x < 0.01) || (INSTANCE_CUSTOM.y > 0.5 && local.x > surface_tile_m - 0.01)) {
+			VERTEX.z = snapped.y;
+		}
+		if ((INSTANCE_CUSTOM.z > 0.5 && local.y < 0.01) || (INSTANCE_CUSTOM.w > 0.5 && local.y > surface_tile_m - 0.01)) {
+			VERTEX.x = snapped.x;
+		}
+	}
 	vec2 point = VERTEX.xz;
 	vec2 centre = point;
 	int corner = 0;

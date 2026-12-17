@@ -7,6 +7,11 @@ const WaterfallSystem := preload("river_waterfall_system.gd")
 const WaterShader := preload("shaders/river_water.gdshader")
 const SkirtShader := preload("shaders/river_water_skirt.gdshader")
 const FoamShader := preload("shaders/river_foam.gdshader")
+## The surface of a field with prepared images and no spills is drawn in tiles of SURFACE_TILE_M: a tile with no water
+## within SURFACE_COARSE_M of it is not drawn, one wholly flat with that ring (`flat_mask`) is drawn at SURFACE_COARSE_M,
+## the rest at surface_cell_size_m. The solver's window is always fine.
+const SURFACE_TILE_M := 8.0
+const SURFACE_COARSE_M := 1.0
 
 signal simulation_changed
 
@@ -24,6 +29,9 @@ var scene_world: World3D
 var render_size := Vector2i(1280, 720)
 var reflection_anchor_z_m := 0.0
 var surface_cell_size_m := 0.5
+## A host's share of flat water on the field's flow_image grid (red channel, 1 = the surface there is a plane): where a
+## tile and the ring around it are wholly flat, wet, without foam and without grade, the tile is drawn coarse. Null: none is.
+var flat_mask: Image
 var foam_size_px := Vector2i(512, 1024)
 var foam_detail := true
 var reflection_scale := 0.5
@@ -61,6 +69,12 @@ var _cell_mesh: ArrayMesh
 var _surface: MeshInstance3D
 var _skirt: MeshInstance3D
 var _skirt_material: ShaderMaterial
+var _tiles: Array[MultiMeshInstance3D] = []
+var _tile_grid := Vector2i.ZERO
+var _tile_kind := PackedByteArray()
+var _tile_window := Rect2i()
+var _tile_generation := 0
+var _tile_tasks: Array[Array] = []
 var _reflections := Reflections.new()
 var _query_in_flight := false
 var _cpu_query_batch: Dictionary = {}
@@ -110,6 +124,20 @@ func start() -> void:
 	_surface.extra_cull_margin = 2.5
 	_surface.position = Vector3(field.origin_m.x, 0.0, field.origin_m.y)
 	add_child(_surface)
+	for tile_name: String in ["RiverSurfaceFine", "RiverSurfaceCoarse"]:
+		var tiles := MultiMeshInstance3D.new()
+		tiles.name = tile_name
+		tiles.multimesh = MultiMesh.new()
+		tiles.multimesh.transform_format = MultiMesh.TRANSFORM_3D
+		tiles.multimesh.use_custom_data = true
+		tiles.material_override = water_material
+		tiles.layers = _surface.layers
+		tiles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		tiles.extra_cull_margin = _surface.extra_cull_margin
+		tiles.visible = false
+		add_child(tiles)
+		_tiles.append(tiles)
+	_build_tile_meshes()
 	if field.spills:
 		_build_skirt()
 	_report_stage("Building foam and reflections")
@@ -201,6 +229,8 @@ func move_domain(origin_m: Vector2) -> void:
 	_foam_shift_uv = (origin_m - field.origin_m) / field.domain_m
 	field.origin_m = origin_m
 	_surface.position = Vector3(origin_m.x, 0.0, origin_m.y)
+	for tiles in _tiles:
+		tiles.position = _surface.position
 	for material: ShaderMaterial in [water_material] + _foam_materials:
 		material.set_shader_parameter("domain_origin_m", origin_m)
 	_bake_field()
@@ -215,7 +245,8 @@ func move_domain(origin_m: Vector2) -> void:
 func _bake_field() -> void:
 	_field_texture = field.bake(config.water_level_m, Vector2i(384, 512), loading_stage)
 	_fit_surface_bounds()
-	_surface.visible = field.has_water
+	_classify_tiles()
+	_surface.visible = field.has_water and _tile_grid == Vector2i.ZERO
 	if _skirt != null:
 		_skirt.visible = field.has_water
 	water_material.set_shader_parameter("flow_map", _field_texture)
@@ -237,6 +268,8 @@ func _fit_surface_bounds() -> void:
 		Vector3(field.domain_m.x, field.height_range_m.y + 1.0 - low, field.domain_m.y))
 	if _skirt != null:
 		_skirt.custom_aabb = _surface.custom_aabb
+	for tiles in _tiles:
+		tiles.custom_aabb = _surface.custom_aabb
 
 
 func set_reflection_enabled(enabled: bool) -> void:
@@ -292,7 +325,151 @@ func set_surface_cell_size_m(value: float) -> void:
 			_surface_mesh.subdivide_width = maxi(ceili(field.domain_m.x / value) - 1, 0)
 			_surface_mesh.subdivide_depth = maxi(ceili(field.domain_m.y / value) - 1, 0)
 		if _surface != null:
+			_build_tile_meshes()
 			_sync_surface()
+
+
+func _build_tile_meshes() -> void:
+	if _tiles.is_empty():
+		return
+	var coarse_m := maxf(SURFACE_COARSE_M, surface_cell_size_m)
+	for i in _tiles.size():
+		var mesh := PlaneMesh.new()
+		var cell_m := surface_cell_size_m if i == 0 else coarse_m
+		mesh.size = Vector2.ONE * SURFACE_TILE_M
+		mesh.subdivide_width = maxi(ceili(SURFACE_TILE_M / cell_m) - 1, 0)
+		mesh.subdivide_depth = mesh.subdivide_width
+		_tiles[i].multimesh.mesh = mesh
+	water_material.set_shader_parameter("surface_tile_m", SURFACE_TILE_M)
+	water_material.set_shader_parameter("surface_coarse_m", coarse_m)
+
+
+## An image's mean over blocks of `blocks` texels on the field's grid: its mip at that size, RGBA floats.
+static func _block_means(image: Image, blocks: Vector2i) -> PackedFloat32Array:
+	var means := image.duplicate() as Image
+	means.convert(Image.FORMAT_RGBAF)
+	means.generate_mipmaps()
+	var level := 0
+	while (image.get_width() >> level) > blocks.x:
+		level += 1
+	var offset := means.get_mipmap_offset(level)
+	return means.get_data().slice(offset, offset + blocks.x * blocks.y * 16).to_float32_array()
+
+
+## Each tile's kind (0 not drawn, 1 fine, 2 coarse) from blocks of SURFACE_COARSE_M: drawn if a block of the tile or
+## of the block ring around it is wet; coarse if all of them are wet, flat, without foam and without grade.
+static func _tile_kinds(flow_image: Image, bed_image: Image, flat_image: Image, grid: Vector2i, span: int) -> PackedByteArray:
+	var blocks := grid * span
+	var flow := _block_means(flow_image, blocks)
+	var bed := _block_means(bed_image, blocks)
+	var flat := _block_means(flat_image, blocks) if flat_image != null else PackedFloat32Array()
+	var wet := PackedByteArray()
+	var still := PackedByteArray()
+	wet.resize(blocks.x * blocks.y)
+	still.resize(blocks.x * blocks.y)
+	for i in wet.size():
+		wet[i] = 1 if flow[i * 4 + 3] > 0.0 else 0
+		if not flat.is_empty() and flow[i * 4 + 3] == 1.0 and flow[i * 4 + 2] == 0.0 and bed[i * 4 + 3] == 0.0 \
+				and flat[i * 4] == 1.0:
+			still[i] = 1
+	var kinds := PackedByteArray()
+	kinds.resize(grid.x * grid.y)
+	for ty in grid.y:
+		for tx in grid.x:
+			var any_wet := false
+			var all_still := true
+			for by in range(ty * span - 1, ty * span + span + 1):
+				for bx in range(tx * span - 1, tx * span + span + 1):
+					if bx < 0 or by < 0 or bx >= blocks.x or by >= blocks.y:
+						all_still = false
+						continue
+					var k := by * blocks.x + bx
+					any_wet = any_wet or wet[k] == 1
+					all_still = all_still and still[k] == 1
+			kinds[ty * grid.x + tx] = 0 if not any_wet else (2 if all_still else 1)
+	return kinds
+
+
+## Which tiles are drawn and at what cell, from the baked field, worked out off the main thread: every tile is fine
+## until then. A zero grid draws the one plane instead.
+func _classify_tiles() -> void:
+	_tile_grid = Vector2i.ZERO
+	_tile_generation += 1
+	water_material.set_shader_parameter("surface_tiles", false)
+	for tiles in _tiles:
+		tiles.visible = false
+	if field.spills or field.flow_image == null or field.bed_image == null or not field.has_water:
+		return
+	var size := field.flow_image.get_size()
+	var grid := Vector2i((field.domain_m / SURFACE_TILE_M).round())
+	var span := roundi(SURFACE_TILE_M / maxf(SURFACE_COARSE_M, surface_cell_size_m))
+	var texels := size.x / maxi(grid.x * span, 1)
+	if grid.x < 1 or not (field.domain_m / SURFACE_TILE_M).is_equal_approx(Vector2(grid)) or texels < 1 \
+			or size != grid * span * texels or nearest_po2(texels) != texels or field.bed_image.get_size() != size:
+		return
+	_tile_grid = grid
+	_tile_kind = PackedByteArray()
+	_tile_kind.resize(grid.x * grid.y)
+	_tile_kind.fill(1)
+	water_material.set_shader_parameter("surface_tiles", true)
+	_layout_tiles()
+	var flow := field.flow_image.duplicate() as Image
+	var bed := field.bed_image.duplicate() as Image
+	var flat := flat_mask.duplicate() as Image if flat_mask != null and flat_mask.get_size() == size else null
+	var generation := _tile_generation
+	var result := []
+	var task := WorkerThreadPool.add_task(func() -> void: result.append(_tile_kinds(flow, bed, flat, grid, span)))
+	_tile_tasks.append([task, generation, result])
+
+
+func _poll_tile_tasks() -> void:
+	while not _tile_tasks.is_empty() and WorkerThreadPool.is_task_completed(_tile_tasks[0][0]):
+		var done: Array = _tile_tasks.pop_front()
+		WorkerThreadPool.wait_for_task_completion(done[0])
+		if done[1] == _tile_generation and _tile_grid != Vector2i.ZERO and not (done[2] as Array).is_empty():
+			_tile_kind = done[2][0]
+			_layout_tiles()
+
+
+## The tiles the solver's window reaches, a tile around: they stay fine, and a fine tile's stitched border lies past it.
+func _window_tiles() -> Rect2i:
+	if swe == null or not swe.region_m.has_area():
+		return Rect2i()
+	var corner := field.origin_m - field.domain_m * 0.5
+	var low := Vector2i(((swe.region_m.position - corner) / SURFACE_TILE_M).floor()) - Vector2i.ONE
+	var high := Vector2i(((swe.region_m.end - corner) / SURFACE_TILE_M).ceil()) + Vector2i.ONE
+	return Rect2i(low, high - low).intersection(Rect2i(Vector2i.ZERO, _tile_grid))
+
+
+func _layout_tiles() -> void:
+	_tile_window = _window_tiles()
+	var kinds := _tile_kind.duplicate()
+	for y in range(_tile_window.position.y, _tile_window.end.y):
+		for x in range(_tile_window.position.x, _tile_window.end.x):
+			kinds[y * _tile_grid.x + x] = 1
+	var fine := []
+	var coarse := []
+	for i in kinds.size():
+		if kinds[i] == 1:
+			fine.append(i)
+		elif kinds[i] == 2:
+			coarse.append(i)
+	for k in 2:
+		var tiles: Array = fine if k == 0 else coarse
+		var multimesh := _tiles[k].multimesh
+		multimesh.instance_count = tiles.size()
+		for n in tiles.size():
+			var cell := Vector2i(tiles[n] % _tile_grid.x, tiles[n] / _tile_grid.x)
+			var centre := (Vector2(cell) + Vector2.ONE * 0.5) * SURFACE_TILE_M - field.domain_m * 0.5
+			multimesh.set_instance_transform(n, Transform3D(Basis(), Vector3(centre.x, 0.0, centre.y)))
+			var sides := Color()
+			if k == 0:
+				for side in 4:
+					var q: Vector2i = cell + [Vector2i(-1, 0), Vector2i(1, 0), Vector2i(0, -1), Vector2i(0, 1)][side]
+					if q.x >= 0 and q.y >= 0 and q.x < _tile_grid.x and q.y < _tile_grid.y and kinds[q.y * _tile_grid.x + q.x] == 2:
+						sides[side] = 1.0
+			multimesh.set_instance_custom_data(n, sides)
+		_tiles[k].visible = field.has_water and tiles.size() > 0
 
 
 func _sync_surface() -> void:
@@ -416,6 +593,9 @@ func _process(delta: float) -> void:
 		_sync_reflection()
 	var step := (fixed_delta_s if fixed_delta_s > 0.0 else delta) if not frozen and field.has_water else 0.0
 	swe.tick(step, delta, simulation_time_s)
+	_poll_tile_tasks()
+	if _tile_grid != Vector2i.ZERO and _window_tiles() != _tile_window:
+		_layout_tiles()
 	if waterfall != null:
 		waterfall.tick(simulation_time_s, frozen)
 	if not field.has_water or (frozen and _reset_frames == 0):
@@ -576,6 +756,11 @@ func stop() -> void:
 	_surface_mesh = null
 	_cell_mesh = null
 	_surface = null
+	for done in _tile_tasks:
+		WorkerThreadPool.wait_for_task_completion(done[0])
+	_tile_tasks.clear()
+	_tiles.clear()
+	_tile_grid = Vector2i.ZERO
 	_skirt = null
 	_skirt_material = null
 
