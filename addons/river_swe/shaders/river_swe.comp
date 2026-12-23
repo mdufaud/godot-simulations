@@ -60,6 +60,9 @@ const float BRINK_LIFT_SHARE = 0.5;
 const float BRINK_HEAD_GAIN = 4.0;
 // A cell's landing rate eases over this time: falling water lands in bursts, a cell at a time.
 const float LANDING_SMOOTH_S = 0.3;
+// Outside a spilling field the drawn surface stands at most about this far over the reference level: the jump the solver
+// raises where a steep reach drops into a pool stood a metre over the guided river, a wall across the stream.
+const float DRAWN_RISE_M = 0.25;
 // A spilling field holds the reference level this far in from its borders (x), and runs free past y.
 const vec2 BORDER_LEVEL_M = vec2(3.0, 8.0);
 // The four edges of a 2x2 block of cells numbered -x-z, +x-z, -x+z, +x+z.
@@ -348,10 +351,16 @@ vec4 spread_brink(ivec2 p, bool spread) {
 // the solver's own level over the far end of the zone. Where the solver already dropped the water, at the mouth of a
 // slot between rocks, the bend carries it on as one tongue, within a share of its depth: down a chute, a thin sheet
 // keeps its own level. Slack water, in front of a pillar, stands at the level it arrived with.
+// A level eased toward the reference level once over it by more than DRAWN_RISE_M; the solver's own state keeps its height.
+float drawn_rise(float level, float reference) {
+    if (uintBitsToFloat(spill.words[12]) > 0.0 || level <= reference) return level;
+    return reference + DRAWN_RISE_M * tanh((level - reference) / DRAWN_RISE_M);
+}
+
 float drawn_level(ivec2 cell, vec4 q, float bed, bool spread) {
     float level = bed + q.x;
     vec4 zone = brink_zone_at(cell, spread);
-    if (zone.y < 0.0) return level;
+    if (zone.y < 0.0) return drawn_rise(level, imageLoad(terrain, cell).y + params.water.x);
     float t = min(zone.y / zone.z, 1.0);
     float bend = zone.x + max(zone.w - zone.x, 0.0) * (1.0 - (1.0 - t) * (1.0 - t));
     vec2 speed = velocity(q);
@@ -360,7 +369,7 @@ float drawn_level(ivec2 cell, vec4 q, float bed, bool spread) {
 }
 
 float surface_height(ivec2 p, vec4 q, vec4 bed) {
-    if (q.x > 0.02) return bed.x + q.x;
+    if (q.x > 0.02) return drawn_rise(bed.x + q.x, bed.y + params.water.x);
     // All 8 neighbours, as mesh triangles join diagonals; the lowest pool, so a rock between two pools never tents over the low one.
     float lowest = 1.0e6;
     for (int i = 0; i < 8; ++i) {
