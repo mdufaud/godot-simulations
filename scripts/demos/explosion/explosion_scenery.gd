@@ -16,6 +16,15 @@ const PLAIN_SIZE_M := 60000.0
 const PLAIN_TILE_M := 333.0
 ## Depth fog starts here and reaches full strength at the camera far plane, hiding the plain's far edge.
 const FOG_BEGIN_M := 6000.0
+const PLAIN_COLORS: Array[Color] = [Color(0.3, 0.3, 0.2), Color(0.46, 0.43, 0.3)]
+const NIGHT_PLAIN_SIZE_M := 1200.0
+const NIGHT_PLAIN_TILE_M := 12.0
+const NIGHT_PLAIN_COLORS: Array[Color] = [Color(0.32, 0.3025, 0.275), Color(0.4, 0.3825, 0.345)]
+## Dirt grain mixed over the plain at its own tile size; the alpha is its share.
+const NIGHT_GRAIN_TILE_M := 1.3
+const NIGHT_GRAIN_COLORS: Array[Color] = [Color(0.22, 0.205, 0.185, 0.5), Color(0.5, 0.48, 0.435, 0.5)]
+## The volume proxy box is fogged by its far faces, so the night fog starts behind it.
+const NIGHT_FOG_BEGIN_M := 100.0
 ## Night smoke is lit by a faint ambient that scales with its albedo.
 const NIGHT_AMBIENT_GAIN := 0.387
 const SMOKE_ABSORPTION_PER_M := 4.5
@@ -93,12 +102,15 @@ func build(parent: Node3D, index: int, system: ExplosionSystem) -> void:
 	_root = Node3D.new()
 	parent.add_child(_root)
 	_set_daylight(index == ExplosionMenu.SCENE_MUSHROOM)
-	if index == ExplosionMenu.SCENE_BARRELS:
-		_build_barrels(system)
-	elif index == ExplosionMenu.SCENE_MUSHROOM:
-		_build_plain()
+	if index == ExplosionMenu.SCENE_MUSHROOM:
+		_build_plain(PLAIN_SIZE_M, PLAIN_TILE_M, PLAIN_COLORS)
 	else:
-		_build_posts()
+		var plain_mat := _build_plain(NIGHT_PLAIN_SIZE_M, NIGHT_PLAIN_TILE_M, NIGHT_PLAIN_COLORS)
+		_add_grain(plain_mat, NIGHT_PLAIN_SIZE_M)
+		if index == ExplosionMenu.SCENE_BARRELS:
+			_build_barrels(system)
+		else:
+			_build_posts()
 	_add_dust(system)
 
 
@@ -265,9 +277,9 @@ func _build_posts() -> void:
 
 func _set_daylight(day: bool) -> void:
 	if _night_env == null:
-		_night_env = world_env.environment
+		_night_env = _make_night_env(world_env.environment)
 		_night_sun = {color = sun.light_color, energy = sun.light_energy, basis = sun.basis}
-	ground.visible = not day
+	ground.visible = false
 	if not day:
 		world_env.environment = _night_env
 		sun.light_color = _night_sun.color
@@ -291,24 +303,61 @@ func _set_daylight(day: bool) -> void:
 	env.adjustment_enabled = true
 	env.adjustment_contrast = 1.1
 	env.adjustment_saturation = 1.4
-	env.fog_enabled = true
-	env.fog_mode = Environment.FOG_MODE_DEPTH
-	env.fog_depth_begin = FOG_BEGIN_M
-	env.fog_depth_end = FRAMING[ExplosionMenu.SCENE_MUSHROOM].far
-	env.fog_light_color = sky_material.sky_horizon_color
-	env.fog_sky_affect = 0.0
+	_add_horizon_fog(env, sky_material.sky_horizon_color, FOG_BEGIN_M, FRAMING[ExplosionMenu.SCENE_MUSHROOM].far)
 	world_env.environment = env
 	sun.light_color = Color(1.0, 0.95, 0.85)
 	sun.light_energy = 1.3
 	sun.basis = Basis.from_euler(Vector3(deg_to_rad(-SUN_ELEVATION_DEG), deg_to_rad(SUN_YAW_DEG), 0.0))
 
 
-func _build_plain() -> void:
+## A copy of the night environment with the plain's far edge fogged into the sky horizon.
+static func _make_night_env(source: Environment) -> Environment:
+	var env := source.duplicate() as Environment
+	env.sky = source.sky.duplicate() as Sky
+	var sky_material := source.sky.sky_material.duplicate() as ProceduralSkyMaterial
+	sky_material.ground_horizon_color = sky_material.sky_horizon_color
+	sky_material.ground_bottom_color = sky_material.sky_horizon_color
+	env.sky.sky_material = sky_material
+	_add_horizon_fog(env, sky_material.sky_horizon_color, NIGHT_FOG_BEGIN_M, FRAMING[ExplosionMenu.SCENE_BARRELS].far)
+	return env
+
+
+static func _add_horizon_fog(env: Environment, color: Color, begin_m: float, end_m: float) -> void:
+	env.fog_enabled = true
+	env.fog_mode = Environment.FOG_MODE_DEPTH
+	env.fog_depth_begin = begin_m
+	env.fog_depth_end = end_m
+	env.fog_light_color = color
+	env.fog_sky_affect = 0.0
+
+
+static func _add_grain(material: StandardMaterial3D, size_m: float) -> void:
+	var noise := FastNoiseLite.new()
+	noise.noise_type = FastNoiseLite.TYPE_VALUE
+	noise.frequency = 0.12
+	noise.fractal_octaves = 3
+	var ramp := Gradient.new()
+	ramp.colors = PackedColorArray(NIGHT_GRAIN_COLORS)
+	var texture := NoiseTexture2D.new()
+	texture.noise = noise
+	texture.color_ramp = ramp
+	texture.seamless = true
+	texture.width = 256
+	texture.height = 256
+	material.detail_enabled = true
+	material.detail_albedo = texture
+	material.detail_uv_layer = BaseMaterial3D.DETAIL_UV_2
+	material.uv2_triplanar = true
+	material.uv2_world_triplanar = true
+	material.uv2_scale = Vector3.ONE / NIGHT_GRAIN_TILE_M
+
+
+func _build_plain(size_m: float, tile_m: float, colors: Array[Color]) -> StandardMaterial3D:
 	var noise := FastNoiseLite.new()
 	noise.frequency = 0.04
 	noise.fractal_octaves = 4
 	var ramp := Gradient.new()
-	ramp.colors = PackedColorArray([Color(0.3, 0.3, 0.2), Color(0.46, 0.43, 0.3)])
+	ramp.colors = PackedColorArray(colors)
 	var texture := NoiseTexture2D.new()
 	texture.noise = noise
 	texture.color_ramp = ramp
@@ -317,12 +366,13 @@ func _build_plain() -> void:
 	texture.height = 512
 	var plain_mat := StandardMaterial3D.new()
 	plain_mat.albedo_texture = texture
-	plain_mat.uv1_scale = Vector3.ONE * (PLAIN_SIZE_M / PLAIN_TILE_M)
+	plain_mat.uv1_scale = Vector3.ONE * (size_m / tile_m)
 	plain_mat.roughness = 1.0
 	plain_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	var plain := MeshInstance3D.new()
 	var plane := PlaneMesh.new()
-	plane.size = Vector2.ONE * PLAIN_SIZE_M
+	plane.size = Vector2.ONE * size_m
 	plane.material = plain_mat
 	plain.mesh = plane
 	_root.add_child(plain)
+	return plain_mat
