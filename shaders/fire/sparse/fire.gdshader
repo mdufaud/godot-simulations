@@ -451,14 +451,20 @@ void fragment() {
 				float sun_occl = 1.0;
 				if (sun_on && sun_shadow_taps > 0 && s.g > visible_floor * 0.1) {
 					float sun_depth = 0.0;
-					float tap_step = sun_shadow_length / float(sun_shadow_taps);
+					// Intervals reach geometrically further: the first is one cell, the last ends at sun_shadow_length.
+					float first_reach = min(cell_size, sun_shadow_length / float(sun_shadow_taps));
+					float reach_ratio = pow(sun_shadow_length / first_reach, 1.0 / float(max(sun_shadow_taps - 1, 1)));
+					float tap_start = 0.0;
 					for (int k = 0; k < sun_shadow_taps; k++) {
-						float d = (float(k) + mix(0.5, sun_jitter, sun_jitter_strength)) * tap_step;
+						float tap_end = k + 1 < sun_shadow_taps ? first_reach * pow(reach_ratio, float(k)) : sun_shadow_length;
+						float tap_step = tap_end - tap_start;
+						float d = tap_start + mix(0.5, sun_jitter, sun_jitter_strength) * tap_step;
 						sun_depth += sample_virtual(
 							(p + sun_obj * d + volume_center - virtual_origin) / cell_size,
-							ti, current_slot, current_atlas, false).g;
+							ti, current_slot, current_atlas, false).g * tap_step;
+						tap_start = tap_end;
 					}
-					sun_occl = exp(-smoke_absorption * sun_depth * tap_step);
+					sun_occl = exp(-smoke_absorption * sun_depth);
 				}
 				float billow_h = 1.0;
 				float cold_n = 0.0;
