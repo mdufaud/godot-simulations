@@ -380,7 +380,7 @@ ivec3 cell_coord() {
 // which under wind is DRIFTING at the profile, not still. Returning 0 here was the
 // bug that made every downwind tile edge read a half-wind velocity jump and mark
 // itself active — the resident set then marched across the whole map on the wind
-// alone and exhausted the pool (measured: full by frame 60). Only the src velocity
+// alone and exhausted the pool (measured: full by frame 60). Only a velocity
 // component normal to the face carries the drift; v is vertical so its ambient is
 // always 0, and the scratch/pressure fields keep the plain zero-on-miss loader.
 #define DEF_LOAD1_VEL(p_fn, p_img, p_comp) \
@@ -432,16 +432,19 @@ DEF_LOAD1_VEL(load_u_src, u_src, x)
 DEF_STORE1(store_u_src, u_src)
 DEF_LOAD1(load_u_fwd, u_fwd)
 DEF_STORE1(store_u_fwd, u_fwd)
+DEF_LOAD1_VEL(load_u_dst, u_dst, x)
 DEF_STORE1(store_u_dst, u_dst)
 DEF_LOAD1_VEL(load_v_src, v_src, y)
 DEF_STORE1(store_v_src, v_src)
 DEF_LOAD1(load_v_fwd, v_fwd)
 DEF_STORE1(store_v_fwd, v_fwd)
+DEF_LOAD1_VEL(load_v_dst, v_dst, y)
 DEF_STORE1(store_v_dst, v_dst)
 DEF_LOAD1_VEL(load_w_src, w_src, z)
 DEF_STORE1(store_w_src, w_src)
 DEF_LOAD1(load_w_fwd, w_fwd)
 DEF_STORE1(store_w_fwd, w_fwd)
+DEF_LOAD1_VEL(load_w_dst, w_dst, z)
 DEF_STORE1(store_w_dst, w_dst)
 
 DEF_STORE1(store_activity, activity_tex)

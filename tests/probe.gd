@@ -9158,6 +9158,119 @@ func _run_blast_parity() -> void:
 	quit(0)
 
 
+const TURB_STEPS: Array[int] = [60, 90, 120]
+const TURB_RATIO_LO := 0.7
+const TURB_RATIO_HI := 1.4
+
+
+# blast_turbulence: the velocity the curl noise adds to the fireball plume, as the difference against the same
+# run with strength 0, over the cells the reference run holds above the band's low edge.
+func _run_blast_turbulence() -> void:
+	var preset := "fireball_range"
+	var strength := -1.0
+	for arg in _extra:
+		if arg.begins_with("preset="):
+			preset = arg.trim_prefix("preset=")
+		elif arg.begins_with("strength="):
+			strength = arg.trim_prefix("strength=").to_float()
+	await _boot_frames(2)
+	var config: ExplosionConfig = load("res://resources/explosion/presets/%s.tres" % preset)
+	if strength < 0.0:
+		strength = config.turbulence_strength
+	var base := await _turbulence_run(config, 0.0)
+	var forced := await _turbulence_run(config, strength)
+	if base.size() != TURB_STEPS.size() or forced.size() != TURB_STEPS.size():
+		print("TEST FAIL blast_turbulence readback")
+		quit(1)
+		return
+	var total := Vector3.ZERO
+	var total_n := 0
+	for i in TURB_STEPS.size():
+		var sum := Vector3.ZERO
+		var n := 0
+		var rise := 0.0
+		var cells: Vector3i = base[i]["cells"]
+		var indir_a: PackedInt32Array = base[i]["indir"]
+		var indir_b: PackedInt32Array = forced[i]["indir"]
+		for vti in indir_a.size():
+			if indir_a[vti] < 0 or indir_b[vti] < 0:
+				continue
+			var a := _terrace_slot_origin(indir_a[vti], cells / FireTilePool.TILE)
+			var b := _terrace_slot_origin(indir_b[vti], cells / FireTilePool.TILE)
+			for lz in FireTilePool.TILE:
+				for ly in FireTilePool.TILE:
+					for lx in FireTilePool.TILE:
+						var ia := ((a.z + lz) * cells.y + a.y + ly) * cells.x + a.x + lx
+						if base[i]["scal"][ia * 4] <= config.turbulence_band_lo_k:
+							continue
+						var ib := ((b.z + lz) * cells.y + b.y + ly) * cells.x + b.x + lx
+						var d := Vector3(forced[i]["u"][ib] - base[i]["u"][ia], forced[i]["v"][ib] - base[i]["v"][ia],
+							forced[i]["w"][ib] - base[i]["w"][ia])
+						sum += d * d
+						rise += base[i]["v"][ia]
+						n += 1
+		total += sum
+		total_n += n
+		var rms := (sum / maxf(float(n), 1.0))
+		var horizontal := sqrt(0.5 * (rms.x + rms.z))
+		print("BLAST_TURBULENCE t=%.2f cells=%d mean_v_mps=%.2f rms_h_mps=%.4f rms_v_mps=%.4f ratio=%.3f" % [
+			TURB_STEPS[i] / float(config.simulation_hz), n, rise / maxf(float(n), 1.0), horizontal,
+			sqrt(rms.y), horizontal / maxf(sqrt(rms.y), 1e-9)])
+	var pooled := total / maxf(float(total_n), 1.0)
+	var h := sqrt(0.5 * (pooled.x + pooled.z))
+	var ratio := h / maxf(sqrt(pooled.y), 1e-9)
+	print("BLAST_TURBULENCE preset=%s strength=%.3f rms_h_mps=%.4f rms_v_mps=%.4f ratio=%.3f" % [
+		preset, strength, h, sqrt(pooled.y), ratio])
+	_check(total_n > 0 and ratio >= TURB_RATIO_LO and ratio <= TURB_RATIO_HI,
+		"blast_turbulence: horizontal to vertical disturbance RMS in [%.1f, %.1f] (%.3f)" % [TURB_RATIO_LO, TURB_RATIO_HI, ratio])
+	_finish("blast_turbulence")
+
+
+func _turbulence_run(config: ExplosionConfig, strength: float) -> Array:
+	var system := ExplosionSystem.new()
+	system.config = config
+	system.start()
+	var solver := system.solver
+	var rows: Array = []
+	if solver == null:
+		return rows
+	system.turbulence_strength = strength
+	var init_deadline := Time.get_ticks_msec() + 60000
+	while not solver.initialized and Time.get_ticks_msec() < init_deadline:
+		await process_frame
+	if not solver.initialized:
+		return rows
+	system.detonate(TERRACE_POINT, load(TERRACE_CHARGE))
+	for step in range(1, TURB_STEPS[-1] + 1):
+		system.advance(solver.timestep)
+		RenderingServer.call_on_render_thread(ExplosionSystem._step_render.bind(solver, 1))
+		await process_frame
+		if not TURB_STEPS.has(step):
+			continue
+		var out := {}
+		RenderingServer.call_on_render_thread(_turbulence_read.bind(solver, out))
+		if not await _fire_parity_wait(out, 60000):
+			break
+		rows.append(out)
+	var freed := {}
+	RenderingServer.call_on_render_thread(func():
+		solver.free_render()
+		freed["done"] = true)
+	await _fire_parity_wait(freed, 10000)
+	system.free()
+	return rows
+
+
+func _turbulence_read(solver: FireGpuSolver, out: Dictionary) -> void:
+	var rd: RenderingDevice = solver._rd
+	var suffix := "_a" if solver._parity == 0 else "_b"
+	out["indir"] = rd.texture_get_data(solver._pool._tex["indir"], 0).to_int32_array()
+	for field in ["u", "v", "w", "scal"]:
+		out[field] = rd.texture_get_data(solver._tex[field + suffix], 0).to_float32_array()
+	out["cells"] = solver._pool.atlas_cells()
+	out["done"] = true
+
+
 func _blast_pool_read(solver: FireGpuSolver, out: Dictionary) -> void:
 	out["stats"] = solver.read_pool_stats()
 	out["done"] = true

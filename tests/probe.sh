@@ -40,6 +40,7 @@ PROBE_TABLE=(
 	"fire_parity|300|^FIRE_PARITY [0-9a-f]|FIRE_PARITY "
 	"fire_camp|1200|^FIRE_CAMP DONE|FIRE_CAMP "
 	"blast_parity|300|^BLAST_PARITY [0-9a-f]|BLAST_PARITY |POOL "
+	"blast_turbulence|600|^TEST PASS blast_turbulence$|BLAST_TURBULENCE "
 	"blast_terrace|600|^BLAST_TERRACE DONE|BLAST_TERRACE |POOL "
 	"blast_scene|300|^BLAST_TERRACE DONE|BLAST_TERRACE |POOL "
 	"explosion_actions|480|^TEST PASS explosion_actions$|EXPLOSION ACTIONS "

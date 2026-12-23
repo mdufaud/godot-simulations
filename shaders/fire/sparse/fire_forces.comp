@@ -19,10 +19,29 @@
 #endif
 
 #ifdef FIRE_BLAST
-// Curl-noise disturbance on one face, as a velocity change. The speed is the face's own
-// component against the ambient wind: the other faces of the cell are written by
-// neighbouring threads in this same pass, so reading them would race.
-float turbulence_dv(vec3 p, int axis, float temp, float u_rel, float dt) {
+// The previous velocity at a face of [param axis]: *_dst is not written in this pass, so no thread reads
+// what another one stores to.
+float load_vel_dst(int axis, ivec3 c) {
+	return axis == 0 ? load_u_dst(c) : (axis == 1 ? load_v_dst(c) : load_w_dst(c));
+}
+
+vec3 previous_vel_at_face(ivec3 f, int axis) {
+	ivec3 lo = f;
+	ivec3 hi = f;
+	lo[axis] = max(f[axis] - 1, 0);
+	hi[axis] = min(f[axis], params.dims[axis] - 1);
+	vec3 vel;
+	for (int a = 0; a < 3; a++) {
+		ivec3 e = ivec3(0);
+		e[a] = 1;
+		vel[a] = a == axis ? load_vel_dst(a, f) : 0.25 * (load_vel_dst(a, lo) + load_vel_dst(a, hi)
+			+ load_vel_dst(a, lo + e) + load_vel_dst(a, hi + e));
+	}
+	return vel;
+}
+
+// Curl-noise disturbance on one face, as a velocity change, scaled by the full speed against the ambient wind.
+float turbulence_dv(ivec3 f, vec3 p, int axis, float temp, vec3 amb, float dt) {
 	float lo = cfg.turbulence.y;
 	float hi = cfg.turbulence.z;
 	if (temp <= lo || temp >= hi) {
@@ -38,7 +57,8 @@ float turbulence_dv(vec3 p, int axis, float temp, float u_rel, float dt) {
 		c += 0.7937005 * blast_curl_noise_fine(p, params.event.x, axis, 0.5 * lambda,
 			0.6299605 * cfg.turbulence.w);
 	}
-	return cfg.explosion.z * blast_gate(p) * band * u_rel * u_rel / lambda * c * dt;
+	vec3 rel = previous_vel_at_face(f, axis) - amb;
+	return cfg.explosion.z * blast_gate(p) * band * dot(rel, rel) / lambda * c * dt;
 }
 #endif
 
@@ -125,7 +145,7 @@ void main() {
 #ifdef FIRE_BLAST
 		if (cfg.explosion.z > 0.0) {
 			float temp_u = 0.5 * (load_scal_src(ivec3(max(c.x - 1, 0), c.y, c.z)).x + load_scal_src(c).x);
-			u += turbulence_dv(u_face_to_world(c), 0, temp_u, u - amb.x, dt);
+			u += turbulence_dv(c, u_face_to_world(c), 0, temp_u, amb, dt);
 		}
 		if (cfg.afterwind[0].z > 0.0) {
 			u += afterwind_dv(u_face_to_world(c), 0, u, dt);
@@ -146,7 +166,7 @@ void main() {
 		}
 #ifdef FIRE_BLAST
 		if (cfg.explosion.z > 0.0) {
-			v += turbulence_dv(v_face_to_world(c), 1, temp, v, dt);
+			v += turbulence_dv(c, v_face_to_world(c), 1, temp, amb, dt);
 		}
 		// NON-PAPER: a stand-in for the tropopause stable layer, Glasstone & Dolan 1977 s2.14.
 		if (cfg.lid.z > 0.0 && v > 0.0) {
@@ -170,7 +190,7 @@ void main() {
 #ifdef FIRE_BLAST
 		if (cfg.explosion.z > 0.0) {
 			float temp_w = 0.5 * (load_scal_src(ivec3(c.x, c.y, max(c.z - 1, 0))).x + load_scal_src(c).x);
-			w += turbulence_dv(w_face_to_world(c), 2, temp_w, w - amb.z, dt);
+			w += turbulence_dv(c, w_face_to_world(c), 2, temp_w, amb, dt);
 		}
 		if (cfg.afterwind[0].z > 0.0) {
 			w += afterwind_dv(w_face_to_world(c), 1, w, dt);
