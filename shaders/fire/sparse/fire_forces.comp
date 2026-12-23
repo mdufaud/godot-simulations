@@ -40,7 +40,11 @@ vec3 previous_vel_at_face(ivec3 f, int axis) {
 	return vel;
 }
 
-// Curl-noise disturbance on one face, as a velocity change, scaled by the full speed against the ambient wind.
+// Buoyant acceleration of flame gas, g dT / T_amb near 1200 K [m/s^2].
+const float TURBULENCE_BUOYANCY = 29.4;
+
+// Curl-noise disturbance on one face, as a velocity change, scaled by the full speed against the ambient wind up to the
+// speed buoyancy gives an eddy of this size: the bare square feeds on the speed it adds and shoots jets out of the plume.
 float turbulence_dv(ivec3 f, vec3 p, int axis, float temp, vec3 amb, float dt) {
 	float lo = cfg.turbulence.y;
 	float hi = cfg.turbulence.z;
@@ -58,7 +62,9 @@ float turbulence_dv(ivec3 f, vec3 p, int axis, float temp, vec3 amb, float dt) {
 			0.6299605 * cfg.turbulence.w);
 	}
 	vec3 rel = previous_vel_at_face(f, axis) - amb;
-	return cfg.explosion.z * blast_gate(p) * band * dot(rel, rel) / lambda * c * dt;
+	float speed2 = dot(rel, rel);
+	float force = speed2 / (lambda + speed2 / TURBULENCE_BUOYANCY);
+	return cfg.explosion.z * blast_gate(p) * band * force * c * dt;
 }
 #endif
 

@@ -39,7 +39,7 @@ const VORTICITY_RAMP_S := 0.3
 @export_range(0.5, 300.0, 0.5) var soot_half_life_s := 5.0
 ## Half-life once no tile slot is free; the decay rate blends between the two as the pool fills.
 @export_range(0.5, 300.0, 0.5) var pressed_soot_half_life_s := 5.0
-## Curl-noise disturbance, scaled by |velocity - wind|^2 / wavelength: dimensionless, 0 disables it. Acts outside the source spheres of running pulses, ramped in after a reset.
+## Curl-noise disturbance, scaled by |u - wind|^2 / wavelength up to the buoyant acceleration of flame gas: dimensionless, 0 disables it. Acts outside the source spheres of running pulses, slow dust sources excepted, ramped in after a reset.
 @export_range(0.0, 2.0, 0.01) var turbulence_strength := 0.0
 @export_range(0.1, 50.0, 0.05) var turbulence_wavelength_m := 1.0
 ## Window of face temperature the disturbance acts in: zero at both edges, peak in the middle.

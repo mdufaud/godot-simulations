@@ -632,6 +632,8 @@ float blast_source(ivec3 c) {
 // Margin around an active source sphere, as a share of its radius, inside which the
 // confinement and the curl noise stay off: they carve terraces into a fresh fireball.
 const float BLAST_GATE_MARGIN_SHARE = 0.5;
+// Expansion [1/s] under which a source is slow dust, with no fresh fireball to protect.
+const float BLAST_GATE_MIN_EXPANSION = 0.01;
 
 // 0 inside an active source (a sphere, or the disc a front ring sweeps), 1 away from
 // every one: the older column between and around chained shots keeps its confinement
@@ -646,7 +648,7 @@ float blast_gate(vec3 p) {
 			float beyond = smoothstep(reach, reach * (1.0 + BLAST_GATE_MARGIN_SHARE), length(offset.xz));
 			float above = smoothstep(ring.z, ring.z * (1.0 + BLAST_GATE_MARGIN_SHARE), max(offset.y, 0.0));
 			gate = min(gate, max(beyond, above));
-		} else if (cfg.blast_rate[i].x != 0.0) {
+		} else if (abs(cfg.blast_rate[i].x) > BLAST_GATE_MIN_EXPANSION) {
 			gate = min(gate, smoothstep(reach, reach * (1.0 + BLAST_GATE_MARGIN_SHARE), length(offset)));
 		}
 	}
