@@ -23,6 +23,8 @@ var fixed_delta_s := -1.0
 var turbulence_strength := 0.0
 ## Multiplies the shock speed handed to rigid bodies by [signal blast]; read when a charge is released.
 var blast_force_scale := 1.0
+## Captures only: returns the charge released in place of the one passed to [method detonate].
+var charge_filter := Callable()
 
 const AFTERWIND_RAMP_IN_S := 1.5
 const AFTERWIND_CORE_M := 40.0
@@ -260,6 +262,8 @@ func max_charge_scale(charge: ExplosionCharge) -> float:
 
 
 func detonate(origin: Vector3, charge: ExplosionCharge, carry_velocity := Vector3.ZERO) -> void:
+	if charge_filter.is_valid():
+		charge = charge_filter.call(charge)
 	var error := refusal(charge)
 	if error != "":
 		push_error("Explosion charge refused: %s" % error)
@@ -394,7 +398,7 @@ func _upload_blasts(sim_dt: float) -> void:
 			else:
 				source_rate = 0.0
 		table[i] = Vector4(origin.x, origin.y, origin.z, radius_m)
-		carry[i] = Vector4(impulse.x, impulse.y, impulse.z, 0.0)
+		carry[i] = Vector4(impulse.x, impulse.y, impulse.z, 1.0 - charge.oxidizer_fraction)
 		var temperature_k := charge.temperature_k
 		if charge.onset_s > 0.0:
 			var onset := pow(clampf(age / charge.onset_s, 0.0, 1.0), 3.0)

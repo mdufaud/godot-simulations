@@ -233,6 +233,7 @@ void main() {
 		float f = blast_falloff(cell_to_world(c), i);
 		s.x = max(s.x, mix(t_amb, cfg.blast_rate[i].y, f));
 		if (fract(amount) < 0.5 * BLAST_REPAINT_FLAG) {
+			s.z *= 1.0 - cfg.blast_carry[i].w * f;
 			add_fuel(s, s2, cfg.blast_rate[i].z * f);
 			s2.y = clamp(s2.y + cfg.blast_rate[i].w * f, 0.0, 1.0);
 		}

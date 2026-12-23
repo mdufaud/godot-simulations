@@ -175,6 +175,13 @@ func _test_validation() -> void:
 	charge = BARREL_CHARGE.duplicate() as ExplosionCharge
 	charge.fuel_fraction = 1.5
 	_check(charge.validate() != "", "fuel fraction above 1 is refused")
+	for oxidizer: float in [-0.1, 1.1]:
+		charge = BARREL_CHARGE.duplicate() as ExplosionCharge
+		charge.oxidizer_fraction = oxidizer
+		_check(charge.validate() != "", "oxidizer fraction %.1f is refused" % oxidizer)
+	var dust := preload("res://resources/explosion/presets/dust_charge.tres").duplicate() as ExplosionCharge
+	dust.oxidizer_fraction = 0.5
+	_check(dust.continuous and dust.validate() != "", "a continuous charge refuses to strip its O2 every frame")
 	charge = BARREL_CHARGE.duplicate() as ExplosionCharge
 	charge.pulse_duration_s = 0.0
 	_check(charge.validate() != "", "zero pulse duration is refused")
@@ -861,7 +868,8 @@ func _test_kernel_upload() -> void:
 	carried.detonate(Vector3.ZERO, charge, throw)
 	carried.detonate(Vector3(30.0, 0.0, 0.0), charge, throw)
 	carried.advance(1.0 / 60.0)
-	_check(carried.solver._blast_carry[0] == Vector4.ZERO, "a growing charge's centre moves, so the flow gets no carry impulse")
+	var carry: Vector4 = carried.solver._blast_carry[0]
+	_check(Vector3(carry.x, carry.y, carry.z) == Vector3.ZERO, "a growing charge's centre moves, so the flow gets no carry impulse")
 	carried.advance(1.0 / 60.0)
 	carried.advance(1.0 / 60.0)
 	var amounts: Array[float] = []
@@ -869,6 +877,19 @@ func _test_kernel_upload() -> void:
 		amounts.append(event.amount)
 	_check(amounts.has(0.5) and amounts.has(1.5), "a carried growing charge repaints its slot at slot + 0.5")
 	carried.free()
+	var breathless := ExplosionSystem.new()
+	breathless.config = FIREBALL_RANGE_CONFIG
+	breathless.solver = FireGpuSolver.new()
+	var starved := charge.duplicate() as ExplosionCharge
+	starved.oxidizer_fraction = 0.25
+	breathless.detonate(Vector3.ZERO, starved)
+	var airy := charge.duplicate() as ExplosionCharge
+	airy.oxidizer_fraction = 1.0
+	breathless.detonate(Vector3(30.0, 0.0, 0.0), airy)
+	breathless.advance(1.0 / 60.0)
+	breathless.advance(1.0 / 60.0)
+	_check(breathless.solver._blast_carry[0].w == 0.75 and breathless.solver._blast_carry[1].w == 0.0, "the slot uploads the share of O2 the injection removes, none at oxidizer_fraction 1")
+	breathless.free()
 	var bad := FIREBALL_CHARGE.duplicate() as ExplosionCharge
 	bad.continuous = false
 	bad.divergence_per_s = 10.0

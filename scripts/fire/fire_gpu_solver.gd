@@ -119,7 +119,7 @@ const STAT_MASS_SCALE := 1e9
 ##   torch2     direction * length, fuel rate
 ##   torch3     tip radius, temperature, speed, pilot fraction
 ##   explosion  velocity clamp, blast count, curl-noise strength (0 = off), keep speed
-##   blast_carry per slot: horizontal velocity [m/s] added once inside the source sphere
+##   blast_carry per slot: horizontal velocity [m/s] added once inside the source sphere, share of the O2 removed at its centre by the injection (0 = none)
 ##   blast_ring per slot: ring radius [m], ring half width [m], ring height [m], sphere lobe wavelength [m] (0 = 4 cells); a zero half width is a sphere
 ##   blast_soot soot keep unit, decay rate [1/s], base keep threshold, reserved slots
 ##   blast_relief relief slots, relief max (the tile pool's keep-bar ramp, for the soot floor and decay), pressed soot decay rate [1/s]
@@ -752,7 +752,8 @@ func set_wood_emitters(emitters: Array) -> void:
 
 ## Active detonation charges. [param blast] holds (centre xyz in push_event space,
 ## radius_m) and [param blast_rate] (divergence_per_s, temperature_k, fuel_fraction,
-## soot_fraction); a zero divergence_per_s is inactive. The caller shapes the pulse
+## soot_fraction); a zero divergence_per_s is inactive. [param blast_carry] holds
+## (velocity xyz, O2 share removed). The caller shapes the pulse
 ## by updating the rate every frame. Only read when [member blast_enabled].
 ## Safe to call from the main thread.
 func set_blasts(blast: PackedVector4Array, blast_rate: PackedVector4Array,

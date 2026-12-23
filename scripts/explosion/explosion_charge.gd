@@ -5,6 +5,8 @@ class_name ExplosionCharge extends Resource
 @export_range(300.0, 3000.0, 10.0) var temperature_k := 2400.0
 @export_range(0.0, 1.0, 0.01) var fuel_fraction := 0.4
 @export_range(0.0, 1.0, 0.01) var soot_fraction := 0.1
+## Share of the ambient O2 left at the centre of the source sphere when it is injected, rising with the radius to all of it at the edge; the rest is nitrogen. 1 leaves the air untouched.
+@export_range(0.0, 1.0, 0.01) var oxidizer_fraction := 1.0
 ## Peak volumetric expansion rate; the pulse decays linearly to zero. Only for a continuous charge or one with growth_ratio 1; a growing charge must leave it 0.
 @export_range(0.0, 500.0, 0.001) var divergence_per_s := 0.0
 ## Final source radius over radius_m. Above 1 the source sphere grows as radius_m + (growth_ratio - 1) * radius_m * (t / formation_s)^0.4 and the flow it drives is that growth; 1 keeps the radius fixed.
@@ -80,6 +82,10 @@ func validate() -> String:
 		return "temperature_k must be positive"
 	if fuel_fraction < 0.0 or fuel_fraction > 1.0 or soot_fraction < 0.0 or soot_fraction > 1.0:
 		return "fuel_fraction and soot_fraction must be in [0, 1]"
+	if oxidizer_fraction < 0.0 or oxidizer_fraction > 1.0:
+		return "oxidizer_fraction must be in [0, 1]"
+	if oxidizer_fraction < 1.0 and continuous:
+		return "oxidizer_fraction must be 1 for a continuous charge"
 	if pulse_duration_s <= 0.0:
 		return "pulse_duration_s must be positive"
 	if growth_ratio < 1.0:
