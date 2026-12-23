@@ -21,4 +21,5 @@ turbulence_strength = 0.3
 lobe_radius_share = 0.5
 turbulence_wavelength_m = 1.5
 soot_half_life_s = 1.5
+pressed_soot_half_life_s = 1.5
 billow = ExtResource("2_billow")

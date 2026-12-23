@@ -33,8 +33,10 @@ const VORTICITY_RAMP_S := 0.3
 @export_range(0.0, 6.0, 0.1) var radiation_coefficient := 1.0
 ## Soot mass fraction that keeps a tile resident, times tile_keep_scale; the render draws no soot below that bar.
 @export_range(0.00001, 0.01, 0.00001) var soot_keep_fraction := 0.001
-## Half-life of the soot in cells cooler than 500 K; the smoke thins out in proportion and the render draws none below the tile keep bar.
+## Half-life of the soot in cells cooler than 500 K with a free tile pool; the smoke thins out in proportion and the render draws none below the tile keep bar.
 @export_range(0.5, 300.0, 0.5) var soot_half_life_s := 5.0
+## Half-life once no tile slot is free; the decay rate blends between the two as the pool fills.
+@export_range(0.5, 300.0, 0.5) var pressed_soot_half_life_s := 5.0
 ## Curl-noise disturbance, scaled by |u - wind|^2 / wavelength: dimensionless, 0 disables it. Acts outside the source spheres of running pulses, ramped in after a reset.
 @export_range(0.0, 2.0, 0.01) var turbulence_strength := 0.0
 @export_range(0.1, 50.0, 0.05) var turbulence_wavelength_m := 1.0
@@ -93,6 +95,8 @@ func validate() -> String:
 		return "soot_keep_fraction must be positive"
 	if soot_half_life_s <= 0.0:
 		return "soot_half_life_s must be positive"
+	if pressed_soot_half_life_s <= 0.0 or pressed_soot_half_life_s > soot_half_life_s:
+		return "pressed_soot_half_life_s must be positive and at most soot_half_life_s"
 	if billow == null:
 		return "billow is required"
 	var billow_error := billow.validate()

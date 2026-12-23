@@ -139,7 +139,9 @@ void combustion_body(ivec3 c) {
 	// Soot only settles out where the gas has cooled; hot soot keeps glowing.
 #ifdef FIRE_BLAST
 	if (s.x < 500.0) {
-		s2.y *= exp(-cfg.blast_soot.y * dt);
+		float pressure = (blast_pool_relief() - 1.0) / max(cfg.blast_relief.y - 1.0, 1e-6);
+		float decay_per_s = cfg.blast_soot.y + pressure * (cfg.blast_relief.z - cfg.blast_soot.y);
+		s2.y *= exp(-decay_per_s * dt);
 	}
 #else
 	if (s.x < 500.0) {

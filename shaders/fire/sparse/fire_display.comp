@@ -46,10 +46,7 @@ void main() {
 	// water alone would paint a permanent white cloud over a methane flame. The
 	// channel used to hold the fuel fraction, which no shader ever read.
 #ifdef FIRE_BLAST
-	uint free_slots = tile_counts[C_FREE];
-	float reserve = cfg.blast_soot.w;
-	float claimable = float(free_slots > uint(reserve) ? free_slots - uint(reserve) : 0u);
-	float soot_floor = cfg.blast_soot.x * cfg.blast_soot.z * pool_relief_scale(claimable, cfg.blast_relief.x, cfg.blast_relief.y);
+	float soot_floor = cfg.blast_soot.x * cfg.blast_soot.z * blast_pool_relief();
 	float soot_visible = max(s2.y - soot_floor, 0.0);
 #else
 	float soot_visible = s2.y;

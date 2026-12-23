@@ -758,6 +758,16 @@ void load_velocity_cache() {}
 #define VEL_W(p_c) load_w_src(p_c)
 #endif
 
+#ifdef FIRE_BLAST
+// Factor the tile pool's keep bars are raised by now: 1 with free slots, cfg.blast_relief.y with none.
+float blast_pool_relief() {
+	uint free_slots = tile_counts[C_FREE];
+	uint reserve = uint(cfg.blast_soot.w);
+	float claimable = float(free_slots > reserve ? free_slots - reserve : 0u);
+	return pool_relief_scale(claimable, cfg.blast_relief.x, cfg.blast_relief.y);
+}
+#endif
+
 // Velocity reconstructed at a cell centre: the mean of the two opposing faces.
 vec3 vel_at_cell(ivec3 c) {
 	return vec3(

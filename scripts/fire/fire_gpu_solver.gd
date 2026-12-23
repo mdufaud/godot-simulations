@@ -115,7 +115,7 @@ const STAT_MASS_SCALE := 1e9
 ##   blast_carry per slot: horizontal velocity [m/s] added once inside the source sphere
 ##   blast_ring per slot: ring radius [m], ring half width [m], ring height [m], sphere lobe wavelength [m] (0 = 4 cells); a zero half width is a sphere
 ##   blast_soot soot keep unit, decay rate [1/s], base keep threshold, reserved slots
-##   blast_relief relief slots, relief max (the tile pool's keep-bar ramp, for the soot floor)
+##   blast_relief relief slots, relief max (the tile pool's keep-bar ramp, for the soot floor and decay), pressed soot decay rate [1/s]
 ##   turbulence curl-noise wavelength [m], band low [K], band high [K], evolution time [s]
 ##   turbulence2 curl-noise octave count (2 adds the lambda / 2 octave)
 ##   sensor     flame sensor sphere: pos.xyz, radius [m] (radius 0 = off)
@@ -465,8 +465,10 @@ var blast_keep_speed_mps := 0.5
 var blast_relief_max := TILE_RELIEF_MAX
 ## Soot concentration that keeps a tile resident, times tile_keep_scale; fire_display draws no soot below it.
 var blast_soot_keep := 1e-3
-## Half-life of the soot in cells cooler than 500 K under FIRE_BLAST; 0 keeps the soot.
+## Half-life of the soot in cells cooler than 500 K under FIRE_BLAST with a free tile pool; 0 keeps the soot.
 var blast_soot_half_life_s := 0.0
+## Same, once no tile slot is free.
+var blast_pressed_soot_half_life_s := 0.0
 ## Upward-velocity damping layer (FIRE_BLAST only): world height the ramp starts at, its thickness, full rate [1/s]; 0 rate = off.
 var blast_lid_base_m := 0.0
 var blast_lid_thickness_m := 1.0
@@ -1997,7 +1999,8 @@ func _upload_config() -> void:
 		_put_config(v, "blast_soot", [blast_soot_keep,
 			0.0 if blast_soot_half_life_s <= 0.0 else log(2.0) / blast_soot_half_life_s,
 			TILE_ACTIVITY_THRESHOLD * tile_keep_scale, relief.z])
-		_put_config(v, "blast_relief", [relief.x, relief.y])
+		_put_config(v, "blast_relief", [relief.x, relief.y,
+			0.0 if blast_pressed_soot_half_life_s <= 0.0 else log(2.0) / blast_pressed_soot_half_life_s])
 		_put_config(v, "lid", [blast_lid_base_m, blast_lid_thickness_m, blast_lid_damping_per_s, 0.0])
 		_put_vec4s(v, "afterwind", _afterwind)
 		_blast_mutex.unlock()

@@ -69,6 +69,7 @@ func start() -> void:
 	solver.blast_rest_period_s = config.billow.reset_s if config.billow.rest_active() else 0.0
 	solver.radiation_coefficient = config.radiation_coefficient
 	solver.blast_soot_half_life_s = config.soot_half_life_s
+	solver.blast_pressed_soot_half_life_s = config.pressed_soot_half_life_s
 	solver.blast_soot_keep = config.soot_keep_fraction
 	solver.blast_lid_base_m = config.lid_base_m
 	solver.blast_lid_thickness_m = config.lid_thickness_m

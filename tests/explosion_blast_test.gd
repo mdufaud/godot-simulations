@@ -518,6 +518,8 @@ func _test_barrel_routing() -> void:
 	var scenery := ExplosionScenery.new()
 	var env_node := WorldEnvironment.new()
 	env_node.environment = Environment.new()
+	env_node.environment.sky = Sky.new()
+	env_node.environment.sky.sky_material = ProceduralSkyMaterial.new()
 	scenery.bind(env_node, DirectionalLight3D.new(), Node3D.new())
 	var parent := Node3D.new()
 	root.add_child(parent)
@@ -912,12 +914,17 @@ func _test_carry_and_smoke() -> void:
 		var config := ExplosionScenery.config_for(scene)
 		var soot := ExplosionScenery.base_charge(scene).soot_fraction
 		var floor_soot := config.soot_keep_fraction * FireGpuSolver.TILE_ACTIVITY_THRESHOLD * config.tile_keep_scale
-		var decay_s := config.soot_half_life_s * log(soot / floor_soot) / log(2.0)
+		var decay_s := config.pressed_soot_half_life_s * log(soot / floor_soot) / log(2.0)
 		_check(config.validate() == "" and decay_s <= SMOKE_TARGET_S[scene] * DILUTION_ALLOWANCE,
-			"scene %d: the soot half-life takes %.1f s to bring %.2f of soot to the floor %.4f, target %.0f s (x%.1f for dilution)" % [scene, decay_s, soot, floor_soot, SMOKE_TARGET_S[scene], DILUTION_ALLOWANCE])
+			"scene %d: the pressed soot half-life takes %.1f s to bring %.2f of soot to the floor %.4f, target %.0f s (x%.1f for dilution)" % [scene, decay_s, soot, floor_soot, SMOKE_TARGET_S[scene], DILUTION_ALLOWANCE])
 	var bad := RANGE_CONFIG.duplicate() as ExplosionConfig
 	bad.soot_half_life_s = 0.0
 	_check(bad.validate() != "", "a zero soot half-life is refused")
+	bad = RANGE_CONFIG.duplicate() as ExplosionConfig
+	bad.pressed_soot_half_life_s = 0.0
+	_check(bad.validate() != "", "a zero pressed soot half-life is refused")
+	bad.pressed_soot_half_life_s = bad.soot_half_life_s + 1.0
+	_check(bad.validate() != "", "a pressed soot half-life above the free one is refused")
 	_completed += 1
 
 

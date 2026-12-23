@@ -16,6 +16,7 @@ vorticity_strength = 0.3
 radiation_coefficient = 0.5
 soot_keep_fraction = 0.00012
 soot_half_life_s = 5.0
+pressed_soot_half_life_s = 5.0
 lid_base_m = 750.0
 lid_thickness_m = 170.0
 lid_damping_per_s = 1.5
