@@ -362,6 +362,12 @@ func _test_companion_chain() -> void:
 	_check(system.pending_count() == 1 and _slot_runs(system, mid) and not _slot_runs(system, leaf), "a companion's companion follows one frame later")
 	system.advance(0.0)
 	_check(system.pending_count() == 0 and _slot_runs(system, leaf), "the whole chain runs")
+	var refused := parent.duplicate() as ExplosionCharge
+	refused.radius_m = 0.0
+	system.detonate_alone(Vector3.ZERO, refused)
+	_check(system.pending_count() == 0 and _slot_runs(system, leaf), "a refused charge does not wipe what runs")
+	system.detonate_alone(Vector3.ZERO, parent)
+	_check(system.pending_count() == 1 and not _slot_runs(system, mid) and not _slot_runs(system, leaf), "a lone detonation drops the pulses of the previous one")
 	system.reset()
 	system.detonate(Vector3.ZERO, parent)
 	system.advance(0.0)

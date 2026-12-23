@@ -271,6 +271,13 @@ func detonate(origin: Vector3, charge: ExplosionCharge, carry_velocity := Vector
 	_pending.append({origin = origin, charge = charge, carry_velocity = carry_velocity})
 
 
+## Detonates on a clean map: the gas, pulses and dust of the previous one go first. For a charge whose cloud fills the tile pool on its own.
+func detonate_alone(origin: Vector3, charge: ExplosionCharge) -> void:
+	if refusal(charge) == "":
+		reset()
+	detonate(origin, charge)
+
+
 func reset() -> void:
 	_pending.clear()
 	_slots.fill({})

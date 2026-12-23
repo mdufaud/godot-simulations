@@ -10838,13 +10838,14 @@ func _run_explosion_ball_shot() -> void:
 	quit(0)
 
 
-# explosion_soak <scene> <frames> <charge> <wind_mps> [wind_deg]: fixed 60 Hz steps, then the pool counters.
+# explosion_soak <scene> <frames> <charge> <wind_mps> [wind_deg] [repeat_frames]: fixed 60 Hz steps, a new detonation every repeat_frames (0 = only the first), then the pool counters.
 func _run_explosion_soak() -> void:
 	var scene_index := int(_extra[0]) if _extra.size() > 0 else 2
 	var frames := int(_extra[1]) if _extra.size() > 1 else 3600
 	var charge := float(_extra[2]) if _extra.size() > 2 else 1.0
 	var wind_mps := float(_extra[3]) if _extra.size() > 3 else 0.0
 	var wind_deg := float(_extra[4]) if _extra.size() > 4 else 0.0
+	var repeat_frames := int(_extra[5]) if _extra.size() > 5 else 0
 	var demo := await _settings_boot()
 	demo.set_capture_scene(scene_index)
 	demo.set_capture_fixed_delta(0.0166667 * Engine.time_scale)
@@ -10861,6 +10862,8 @@ func _run_explosion_soak() -> void:
 	demo.set_frozen(false)
 	for i in frames:
 		await process_frame
+		if repeat_frames > 0 and i > 0 and i % repeat_frames == 0:
+			demo.detonate_scene()
 	var pool_out := {}
 	RenderingServer.call_on_render_thread(_blast_pool_read.bind(demo.explosion.solver, pool_out))
 	await _fire_parity_wait(pool_out, 60000)

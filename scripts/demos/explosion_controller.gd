@@ -117,7 +117,7 @@ func detonate_scene() -> void:
 	if scene_index == ExplosionMenu.SCENE_BARRELS:
 		_scenery.detonate_first()
 	elif scene_index == ExplosionMenu.SCENE_MUSHROOM:
-		explosion.detonate(_ground_zero(), _charge())
+		explosion.detonate_alone(_ground_zero(), _charge())
 	else:
 		var origin := ExplosionActions.aim_point(camera, get_viewport().get_visible_rect().size * 0.5,
 			ExplosionScenery.POST_RING_M)
