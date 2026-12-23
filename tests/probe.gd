@@ -11360,6 +11360,7 @@ func _run_explosion_ball_impact() -> void:
 
 
 const X1_READ_UNTIL_S := 2.0
+const X1_HOT_K := 800.0
 const X1_SHOTS_S := [0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1.2, 2.0]
 const X1_NUKE_SHOTS_S := [3.0, 5.0, 8.0, 12.0]
 
@@ -11500,8 +11501,8 @@ func _run_explosion_expand() -> void:
 	var pace: float = ExplosionActions.BASE_PACE
 	Engine.time_scale = solver.timestep / frame_s
 	system.fixed_delta_s = solver.timestep
-	print("X1 CONFIG scene=%d cell_size_m=%.3f simulation_hz=%d velocity_clamp_mps=%.1f glow_visible_from_k=%.0f soot_keep_fraction=%.5f tile_keep_scale=%.1f frame_s=%.4f engine_time_scale=%.3f game_pace=%.2f" % [
-		scene, config.cell_size_m, config.simulation_hz, config.velocity_clamp_mps, config.glow_visible_from_k,
+	print("X1 CONFIG scene=%d cell_size_m=%.3f simulation_hz=%d velocity_clamp_mps=%.1f exposure_temperature_k=%.0f soot_keep_fraction=%.5f tile_keep_scale=%.1f frame_s=%.4f engine_time_scale=%.3f game_pace=%.2f" % [
+		scene, config.cell_size_m, config.simulation_hz, config.velocity_clamp_mps, config.exposure_temperature_k,
 		config.soot_keep_fraction, config.tile_keep_scale, frame_s, Engine.time_scale, pace])
 	var det := {"origin": null, "charge": null, "t": 0.0}
 	system.detonated.connect(func(origin: Vector3, charge: ExplosionCharge, _carry: Vector3) -> void:
@@ -11553,7 +11554,7 @@ func _run_explosion_expand() -> void:
 	if scene == 2 and _extra.size() <= 3:
 		shots.append_array(X1_NUKE_SHOTS_S)
 	var next_shot := 0
-	var hot_k := config.glow_visible_from_k
+	var hot_k := X1_HOT_K
 	var soot_bar := solver.blast_soot_keep
 	var rows := []
 	var elapsed_s := 0.0
@@ -11611,6 +11612,7 @@ func _run_explosion_expand() -> void:
 	quit(0)
 
 
+const CAP_HOT_K := 1200.0
 const CAP_SHOT_TIMES_S := [2.0, 5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 60.0, 90.0]
 const CAP_VIEWS := {"high": {pitch = -35.0, fov = 50.0}, "edge": {pitch = 0.0, fov = 70.0}}
 const CAP_CONFIG_KEYS := ["vorticity_strength", "radiation_coefficient", "cell_size_m", "soot_half_life_s", "lid_base_m", "lid_thickness_m", "lid_damping_per_s", "tile_keep_scale", "velocity_clamp_mps"]
@@ -11814,7 +11816,7 @@ func _run_explosion_cap() -> void:
 		sim_s += demo.explosion.fixed_delta_s
 		if sim_s >= next_sample:
 			var out := {}
-			RenderingServer.call_on_render_thread(_cap_read.bind(solver, out, config.glow_visible_full_k))
+			RenderingServer.call_on_render_thread(_cap_read.bind(solver, out, CAP_HOT_K))
 			if not await _fire_parity_wait(out, 60000):
 				print("EXPLOSION CAP FAIL readback")
 				quit(1)

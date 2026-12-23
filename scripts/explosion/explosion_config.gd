@@ -49,10 +49,8 @@ const VORTICITY_RAMP_S := 0.3
 @export_range(0.0, 2.0, 0.05) var lobe_radius_share := 0.0
 ## Time the noise pattern takes to drift one wavelength.
 @export_range(0.05, 10.0, 0.05) var turbulence_evolution_s := 0.5
-## Emission temperature window of the render: no glow below the first, full glow from the second; both 0 = off.
-## Soot stops glowing near 800 K (Draper point), so the cold smoke skin is drawn dark instead of red-brown.
-@export_range(0.0, 4000.0, 10.0) var glow_visible_from_k := 800.0
-@export_range(0.0, 4000.0, 10.0) var glow_visible_full_k := 1200.0
+## Temperature the camera renders at half its saturation, the emission following the visible band of the blackbody; 0 keeps the T^4 total power.
+@export_range(0.0, 4000.0, 10.0) var exposure_temperature_k := 1700.0
 ## Upward-velocity damping layer standing in for the tropopause: damping ramps from 0 at lid_base_m to lid_damping_per_s at lid_base_m + lid_thickness_m (world height); 0 disables it.
 @export_range(0.0, 5000.0, 1.0) var lid_base_m := 0.0
 @export_range(1.0, 2000.0, 1.0) var lid_thickness_m := 80.0
@@ -104,9 +102,8 @@ func validate() -> String:
 	var billow_error := billow.validate()
 	if billow_error != "":
 		return "billow: " + billow_error
-	if glow_visible_from_k > 0.0 or glow_visible_full_k > 0.0:
-		if glow_visible_full_k <= glow_visible_from_k:
-			return "glow_visible_full_k must exceed glow_visible_from_k, both 0 disables the fade"
+	if exposure_temperature_k != 0.0 and exposure_temperature_k < 500.0:
+		return "exposure_temperature_k must be 0 or at least 500"
 	if turbulence_strength > 0.0:
 		var cells := turbulence_wavelength_m / cell_size_m
 		if cells < TURBULENCE_MIN_CELLS:

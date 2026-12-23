@@ -233,7 +233,7 @@ static func scale_volume(presentation: FirePresentation, metric_scale: float, co
 		march_step = 1.5 if coarse else 0.75, march_budget = 512 if coarse else 320,
 		external_scene_depth = false, scene_distance_tex = null,
 		noise_detail = 0.0, scroll_speed = 0.0,
-		glow_visible_from_k = config.glow_visible_from_k, glow_visible_full_k = config.glow_visible_full_k,
+		exposure_temperature_k = config.exposure_temperature_k,
 	}
 	for key: String in values:
 		presentation.set_volume_parameter(key, values[key])

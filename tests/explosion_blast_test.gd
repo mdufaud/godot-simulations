@@ -168,7 +168,7 @@ func _test_validation() -> void:
 	config.turbulence_wavelength_m = config.cell_size_m
 	_check(config.validate() == "", "a disabled disturbance skips its wavelength check")
 	_test_billow_config()
-	_test_glow_window()
+	_test_exposure()
 	var charge := BARREL_CHARGE.duplicate() as ExplosionCharge
 	charge.radius_m = 0.0
 	_check(charge.validate() != "", "zero radius is refused")
@@ -642,17 +642,14 @@ func _test_presets() -> void:
 	_completed += 1
 
 
-func _test_glow_window() -> void:
+func _test_exposure() -> void:
 	for config: ExplosionConfig in [RANGE_CONFIG, FIREBALL_RANGE_CONFIG, ExplosionScenery.MUSHROOM_CONFIG]:
-		_check(config.validate() == "", "preset glow window validates")
+		_check(config.validate() == "" and config.exposure_temperature_k > 0.0, "preset exposure validates")
 	var config := RANGE_CONFIG.duplicate() as ExplosionConfig
-	config.glow_visible_full_k = config.glow_visible_from_k
-	_check(config.validate() != "", "a glow window with full <= from is refused")
-	config.glow_visible_from_k = 0.0
-	config.glow_visible_full_k = 0.0
-	_check(config.validate() == "", "0/0 disables the glow window")
-	config.glow_visible_full_k = 1200.0
-	_check(config.validate() == "", "a window starting at 0 K is accepted")
+	config.exposure_temperature_k = 100.0
+	_check(config.validate() != "", "an exposure temperature under 500 K is refused")
+	config.exposure_temperature_k = 0.0
+	_check(config.validate() == "", "0 keeps the T^4 law")
 
 
 func _test_charge_scale() -> void:

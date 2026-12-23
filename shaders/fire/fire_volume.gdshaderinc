@@ -59,6 +59,9 @@ uniform float emission_strength : hint_range(0.5, 24.0) = 8.0;
 // full from glow_visible_full_k. Both 0 = no fade. Cold soot stops glowing near 800 K (Draper point).
 uniform float glow_visible_from_k = 0.0;
 uniform float glow_visible_full_k = 0.0;
+// Above 0 the camera sees the visible band instead of T^4: half of emission_strength at this temperature, saturating at it.
+// The glow window above is then ignored.
+uniform float exposure_temperature_k = 0.0;
 // Absorption of the hot gas per metre at full flame temperature (soot has smoke_absorption).
 uniform float flame_absorption : hint_range(0.0, 10.0) = 2.5;
 uniform float smoke_absorption : hint_range(0.0, 20.0) = 9.0;
@@ -126,8 +129,13 @@ vec3 blackbody_chroma(float T_kelvin) {
 }
 
 // Kirchhoff: radiance emitted by a unit of absorption. Chromaticity from Planck, luminance
-// (T / T_display)^4 (Stefan-Boltzmann) times the linear peak value emission_strength.
+// (T / T_display)^4 (Stefan-Boltzmann) times the linear peak value emission_strength, unless exposure_temperature_k is set.
 vec3 blackbody_radiance(float T_kelvin) {
+	if (exposure_temperature_k > 0.0) {
+		// ln Lv = a - 24232 / T: Planck against the CIE 1931 y-bar (Wyman 2013 fit), 900-2700 K within 13 %.
+		float x = exp(24232.0 * (1.0 / exposure_temperature_k - 1.0 / max(T_kelvin, 300.0)));
+		return blackbody_chroma(T_kelvin) * (emission_strength * x / (1.0 + x));
+	}
 	float ratio = T_kelvin / display_temperature;
 	float r2 = ratio * ratio;
 	float visible = glow_visible_full_k > glow_visible_from_k
