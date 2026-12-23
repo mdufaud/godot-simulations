@@ -12474,6 +12474,25 @@ func _light_blast(scene_index: int, tag: String) -> void:
 	_check(last_flame >= 0 and from < energies.size(), "explosion_light: the flames end at least 1 s before the run does")
 	_check(peak > 0.0 and after < 0.01 * peak, "explosion_light: one second after the flames the light is under 1 %% of its peak (%.2f %%)" % (100.0 * after / maxf(peak, 1e-9)))
 	_check(rise >= 1.0, "explosion_light: the light rises at least 1 m while above 10 %% of its peak (%.2f m)" % rise)
+	await _light_emptied_pool(demo, dt)
+
+
+# A pool that frees every tile at once leaves no workgroup to rewrite the stats: the light must still go out.
+func _light_emptied_pool(demo: Node, dt: float) -> void:
+	var solver: FireGpuSolver = demo.explosion.solver
+	demo.detonate_scene()
+	for i in roundi(0.5 / dt):
+		await process_frame
+	var burning := float(solver.get_stats()["light_power"])
+	solver.tile_keep_scale = 1e9
+	for i in roundi(1.5 / dt):
+		await process_frame
+	var stats := solver.get_stats()
+	var resident := int(solver.get_debug_pool_stats().get("resident", -1))
+	print("EXPLOSION LIGHT emptied pool burning=%.4f after=%.4f max_temperature=%.0f resident=%d" % [
+		burning, stats["light_power"], stats["max_temperature"], resident])
+	_check(burning > 0.0 and resident == 0, "explosion_light: the emptied pool case ran")
+	_check(stats["light_power"] == 0.0 and stats["max_temperature"] == 0.0, "explosion_light: no stale glow once the pool is empty")
 
 
 func _light_campfire(tag: String) -> void:

@@ -1554,6 +1554,7 @@ func step_render(step_count: int, liquid_active := false) -> void:
 	if not _topology_prepared:
 		prepare_topology_render()
 	_topology_prepared = false
+	_clear_stats_render()
 
 	var cl := _rd.compute_list_begin()
 
@@ -1688,6 +1689,14 @@ func _seed_blasts(half: Vector3, tile_size: float) -> void:
 		_pool.clear_blast_seed()
 	else:
 		_pool.set_blast_seed(half / tile_size, 1.0 / tile_size, BLAST_SEED_MARGIN_TILES, lo, hi)
+
+
+## fire_advect resets the stats from its first tile, so without any resident tile the last glow would stay in them.
+## The resident bounds are left alone: the display box shrinks from its last extent.
+func _clear_stats_render() -> void:
+	var after_bounds := STAT_BOUNDS + 6
+	_rd.buffer_clear(_stats_buf, 0, STAT_BOUNDS * 4)
+	_rd.buffer_clear(_stats_buf, after_bounds * 4, (STATS_BUFFER_WORDS - after_bounds) * 4)
 
 
 func _substep(cl: int, liquid_active: bool) -> void:
