@@ -1,4 +1,4 @@
-extends RiverField
+extends "res://scripts/demos/river/river_terrain.gd"
 
 const DOMAIN_M := Vector2(40.0, 48.0)
 const GRID_CELL_M := 0.125
@@ -19,8 +19,7 @@ const POOL_CENTER_M := Vector2(-1.0, -12.0)
 const POOL_RADIUS_M := 7.0
 const POOL_DEPTH_M := 1.1
 const POOL_FLOW := 0.6
-const LIP_FOAM_M := 1.5
-const CHANNELS := 5
+const CHANNELS := 4
 const LINE_BLEND_M := 2.0
 const LIP_EASE := 1.5
 
@@ -199,7 +198,6 @@ var _grid_size := Vector2i.ZERO
 
 func _init() -> void:
 	domain_m = DOMAIN_M
-	spills = true
 	rivers = [
 		# A horseshoe, an oblique step round a boulder, a gorge slot over the tallest fall, a lip split by spurs into the pool.
 		River.new(PackedVector2Array([Vector2(-4.5, 25.0), Vector2(-4.5, 11.5), Vector2(-3.0, 7.5), Vector2(-3.0, -9.0), Vector2(-1.0, -25.0)]),
@@ -236,7 +234,7 @@ func _init() -> void:
 		_grid.append_array(row)
 
 
-# Bed, water level, flow x and z, foam source. A point inside a channel, banks included, belongs to it, so a lower
+# Bed, water level, flow x and z. A point inside a channel, banks included, belongs to it, so a lower
 # reach never cuts the bank of a higher one; where two rivers' banks meet, the nearer channel owns the point, so the
 # ridge between them holds each one's water; elsewhere the lowest carved ground wins. The pool counts as a channel.
 func _evaluate(point: Vector2) -> PackedFloat32Array:
@@ -262,14 +260,11 @@ func _evaluate(point: Vector2) -> PackedFloat32Array:
 	# Runs on worker threads: an operator on a non-builtin operand (owner == null) inits a shared bytecode cache racily.
 	if not is_instance_valid(owner):
 		var outflow := rivers[0].locate(point)
-		return PackedFloat32Array([bed, 0.0, outflow.z * POOL_FLOW, outflow.w * POOL_FLOW, 0.0])
+		return PackedFloat32Array([bed, 0.0, outflow.z * POOL_FLOW, outflow.w * POOL_FLOW])
 	bed = maxf(bed, owner.rock(located.x, located.y))
 	var reach := owner.reach(located.x, located.y)
-	var foam := 0.0
-	if reach > 0:
-		foam = 0.6 * (1.0 - smoothstep(LIP_FOAM_M * 0.3, LIP_FOAM_M, located.x - owner.lip_m(reach - 1, located.y)))
 	var direction := owner.flow(point, located)
-	return PackedFloat32Array([bed, owner.levels_m[reach], direction.x, direction.y, foam])
+	return PackedFloat32Array([bed, owner.levels_m[reach], direction.x, direction.y])
 
 
 func _lookup(point: Vector2, channel: int) -> float:
@@ -293,15 +288,8 @@ func sample_height(point: Vector2, level_m: float) -> float:
 	return _lookup(point, 1) + level_m
 
 
-func sample(point: Vector2, level_m: float) -> Color:
-	var wet := smoothstep(0.0, 0.12, sample_height(point, level_m) - sample_bed(point))
-	if wet <= 0.0:
-		return Color(0.0, 0.0, 0.0, 0.0)
-	return Color(_lookup(point, 2) * wet, _lookup(point, 3) * wet, _lookup(point, 4) * wet, wet)
-
-
-func sample_solver(point: Vector2, _level_m: float) -> Color:
-	return Color(_lookup(point, 2), _lookup(point, 3), 0.0, 1.0)
+func flow_at(point: Vector2) -> Vector2:
+	return Vector2(_lookup(point, 2), _lookup(point, 3))
 
 
 # Distance outside the nearest wet channel; island tops count as banks.

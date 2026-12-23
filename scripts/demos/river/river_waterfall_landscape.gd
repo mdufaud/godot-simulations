@@ -1,10 +1,6 @@
-extends RiverField
+extends "res://scripts/demos/river/river_terrain.gd"
 
 const DOMAIN_M := Vector2(24.0, 48.0)
-const ZONE_DRY := 0
-const ZONE_LOWER_POOL := 1
-const ZONE_UPPER_POOL := 2
-const ZONE_RAMP := 3
 const HEIGHT_M := 6.0
 const WIDTH_M := 6.0
 const CREST_Z_M := 4.0
@@ -23,10 +19,6 @@ var angle_degrees := 90.0
 func _init(angle: float = 90.0) -> void:
 	angle_degrees = clampf(angle, 20.0, 90.0)
 	domain_m = DOMAIN_M
-	spills = true
-	reflection_pools = true
-	reflection_anchors_m = Vector4(CREST_Z_M - run_m() - 8.0, CREST_Z_M + 8.0, 0.0, 0.0)
-	terrace_heights_m = Vector4.ZERO
 
 
 func is_vertical() -> bool:
@@ -45,17 +37,6 @@ func channel_center_x(_z: float) -> float:
 
 func channel_half_width(_z: float) -> float:
 	return WIDTH_M * 0.5
-
-
-func water_zone(point: Vector2) -> int:
-	if absf(point.x) > channel_half_width(point.y):
-		return ZONE_DRY
-	var lower_end := CREST_Z_M - run_m()
-	if point.y >= CREST_Z_M:
-		return ZONE_UPPER_POOL
-	if point.y < lower_end or is_vertical():
-		return ZONE_LOWER_POOL
-	return ZONE_RAMP
 
 
 func water_height(point: Vector2, level_m: float) -> float:
@@ -112,28 +93,3 @@ static func relief(point: Vector2) -> float:
 
 func sample_height(point: Vector2, level_m: float) -> float:
 	return water_height(point, level_m)
-
-
-func sample(point: Vector2, level_m: float) -> Color:
-	var zone := water_zone(point)
-	if zone == ZONE_DRY:
-		return Color(0.0, 0.0, 0.0, 0.0)
-	var depth := water_height(point, level_m) - sample_bed(point)
-	if depth <= 0.0:
-		return Color(0.0, 0.0, 0.0, 0.0)
-	var lateral := absf(point.x) / maxf(channel_half_width(point.y), 0.001)
-	var wet := smoothstep(0.0, 0.12, depth) * (1.0 - smoothstep(0.92, 1.0, lateral))
-	var velocity_z := -1.0
-	if zone == ZONE_RAMP:
-		velocity_z *= cos(deg_to_rad(angle_degrees))
-	return Color(0.0, velocity_z * wet, 0.0, wet)
-
-
-func sample_solver(point: Vector2, _level_m: float) -> Color:
-	var zone := water_zone(point)
-	if zone == ZONE_DRY:
-		return Color(0.0, 0.0, 0.0, 0.0)
-	var velocity_z := -1.0
-	if zone == ZONE_RAMP:
-		velocity_z *= cos(deg_to_rad(angle_degrees))
-	return Color(0.0, velocity_z, 0.0, 1.0)

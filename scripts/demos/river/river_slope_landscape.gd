@@ -1,4 +1,4 @@
-extends RiverField
+extends "res://scripts/demos/river/river_terrain.gd"
 
 const DEPTH_M := 0.3
 const FLOOR_HALF_WIDTH_M := 1.2
@@ -28,17 +28,6 @@ func sample_height(point: Vector2, level_m: float) -> float:
 	return _surface_m(point) + level_m
 
 
-func sample(point: Vector2, level_m: float) -> Color:
-	var wet := smoothstep(0.0, 0.12, sample_height(point, level_m) - sample_bed(point))
-	var flow := _tangent(point) * wet
-	return Color(flow.x, flow.y, 0.0, wet)
-
-
-func sample_solver(point: Vector2, _level_m: float) -> Color:
-	var flow := _tangent(point)
-	return Color(flow.x, flow.y, 0.0, 1.0)
-
-
 func _along_m(point: Vector2) -> float:
 	return point.dot(downstream)
 
@@ -58,5 +47,5 @@ func _lateral_m(point: Vector2) -> float:
 	return offset * cos(atan(_bend_slope(along)))
 
 
-func _tangent(point: Vector2) -> Vector2:
+func tangent_at(point: Vector2) -> Vector2:
 	return (downstream + downstream.orthogonal() * _bend_slope(_along_m(point))).normalized()

@@ -1,16 +1,17 @@
-class_name RiverLandscape extends RiverField
+class_name RiverLandscape
+extends "res://scripts/demos/river/river_terrain.gd"
 
 const DOMAIN_M := Vector2(48.0, 108.0)
 const SLOPE := 0.003
 const DROP_CENTERS_M := Vector3(14.0, 6.0, -3.0)
 const DROP_HEIGHTS_M := Vector3(0.35, 0.55, 0.35)
 const DROP_HALF_WIDTH_M := 1.4
+# The surface comes down a drop more gently than its bed.
+const WATER_DROP_HALF_WIDTH_M := 2.6
 
 func _init() -> void:
 	domain_m = DOMAIN_M
 	surface_slope = SLOPE
-	reflection_anchors_m = Vector4(-4.4, 1.5, 10.0, 15.4)
-	terrace_heights_m = Vector4(0.0, 0.35, 0.9, 1.25)
 
 
 func sample_bed(point: Vector2) -> float:
@@ -46,11 +47,11 @@ static func bed_height(point: Vector2) -> float:
 	return channel_height(point.y, point.x) - 0.64 + bank * 2.05 + noise * (0.2 + bank) + hillside * 3.2
 
 
-static func channel_height(z: float, x: float = 0.0) -> float:
+static func channel_height(z: float, x: float = 0.0, half_width_m: float = DROP_HALF_WIDTH_M) -> float:
 	var height := z * SLOPE
 	for index in 3:
 		var center := drop_center(x, index)
-		height += DROP_HEIGHTS_M[index] * smoothstep(center - DROP_HALF_WIDTH_M, center + DROP_HALF_WIDTH_M, z)
+		height += DROP_HEIGHTS_M[index] * smoothstep(center - half_width_m, center + half_width_m, z)
 	return height
 
 
@@ -59,42 +60,10 @@ static func drop_center(x: float, index: int) -> float:
 
 
 static func water_height(point: Vector2, level_m: float) -> float:
-	return channel_height(point.y, point.x) + level_m
+	return channel_height(point.y, point.x, WATER_DROP_HALF_WIDTH_M) + level_m
 
 
-static func water_plane(level_m: float, anchor_z_m: float = 0.0) -> Plane:
-	var normal := Vector3(0.0, 1.0, -SLOPE).normalized()
-	var height := water_height(Vector2(0.0, anchor_z_m), level_m) - anchor_z_m * SLOPE
-	return Plane(normal, height / sqrt(1.0 + SLOPE * SLOPE))
-
-
-func sample(point: Vector2, level_m: float) -> Color:
-	var height := water_height(point, level_m)
-	var depth := height - bed_height(point)
-	if depth <= 0.0:
-		return Color(0.0, 0.0, 0.0, 0.0)
-	var velocity := _reference_velocity(point)
-	var source := 0.0
-	for index in 3:
-		var crest := sin(point.x * 0.95 + index * 2.1) + 0.3 * sin(point.x * 1.77 - index * 0.8)
-		var activity := lerpf(0.35, 1.0, smoothstep(-0.8, 0.8, crest))
-		source = maxf(source, exp(-pow((point.y - drop_center(point.x, index) + 0.7) / 0.9, 2.0)) * 0.3 * activity)
-	var wet := smoothstep(0.0, 0.12, depth)
-	var result := obstacle_flow(point, velocity, source, height, obstacles)
-	if result == Vector4.ZERO:
-		return Color(0.0, 0.0, 0.0, 0.0)
-	velocity = Vector2(result.x, result.y)
-	source = result.z
-	wet *= result.w
-	return Color(velocity.x * wet, velocity.y * wet, source * wet, wet)
-
-
-func sample_solver(point: Vector2, _level_m: float) -> Color:
-	var velocity := _reference_velocity(point)
-	return Color(velocity.x, velocity.y, 0.0, 1.0)
-
-
-func _reference_velocity(point: Vector2) -> Vector2:
+func reference_velocity(point: Vector2) -> Vector2:
 	var derivative := 3.8 * 0.075 * cos(point.y * 0.075)
 	derivative += 1.1 * 0.17 * cos(point.y * 0.17 + 0.6)
 	var tangent := Vector2(-derivative, -1.0).normalized()

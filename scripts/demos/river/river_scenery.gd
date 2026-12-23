@@ -1,5 +1,6 @@
 extends RefCounted
 
+const Terrain := preload("res://scripts/demos/river/river_terrain.gd")
 const Tufts := preload("res://scripts/grass/grass_multimesh_builder.gd")
 const TorrentLandscape := preload("res://scripts/demos/river/river_torrent_landscape.gd")
 const WaterfallLandscape := preload("res://scripts/demos/river/river_waterfall_landscape.gd")
@@ -27,7 +28,7 @@ const CLIFF_SEAM_M := 0.01
 const CLIFF_SLOPE := 7.0
 const CLIFF_SPAN_M := 0.4
 
-var field: RiverField = RiverLandscape.new()
+var field: Terrain
 var materials: Array[ShaderMaterial] = []
 var grass_material: ShaderMaterial
 var root: Node3D
@@ -36,12 +37,16 @@ var grass_density := 0.5
 var grass_distance_m := 38.0
 var grass_detail := false
 var grass_shadows := false
-var water_detail := 0.0
 var fall_rocks := true
 var dropped_rocks := 0
 var ground_cache: Dictionary = {}
+var _level_texture: ImageTexture
+var _high_texture: ImageTexture
+var _water_rect := Rect2(0.0, 0.0, 1.0, 1.0)
 var _grass_tiles: Array[MultiMeshInstance3D] = []
 var _grass_meshes: Array[ArrayMesh] = []
+# Per grass tile, so the high-water cull reads nothing back.
+var _grass_positions: Array[PackedVector3Array] = []
 var _host: Node3D
 var _rng := RandomNumberGenerator.new()
 var _collision_shapes: Dictionary = {}
@@ -49,12 +54,9 @@ var _hull_points: Dictionary = {}
 var _falling: Dictionary[RigidBody3D, float] = {}
 
 
-func build(host: Node3D, selected_field: RiverField = null) -> void:
+func build(host: Node3D, selected_field: Terrain) -> void:
 	clear()
-	if selected_field != null:
-		field = selected_field
-	else:
-		field = RiverLandscape.new()
+	field = selected_field
 	root = Node3D.new()
 	root.name = "RiverScenery"
 	host.add_child(root)
@@ -68,8 +70,6 @@ func build(host: Node3D, selected_field: RiverField = null) -> void:
 
 
 func clear() -> void:
-	if dropped_rocks > 0 and field != null:
-		field.solver_terrain_image = null
 	dropped_rocks = 0
 	_falling.clear()
 	if is_instance_valid(root):
@@ -78,42 +78,55 @@ func clear() -> void:
 	_host = null
 	if field != null:
 		field.obstacles.clear()
-		field.obstacle_meshes.clear()
 	materials.clear()
 	_grass_tiles.clear()
 	_grass_meshes.clear()
+	_grass_positions.clear()
+	_level_texture = null
+	_high_texture = null
 	_collision_shapes.clear()
 	_hull_points.clear()
 
 
-func set_water_level(level_m: float) -> void:
-	var plane := Vector4(0.0, 1.0, -field.surface_slope, -level_m)
+# Fixes where vegetation starts, once per scene: the levels of the highest water, laid out as set_water_levels().
+func set_high_water(levels: PackedFloat32Array, size: Vector2i, rect: Rect2) -> void:
+	_high_texture = ImageTexture.create_from_image(Image.create_from_data(size.x, size.y, false, Image.FORMAT_RF, levels.to_byte_array()))
+	_water_rect = rect
 	for material in materials:
-		material.set_shader_parameter("river_plane", plane)
-		material.set_shader_parameter("river_reflection_layer", RiverSystem.REFLECTION_LAYER)
-		material.set_shader_parameter("river_height_texture", field.bed_texture)
-		material.set_shader_parameter("river_domain_m", field.domain_m)
-		material.set_shader_parameter("river_pool_planes", field.reflection_pools)
-		if field.reflection_pools:
-			var anchors := field.reflection_anchors_m
-			material.set_shader_parameter("river_pool_levels_m", Vector2(field.reflection_plane(level_m, anchors.x).d,
-				field.reflection_plane(level_m, anchors.y).d))
+		_give_levels(material)
+	for t in _grass_tiles.size():
+		var positions := _grass_positions[t]
+		for i in positions.size():
+			var at := positions[i]
+			var cell := Vector2i(((Vector2(at.x, at.z) - rect.position) / rect.size * Vector2(size)).floor()) \
+					.clamp(Vector2i.ZERO, size - Vector2i.ONE)
+			if at.y < levels[cell.y * size.x + cell.x] + 0.08:
+				_grass_tiles[t].multimesh.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3.ZERO), at))
 
 
-func set_water_detail(value: float) -> void:
-	water_detail = value
-	if not materials.is_empty():
-		materials[0].set_shader_parameter("water_detail", value)
+# Wets the ground and rocks up to the drawn water. `levels` has one value per cell of `size` over `rect`.
+func set_water_levels(levels: PackedFloat32Array, size: Vector2i, rect: Rect2) -> void:
+	var image := Image.create_from_data(size.x, size.y, false, Image.FORMAT_RF, levels.to_byte_array())
+	if _level_texture == null or Vector2i(_level_texture.get_size()) != size:
+		_level_texture = ImageTexture.create_from_image(image)
+		_water_rect = rect
+		for material in materials:
+			_give_levels(material)
+	else:
+		_level_texture.update(image)
 
 
-func set_water_clarity(value: float) -> void:
-	materials[0].set_shader_parameter("water_clarity", value)
+func _give_levels(material: ShaderMaterial) -> void:
+	if _level_texture != null:
+		material.set_shader_parameter("water_levels", _level_texture)
+	if _high_texture != null:
+		material.set_shader_parameter("high_water_levels", _high_texture)
+	material.set_shader_parameter("water_origin_m", _water_rect.position)
+	material.set_shader_parameter("water_size_m", _water_rect.size)
 
-
-func tick(time_s: float, flow_distance_m: float) -> void:
+func tick(time_s: float) -> void:
 	GrassRenderer.apply_wind_clock(grass_material, time_s,
 		float(grass_material.get_shader_parameter("wind_speed")))
-	materials[0].set_shader_parameter("flow_distance_m", flow_distance_m)
 
 
 func set_grass_enabled(enabled: bool) -> void:
@@ -142,15 +155,12 @@ func _texture(asset: String, kind: String) -> Texture2D:
 func _build_ground() -> void:
 	LoadingPump.stage("Loading terrain textures")
 	var material := ShaderMaterial.new()
-	material.shader = load("res://addons/river_swe/shaders/river_ground.gdshader")
+	material.shader = load("res://scripts/demos/river/shaders/ground.gdshader")
 	for prefix: String in ["gravel", "grass"]:
 		var asset := "clean_pebbles" if prefix == "gravel" else "leafy_grass"
 		material.set_shader_parameter(prefix + "_albedo", _texture(asset, "diff"))
 		material.set_shader_parameter(prefix + "_normal", _texture(asset, "nor_gl"))
 		material.set_shader_parameter(prefix + "_roughness", _texture(asset, "rough"))
-	material.set_shader_parameter("caustics_texture", load("res://resources/ocean/foam_detail.png"))
-	material.set_shader_parameter("water_normal", load("res://resources/ocean/micro_normal.png"))
-	material.set_shader_parameter("water_detail", water_detail)
 	materials.append(material)
 	var ground: Array = ground_cache.get(field, [])
 	if ground.is_empty():
@@ -211,7 +221,7 @@ func _ground_mesh() -> ArrayMesh:
 	columns = _pad_outward(columns, CascadeLandscape.GRID_CELL_M if field is CascadeLandscape else field.domain_m.x / float(size.x - 1))
 	rows = _pad_outward(rows, field.domain_m.y / float(size.y - 1))
 	var count := Vector2i(columns.size(), rows.size())
-	var spills := field.spills
+	var spills := field is WaterfallLandscape or field is CascadeLandscape
 	var vertex_rows := []
 	vertex_rows.resize(count.y)
 	var vertex_task := WorkerThreadPool.add_group_task(func(z: int) -> void:
@@ -221,9 +231,9 @@ func _ground_mesh() -> ArrayMesh:
 		var row_tangents := PackedFloat32Array()
 		for x in count.x:
 			var point := Vector2(columns[x], rows[z])
-			var height := _terrain(point)
-			var dx := _ground_slope(_terrain(point + Vector2(0.05, 0.0)) - height, height - _terrain(point - Vector2(0.05, 0.0)), spills)
-			var dz := _ground_slope(_terrain(point + Vector2(0.0, 0.05)) - height, height - _terrain(point - Vector2(0.0, 0.05)), spills)
+			var height := terrain_height(point)
+			var dx := _ground_slope(terrain_height(point + Vector2(0.05, 0.0)) - height, height - terrain_height(point - Vector2(0.05, 0.0)), spills)
+			var dz := _ground_slope(terrain_height(point + Vector2(0.0, 0.05)) - height, height - terrain_height(point - Vector2(0.0, 0.05)), spills)
 			row_vertices.append(Vector3(point.x, height, point.y))
 			row_normals.append(Vector3(-dx, 1.0, -dz).normalized())
 			row_uvs.append(point)
@@ -275,8 +285,8 @@ func _ground_mesh() -> ArrayMesh:
 			var corner := vertices[source]
 			if not corner_normals.has(source):
 				var point := Vector2(corner.x, corner.z)
-				var facing := Vector2(_terrain(point - Vector2(CLIFF_SPAN_M, 0.0)) - _terrain(point + Vector2(CLIFF_SPAN_M, 0.0)),
-					_terrain(point - Vector2(0.0, CLIFF_SPAN_M)) - _terrain(point + Vector2(0.0, CLIFF_SPAN_M)))
+				var facing := Vector2(terrain_height(point - Vector2(CLIFF_SPAN_M, 0.0)) - terrain_height(point + Vector2(CLIFF_SPAN_M, 0.0)),
+					terrain_height(point - Vector2(0.0, CLIFF_SPAN_M)) - terrain_height(point + Vector2(0.0, CLIFF_SPAN_M)))
 				corner_normals[source] = Vector3(facing.x, 0.0, facing.y).normalized() if facing.length() > 0.01 else Vector3.ZERO
 			var normal: Vector3 = corner_normals[source]
 			indices.append(vertices.size())
@@ -319,7 +329,7 @@ func _pad_outward(values: PackedFloat32Array, step: float) -> PackedFloat32Array
 	return low
 
 
-func _terrain(point: Vector2) -> float:
+func terrain_height(point: Vector2) -> float:
 	var outside := maxf(absf(point.x) - field.domain_m.x * 0.5, absf(point.y) - field.domain_m.y * 0.5)
 	if outside <= 0.0:
 		return _bed(point)
@@ -402,7 +412,7 @@ func _build_fall_rocks() -> void:
 	var lip := profile.HEIGHT_M - profile.BED_DEPTH_M
 	var cliff := profile.angle_degrees >= 70.0
 	var crest_point := Vector2(-1.7, crest + CREST_ROCK_SETBACK_M)
-	_add_rock(crest_point, 0.6, lip - 0.3, profile.HEIGHT_M + 0.42 - (lip - 0.3), BOULDER_PATHS)
+	_add_water_rock(crest_point, 0.6, lip - 0.3, profile.HEIGHT_M + 0.42 - (lip - 0.3))
 	# (x m, fraction of the drop below the lip, radius m, height above the face upstream: only water with v^2/2g past it climbs on)
 	var face_rocks := [] if cliff else [Vector4(1.1, 0.33, 0.6, 0.45), Vector4(-0.95, 0.62, 0.5, 0.4)]
 	for rock: Vector4 in face_rocks:
@@ -410,12 +420,18 @@ func _build_fall_rocks() -> void:
 		var point := Vector2(rock.x, crest - rock.y * profile.run_m())
 		var top := face_y + rock.z * profile.HEIGHT_M / profile.run_m() + rock.w
 		var base := maxf(_footprint_floor(point, rock.z), face_y - rock.z * 1.2) - 0.15
-		_add_rock(point, rock.z, base, top - base, BOULDER_PATHS)
+		_add_water_rock(point, rock.z, base, top - base)
 	var impact := crest - (profile.run_m() if not cliff else 0.9)
 	for rock: Vector4 in [Vector4(2.0, impact - 0.7, 0.6, 0.45), Vector4(-2.25, impact - 2.1, 0.5, 0.32)]:
 		var point := Vector2(rock.x, rock.y)
 		var base := _footprint_floor(point, rock.z) - 0.2
-		_add_rock(point, rock.z, base, rock.w - base, BOULDER_PATHS)
+		_add_water_rock(point, rock.z, base, rock.w - base)
+
+
+# A boulder the water meets.
+func _add_water_rock(point: Vector2, radius: float, base: float, height: float) -> void:
+	_add_rock(point, radius, base, height, BOULDER_PATHS)
+	field.obstacles.append(Vector4(point.x, point.y, radius, base + height))
 
 
 func _build_torrent_rocks() -> void:
@@ -447,7 +463,6 @@ func _build_torrent_rocks() -> void:
 		var height := radius * _rng.randf_range(0.7, 1.3)
 		if inner.has_point(point):
 			_add_rock(point, radius, _footprint_floor(point, radius) - radius * 0.15, height, BOULDER_PATHS)
-	var wet_meshes := field.obstacle_meshes.size()
 	for i in 28:
 		var side := -1.0 if i % 2 == 0 else 1.0
 		along = _rng.randf_range(-42.0, 42.0)
@@ -460,7 +475,6 @@ func _build_torrent_rocks() -> void:
 		var point := Vector2.from_angle(_rng.randf() * TAU) * _rng.randf_range(field.domain_m.x * 0.55, 95.0)
 		var radius := _rng.randf_range(1.4, 3.6)
 		_add_rock(point, radius, _footprint_floor(point, radius) - radius * 0.3, radius * _rng.randf_range(0.7, 1.2), BOULDER_PATHS, 0.3)
-	field.obstacle_meshes.resize(wet_meshes)
 
 
 func _build_cascade_rocks() -> void:
@@ -473,7 +487,6 @@ func _build_cascade_rocks() -> void:
 				_add_rock(point, radius, _footprint_floor(point, radius) - 0.1, radius * _rng.randf_range(0.9, 1.4), BOULDER_PATHS)
 	for rock: Vector3 in [Vector3(-4.5, -15.0, 0.8), Vector3(2.5, -16.5, 0.6), Vector3(-2.5, -18.0, 0.7), Vector3(4.0, -9.5, 0.5)]:
 		_add_stream_rock(Vector2(rock.x, rock.y), rock.z, _rng.randf_range(0.15, 0.45))
-	var wet_meshes := field.obstacle_meshes.size()
 	var inner := field.domain_rect().grow(-1.5)
 	for i in 60:
 		var point := Vector2(_rng.randf_range(inner.position.x, inner.end.x), _rng.randf_range(inner.position.y, inner.end.y))
@@ -485,7 +498,6 @@ func _build_cascade_rocks() -> void:
 		var point := Vector2.from_angle(_rng.randf() * TAU) * _rng.randf_range(field.domain_m.y * 0.55, 95.0)
 		var radius := _rng.randf_range(1.4, 3.6)
 		_add_rock(point, radius, _footprint_floor(point, radius) - radius * 0.3, radius * _rng.randf_range(0.7, 1.2), BOULDER_PATHS, 0.3)
-	field.obstacle_meshes.resize(wet_meshes)
 
 
 func _add_stream_rock(point: Vector2, radius: float, emergence_m: float) -> void:
@@ -497,9 +509,9 @@ func _add_stream_rock(point: Vector2, radius: float, emergence_m: float) -> void
 
 
 func _footprint_floor(point: Vector2, radius: float) -> float:
-	var lowest := _terrain(point)
+	var lowest := terrain_height(point)
 	for offset: Vector2 in [Vector2.RIGHT, Vector2.LEFT, Vector2.UP, Vector2.DOWN]:
-		lowest = minf(lowest, _terrain(point + offset * radius * 0.8))
+		lowest = minf(lowest, terrain_height(point + offset * radius * 0.8))
 	return lowest
 
 
@@ -536,12 +548,10 @@ func add_dropped_rock(hit: Vector3, normal: Vector3) -> void:
 	_falling[body] = 0.0
 
 
-func settle_rocks(delta: float, frozen: bool) -> Array[MeshInstance3D]:
-	var settled: Array[MeshInstance3D] = []
+## Rocks that came to rest this tick, as (x, z, radius, top).
+func settle_rocks(delta: float) -> Array[Vector4]:
+	var settled: Array[Vector4] = []
 	for body: RigidBody3D in _falling.keys():
-		body.freeze = frozen
-		if frozen:
-			continue
 		_falling[body] += delta
 		if not body.sleeping and _falling[body] < SETTLE_TIMEOUT_S:
 			continue
@@ -552,7 +562,14 @@ func settle_rocks(delta: float, frozen: bool) -> Array[MeshInstance3D]:
 		_host.add_child(rock)
 		rock.global_transform = pose
 		body.queue_free()
-		settled.append_array(_anchor_rock(rock))
+		var bounds := AABB()
+		var first := true
+		for mesh in _anchor_rock(rock):
+			var box := mesh.global_transform * mesh.get_aabb()
+			bounds = box if first else bounds.merge(box)
+			first = false
+		var centre := bounds.get_center()
+		settled.append(Vector4(centre.x, centre.z, (bounds.size.x + bounds.size.z) * 0.25, bounds.end.y))
 	return settled
 
 
@@ -584,7 +601,7 @@ func _make_rock(radius: float, height: float, paths: Array, tilt_rad: float) -> 
 		for surface in mesh.mesh.get_surface_count():
 			var original := mesh.get_active_material(surface) as StandardMaterial3D
 			var material := ShaderMaterial.new()
-			material.shader = load("res://addons/river_swe/shaders/river_rock.gdshader")
+			material.shader = load("res://scripts/demos/river/shaders/rock.gdshader")
 			if original != null:
 				material.set_shader_parameter("albedo_texture", original.albedo_texture)
 				material.set_shader_parameter("normal_texture", original.normal_texture)
@@ -592,6 +609,7 @@ func _make_rock(radius: float, height: float, paths: Array, tilt_rad: float) -> 
 				material.set_shader_parameter("roughness_green", original.roughness_texture_channel == BaseMaterial3D.TEXTURE_CHANNEL_GREEN)
 				material.set_shader_parameter("albedo_tint", original.albedo_color)
 			mesh.set_surface_override_material(surface, material)
+			_give_levels(material)
 			materials.append(material)
 	return rock
 
@@ -607,7 +625,6 @@ func _anchor_rock(rock: Node3D) -> Array[MeshInstance3D]:
 		shape.shape = _collision_shapes[mesh.mesh]
 		mesh.add_child(body)
 		body.add_child(shape)
-	field.obstacle_meshes.append_array(meshes)
 	return meshes
 
 
@@ -690,6 +707,7 @@ func _build_grass() -> void:
 			if field is TorrentLandscape:
 				instance.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 			_grass_tiles.append(instance)
+			_grass_positions.append(positions)
 			_host.add_child(instance)
 
 
