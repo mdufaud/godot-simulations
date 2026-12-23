@@ -47,7 +47,8 @@ void main() {
 	// channel used to hold the fuel fraction, which no shader ever read.
 #ifdef FIRE_BLAST
 	float soot_floor = cfg.blast_soot.x * cfg.blast_soot.z * blast_pool_relief();
-	float soot_visible = max(s2.y - soot_floor, 0.0);
+	// Zero at the floor, so no tile cut shows, and whole from twice the floor: subtracting it would erase diluted smoke.
+	float soot_visible = s2.y * smoothstep(soot_floor, 2.0 * soot_floor, s2.y);
 #else
 	float soot_visible = s2.y;
 #endif
