@@ -81,7 +81,14 @@ const STATS_WORDS := STAT_DIAG + 16
 ## The flame-sensor word sits past STATS_WORDS: the parity probes hash the first
 ## STATS_WORDS words, which the sensor must not change for a solver that has none.
 const STAT_SENSOR := STATS_WORDS
-const STATS_BUFFER_WORDS := STATS_WORDS + 1
+## Radiated power and its x, y, z moments, past STATS_WORDS for the same reason.
+const STAT_POWER := STATS_WORDS + 1
+const STATS_BUFFER_WORDS := STATS_WORDS + 5
+## Fixed point of those words, per cell radiating as much as CO2 at the temperature clamp: 4096 full tiles stay under
+## 2^31 in the power word, in the signed x and z moments (cells off the domain centre) and in the y moment.
+const RADIATION_POWER_SCALE := 1024.0
+const RADIATION_SIDE_MOMENT_SCALE := 1.0
+const RADIATION_UP_MOMENT_SCALE := 2.0
 const STAT_SCALE := 1000.0
 const STAT_MASS_SCALE := 1e9
 ## std430 layout of fire_common.comp's Config buffer: [name, vec4 count] in order.
@@ -196,6 +203,7 @@ const FUELS: Array[Dictionary] = [
 const ACTIVATION_ENERGY := 30.0 * 4184.0
 const R_GAS := 8.314 ## Fire-X nomenclature
 const SIGMA_SB := 5.67e-8 ## Stefan-Boltzmann [W/(m^2.K^4)]
+const DRAPER_POINT_K := 798.0 ## Visible glow starts here
 const P_AMBIENT := 101325.0 ## Standard atmosphere
 
 # Molar masses [kg/mol] of the non-fuel species. Their specific heats are
@@ -777,6 +785,27 @@ func clear_torch() -> void:
 	_torch_mutex.unlock()
 
 
+## Watts radiated by the gas above the Draper point, by the law of fire_diffusion.comp.
+func _radiated_power_w(s: PackedInt64Array) -> float:
+	var reference_density := P_AMBIENT * M_CO2 / (R_GAS * temperature_clamp)
+	return float(s[STAT_POWER]) / RADIATION_POWER_SCALE * radiation_coefficient * SIGMA_SB \
+		* reference_density * pow(temperature_clamp, 4.0) * pow(cell_size, 3.0)
+
+
+## World position of the barycentre of that power, zero when nothing radiates.
+func _radiated_center(s: PackedInt64Array) -> Vector3:
+	if s[STAT_POWER] == 0:
+		return Vector3.ZERO
+	var moment := Vector3.ZERO
+	for axis in 3:
+		var word := s[STAT_POWER + 1 + axis]
+		if word >= 0x80000000:
+			word -= 0x100000000
+		moment[axis] = float(word) / (RADIATION_UP_MOMENT_SCALE if axis == 1 else RADIATION_SIDE_MOMENT_SCALE)
+	var cells := moment / (float(s[STAT_POWER]) / RADIATION_POWER_SCALE)
+	return (cells + Vector3.ONE * 0.5) * cell_size
+
+
 ## Last reduced frame. Safe to call from the main thread.
 func get_stats() -> Dictionary:
 	_stats_mutex.lock()
@@ -795,6 +824,8 @@ func get_stats() -> Dictionary:
 		"wood_temperatures": wood_temps,
 		"sensor_temperature": float(s[STAT_SENSOR]),
 		"max_temperature": float(s[STAT_MAX_T]),
+		"radiated_power_w": _radiated_power_w(s),
+		"radiated_center": _radiated_center(s),
 		"total_reaction": float(s[STAT_REACTION_SUM]) / STAT_SCALE,
 		"max_reaction": float(s[STAT_REACTION_MAX]) / STAT_SCALE,
 		"avg_fuel": float(s[STAT_FUEL_SUM]) / STAT_SCALE / region,
@@ -1333,6 +1364,9 @@ func clear_fields() -> void:
 	_rest_steps = 0
 	_rest_base_step = 0
 	_topology_prepared = false
+	# With no tile left nothing rewrites the stats, and the light must not keep the last glow.
+	if _stats_buf.is_valid():
+		_rd.buffer_clear(_stats_buf, STAT_POWER * 4, (STATS_BUFFER_WORDS - STAT_POWER) * 4)
 	# The atlas now holds nothing, so the pool's topology must be reset to match:
 	# leaving tiles resident over cleared fields would keep them alive on stale
 	# metadata until the hysteresis expired.
@@ -1858,6 +1892,11 @@ static func glsl_defines() -> String:
 		"#define STAT_BOUNDS %d" % STAT_BOUNDS,
 		"#define STAT_DIAG %d" % STAT_DIAG,
 		"#define STAT_SENSOR %d" % STAT_SENSOR,
+		"#define STAT_POWER %d" % STAT_POWER,
+		"#define DRAPER_POINT_K %s" % glsl_float(DRAPER_POINT_K),
+		"#define RADIATION_POWER_SCALE %s" % glsl_float(RADIATION_POWER_SCALE),
+		"#define RADIATION_SIDE_MOMENT_SCALE %s" % glsl_float(RADIATION_SIDE_MOMENT_SCALE),
+		"#define RADIATION_UP_MOMENT_SCALE %s" % glsl_float(RADIATION_UP_MOMENT_SCALE),
 		"#define STATS_WORDS %d" % STATS_BUFFER_WORDS,
 		"#define STAT_SCALE %s" % glsl_float(STAT_SCALE),
 		"#define STAT_MASS_SCALE %s" % glsl_float(STAT_MASS_SCALE),

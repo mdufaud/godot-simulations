@@ -12286,3 +12286,107 @@ func _run_explosion_leak() -> void:
 	await _boot_frames(5)
 	print("LEAK DONE")
 	quit(0)
+
+
+const LIGHT_OUT_DIR := "res://tmp/visual_plan/lot1a"
+const LIGHT_RUN_S := 30.0
+const LIGHT_SETTLE_S := 15.0
+const LIGHT_MEAN_S := 20.0
+
+
+# explosion_light [scene|campfire] [tag]: the fire light driven for LIGHT_RUN_S after a detonation in [scene], one CSV row per fixed step.
+# campfire: mean light energy of the established fire demo, wood mode then gas mode.
+func _run_explosion_light() -> void:
+	var mode := String(_extra[0]) if _extra.size() > 0 else "0"
+	var tag := String(_extra[1]) if _extra.size() > 1 else "run"
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(LIGHT_OUT_DIR))
+	if mode == "campfire":
+		await _light_campfire(tag)
+	else:
+		await _light_blast(int(mode), tag)
+	_finish("explosion_light")
+
+
+func _light_blast(scene_index: int, tag: String) -> void:
+	var demo := await _settings_boot()
+	var dt := 1.0 / 30.0 if scene_index == ExplosionMenu.SCENE_MUSHROOM else 1.0 / 60.0
+	demo.set_capture_scene(scene_index)
+	demo.set_capture_fixed_delta(dt)
+	demo.set_frozen(true)
+	# The probe feeds the presentation itself, so the smoothing runs on simulated time.
+	demo.set_process(false)
+	for i in 3:
+		await process_frame
+	var origins: Array[Vector3] = []
+	demo.explosion.detonated.connect(func(origin: Vector3, _charge: ExplosionCharge, _carry: Vector3) -> void:
+		origins.append(origin))
+	demo.set_frozen(false)
+	var csv := FileAccess.open("%s/light_s%d_%s.csv" % [LIGHT_OUT_DIR, scene_index, tag], FileAccess.WRITE)
+	csv.store_line("t_s,energy,light_y_m,max_temperature_k,radiated_power_w")
+	var energies := PackedFloat64Array()
+	var heights := PackedFloat64Array()
+	var last_flame := -1
+	var peak := 0.0
+	var peak_power := 0.0
+	for i in roundi(LIGHT_RUN_S / dt):
+		await process_frame
+		var stats: Dictionary = demo.explosion.solver.get_stats()
+		demo.presentation.update_effects(stats, dt)
+		var energy: float = demo.fire_light.light_energy
+		var height: float = demo.fire_light.global_position.y
+		var power := float(stats.get("radiated_power_w", 0.0))
+		energies.append(energy)
+		heights.append(height)
+		peak = maxf(peak, energy)
+		peak_power = maxf(peak_power, power)
+		if stats["max_temperature"] > FireGpuSolver.DRAPER_POINT_K:
+			last_flame = i
+		csv.store_line("%.4f,%.5f,%.3f,%.0f,%s" % [float(i + 1) * dt, energy, height, stats["max_temperature"], String.num_scientific(power)])
+	csv.close()
+	var origin_y := origins[0].y if not origins.is_empty() else 0.0
+	var after := 0.0
+	var from := last_flame + roundi(1.0 / dt)
+	for i in range(maxi(from, 0), energies.size()):
+		after = maxf(after, energies[i])
+	var rise := 0.0
+	for i in energies.size():
+		if energies[i] > 0.1 * peak:
+			rise = maxf(rise, heights[i] - origin_y)
+	print("EXPLOSION LIGHT scene=%d peak_energy=%.3f peak_power_w=%s flames_end_s=%.2f energy_1s_after=%.4f (%.2f %% of peak) origin_y=%.2f rise_m=%.2f end_energy=%.4f" % [
+		scene_index, peak, String.num_scientific(peak_power), float(last_flame + 1) * dt, after, 100.0 * after / maxf(peak, 1e-9), origin_y, rise, energies[-1]])
+	if scene_index != 0:
+		return
+	_check(last_flame >= 0 and from < energies.size(), "explosion_light: the flames end at least 1 s before the run does")
+	_check(peak > 0.0 and after < 0.01 * peak, "explosion_light: one second after the flames the light is under 1 %% of its peak (%.2f %%)" % (100.0 * after / maxf(peak, 1e-9)))
+	_check(rise >= 1.0, "explosion_light: the light rises at least 1 m while above 10 %% of its peak (%.2f m)" % rise)
+
+
+func _light_campfire(tag: String) -> void:
+	root.size = Vector2i(1280, 720)
+	var demo: Node = (load("res://scenes/fire_demo.tscn") as PackedScene).instantiate()
+	root.add_child(demo)
+	var deadline := Time.get_ticks_msec() + 60000
+	while not demo.capture_ready() and Time.get_ticks_msec() < deadline:
+		await process_frame
+	_check(demo.capture_ready(), "explosion_light: fire demo did not initialise")
+	if not demo.capture_ready():
+		return
+	var dt := 1.0 / 60.0
+	demo.set_capture_fixed_delta(dt)
+	for gas: bool in [false, true]:
+		if gas:
+			demo.set_fuel_mode(true)
+		for i in roundi(LIGHT_SETTLE_S / dt):
+			await process_frame
+		var energy_sum := 0.0
+		var energy_max := 0.0
+		var power_sum := 0.0
+		var count := roundi(LIGHT_MEAN_S / dt)
+		for i in count:
+			await process_frame
+			var energy: float = demo.fire_light.light_energy
+			energy_sum += energy
+			energy_max = maxf(energy_max, energy)
+			power_sum += float(demo.solver.get_stats().get("radiated_power_w", 0.0))
+		print("EXPLOSION LIGHT %s %s mean_energy=%.3f max_energy=%.3f mean_power_w=%s" % [
+			tag, "gas" if gas else "wood", energy_sum / count, energy_max, String.num_scientific(power_sum / count)])

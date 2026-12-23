@@ -25,12 +25,18 @@ const SMOKE_VISIBLE_FLOOR := 0.01
 const SMOKE_TILE_SKIP_RATIO := 0.5
 const SMOKE_COLD_DETAIL := 0.6
 const SMOKE_UPSAMPLE_RADIUS := 1.5
+const LIGHT_ENERGY_MAX := 8.0
+const LIGHT_SMOOTH_RATE_PER_S := 8.0
 
 var solver: FireGpuSolver
 var water: FireWater
 var fire_volume: MeshInstance3D
 var camera: Camera3D
 var fire_light: OmniLight3D
+## Light energy per watt the gas radiates, up to LIGHT_ENERGY_MAX; the default is the established campfire's.
+var light_energy_per_w := 3.2e-5
+## The light rides the barycentre of the radiated power instead of keeping the host's pose.
+var light_follows_radiation := false
 var sparks: GPUParticles3D
 
 var volume_material: ShaderMaterial
@@ -132,15 +138,19 @@ func update_effects(stats: Dictionary, delta: float) -> void:
 	if fire_light == null:
 		return
 
-	var light_blend := clampf(3.0 * delta, 0.0, 1.0)
+	var light_blend := 1.0 - exp(-LIGHT_SMOOTH_RATE_PER_S * delta)
+	var power_w: float = stats["radiated_power_w"]
+	var energy_target := minf(power_w * light_energy_per_w, LIGHT_ENERGY_MAX)
 	var temp_norm := clampf(
 		(stats["max_temperature"] - solver.ambient_temperature)
 			/ (solver.display_temperature - solver.ambient_temperature),
 		0.0, 1.0
 	)
 
-	_smooth_light_energy = lerpf(_smooth_light_energy, temp_norm * 8.0, light_blend)
-	_smooth_light_range = lerpf(_smooth_light_range, 8.0 + temp_norm * 14.0, light_blend)
+	_smooth_light_energy = lerpf(_smooth_light_energy, energy_target, light_blend)
+	_smooth_light_range = lerpf(_smooth_light_range, 8.0 + energy_target / LIGHT_ENERGY_MAX * 14.0, light_blend)
+	if light_follows_radiation and power_w > 0.0:
+		fire_light.global_position = fire_light.global_position.lerp(stats["radiated_center"], light_blend)
 
 	fire_light.light_energy = _smooth_light_energy
 	fire_light.omni_range = _smooth_light_range

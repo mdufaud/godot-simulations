@@ -23,6 +23,10 @@ const SMOKE_ABSORPTION_PER_M := 4.5
 const SUN_GAIN := 0.8
 const SKY_GAIN := 0.04
 const SUN_SHADOW_TAPS := 6
+## Light energy per watt radiated: the range scenes, and the kilometre scene above NUKE_METRIC_SCALE.
+const LIGHT_ENERGY_PER_W := 2.6e-7
+const NUKE_LIGHT_ENERGY_PER_W := 1.47e-11
+const NUKE_METRIC_SCALE := 10.0
 const SUN_SHADOW_LENGTH_M := 16.0
 ## Taps at mid-step: a blue-noise offset prints a 1 px stipple into the sunlit smoke.
 const SUN_JITTER_STRENGTH := 0.0
@@ -179,6 +183,8 @@ static func make_presentation(solver: FireGpuSolver, volume: MeshInstance3D, cam
 	presentation.fire_volume = volume
 	presentation.camera = camera
 	presentation.fire_light = light
+	presentation.light_follows_radiation = true
+	presentation.light_energy_per_w = NUKE_LIGHT_ENERGY_PER_W if metric_scale > NUKE_METRIC_SCALE else LIGHT_ENERGY_PER_W
 	presentation.proxy_margin_m *= metric_scale
 	presentation.smoke_light_gain = 0.06 if metric_scale <= 1.0 else 0.0
 	return presentation
