@@ -58,6 +58,31 @@ physics_test_display_lock_release() {
 }
 
 
+## Pids of the virtual compositors whose launcher, the pid in their socket name
+## (physics-test-<pid>-<random>), is gone. One with a live launcher is in use: the
+## display lock is per checkout, so its owner can be a worktree or another project
+## that sources this file.
+physics_test_orphan_displays() {
+	local pid
+	local cmdline
+	local socket_regex='--virtual .*physics-test-wayland[^ ]*/physics-test-([0-9]+)-[0-9]+'
+	while read -r pid; do
+		cmdline="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)"
+		if [[ "$cmdline" =~ $socket_regex ]] && [[ ! -d "/proc/${BASH_REMATCH[1]}" ]]; then
+			printf '%s\n' "$pid"
+		fi
+	done < <(pgrep -x kwin_wayland || true)
+}
+
+
+physics_test_reap_orphan_displays() {
+	local pid
+	while read -r pid; do
+		physics_test_process_stop "$pid"
+	done < <(physics_test_orphan_displays)
+}
+
+
 physics_test_display_start() {
 	local log_file="$1"
 	local kwin_bin="${KWIN:-kwin_wayland}"
@@ -92,8 +117,7 @@ physics_test_display_start() {
 	if ! physics_test_display_lock_acquire; then
 		return 1
 	fi
-	# Holding the lock, any other compositor of ours lost its launcher (flock dies with it): reap only those.
-	pkill -KILL -f -- "--virtual.*physics-test-wayland" 2>/dev/null || true
+	physics_test_reap_orphan_displays
 
 	runtime_dir="$(mktemp -d "${TMPDIR:-/tmp}/physics-test-wayland.XXXXXX")"
 	chmod 700 "$runtime_dir"
@@ -291,9 +315,7 @@ physics_test_kill_leftovers() {
 			killed=$((killed + 1))
 		fi
 	done < <(pgrep -f -- "--path $project_dir" 2>/dev/null || true)
-	# Safety net for forked-setsid kwins: match only the compositor so a
-	# concurrent agent's start-loop pgrep (same path in its cmdline) survives.
-	pkill -KILL -f -- "--virtual.*physics-test-wayland" 2>/dev/null || true
+	physics_test_reap_orphan_displays
 	flock -u 9 2>/dev/null || true
 	exec 9>&- 2>/dev/null || true
 	if (( killed > 0 )); then
