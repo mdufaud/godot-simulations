@@ -11948,9 +11948,9 @@ func _run_explosion_cap() -> void:
 
 # explosion_spam <interval_s> <count> <override 0|1> [speed=,temp=,half=,scale=,soot= overrides]: scene 0, one throw per interval of game time at spread range points; override bypasses cooldown and in-flight cap. Stats every 0.5 s.
 func _run_explosion_spam() -> void:
-	var interval_s := float(_extra[0])
-	var count := int(_extra[1])
-	var override := int(_extra[2]) == 1
+	var interval_s := float(_extra[0]) if _extra.size() > 0 else 0.3
+	var count := int(_extra[1]) if _extra.size() > 1 else 30
+	var override := _extra.size() > 2 and int(_extra[2]) == 1
 	var demo := await _settings_boot()
 	demo.set_scene(0)
 	for i in 60:

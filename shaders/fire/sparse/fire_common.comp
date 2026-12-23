@@ -930,13 +930,13 @@ float mixture_cp(vec4 s, vec4 s2) {
 }
 
 #ifdef FIRE_BLAST
-// Absorption [1/m] of the soot and of the gas (NON-PAPER: eps rho / 4).
+// Absorption [1/m] of the soot and of the gas (NON-PAPER: eps rho GAS_ABSORPTION_PER_DENSITY).
 float soot_absorption(vec4 s2) {
 	return cfg.radiation_blast.x * clamp(s2.y, 0.0, 1.0);
 }
 
 float gas_absorption(vec4 s, vec4 s2) {
-	return 0.25 * cfg.thermo.y * gas_density(s, s2);
+	return GAS_ABSORPTION_PER_DENSITY * cfg.thermo.y * gas_density(s, s2);
 }
 #endif
 

@@ -8,6 +8,8 @@ const FIREBALL_CHARGE := preload("res://resources/explosion/presets/fireball_cha
 const TEST_COUNT := 18
 const SMOKE_TARGET_S := [20.0, 30.0, 120.0]
 const DILUTION_ALLOWANCE := 1.4
+## Longest the smoke may stay over the floor with a free pool, dilution left out.
+const SMOKE_FREE_LIMIT_S := 90.0
 
 var _completed := 0
 
@@ -656,7 +658,13 @@ func _test_exposure() -> void:
 	config.exposure_temperature_k = 100.0
 	_check(config.validate() != "", "an exposure temperature under 500 K is refused")
 	config.exposure_temperature_k = 0.0
-	_check(config.validate() == "", "0 keeps the T^4 law")
+	_check(config.validate() != "", "no exposure temperature is refused")
+	config = RANGE_CONFIG.duplicate() as ExplosionConfig
+	config.soot_absorption_per_m = 0.0
+	_check(config.validate() != "", "soot that absorbs nothing is refused")
+	config.soot_absorption_per_m = RANGE_CONFIG.soot_absorption_per_m
+	config.radiation_coefficient = -0.1
+	_check(config.validate() != "", "a negative gas emissivity is refused")
 
 
 func _test_charge_scale() -> void:
@@ -935,6 +943,8 @@ func _test_carry_and_smoke() -> void:
 		var decay_s := config.pressed_soot_half_life_s * log(soot / floor_soot) / log(2.0)
 		_check(config.validate() == "" and decay_s <= SMOKE_TARGET_S[scene] * DILUTION_ALLOWANCE,
 			"scene %d: the pressed soot half-life takes %.1f s to bring %.2f of soot to the floor %.4f, target %.0f s (x%.1f for dilution)" % [scene, decay_s, soot, floor_soot, SMOKE_TARGET_S[scene], DILUTION_ALLOWANCE])
+		var free_decay_s := decay_s * config.soot_half_life_s / config.pressed_soot_half_life_s
+		_check(free_decay_s <= SMOKE_FREE_LIMIT_S, "scene %d: with a free pool the soot takes %.1f s to reach the floor, limit %.0f s" % [scene, free_decay_s, SMOKE_FREE_LIMIT_S])
 	var bad := RANGE_CONFIG.duplicate() as ExplosionConfig
 	bad.soot_half_life_s = 0.0
 	_check(bad.validate() != "", "a zero soot half-life is refused")

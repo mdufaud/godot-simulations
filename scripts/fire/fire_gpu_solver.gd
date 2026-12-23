@@ -212,6 +212,7 @@ const ACTIVATION_ENERGY := 30.0 * 4184.0
 const R_GAS := 8.314 ## Fire-X nomenclature
 const SIGMA_SB := 5.67e-8 ## Stefan-Boltzmann [W/(m^2.K^4)]
 const DRAPER_POINT_K := 798.0 ## Visible glow starts here
+const GAS_ABSORPTION_PER_DENSITY := 0.25 ## Gas absorption over eps rho [m^2/kg]; a quarter gives back the optically thin loss eps sigma rho T^4
 const P_AMBIENT := 101325.0 ## Standard atmosphere
 
 # Molar masses [kg/mol] of the non-fuel species. Their specific heats are
@@ -802,7 +803,7 @@ func clear_torch() -> void:
 
 ## Absorption a radiating cell is normalised by under FIRE_BLAST: full soot plus gas at 1 kg/m^3, above any gas past the Draper point.
 func _radiation_reference_absorption() -> float:
-	return maxf(blast_soot_absorption_per_m + 0.25 * radiation_coefficient, 1e-6)
+	return maxf(blast_soot_absorption_per_m + GAS_ABSORPTION_PER_DENSITY * radiation_coefficient, 1e-6)
 
 
 ## Watts radiated by the gas above the Draper point, by the law of fire_diffusion.comp; under FIRE_BLAST the net power
@@ -1965,6 +1966,7 @@ static func glsl_defines() -> String:
 		"#define R_GAS %s" % glsl_float(R_GAS),
 		"#define SIGMA_SB %s" % glsl_float(SIGMA_SB),
 		"#define VISIBLE_BAND_K %s" % glsl_float(VISIBLE_BAND_K),
+		"#define GAS_ABSORPTION_PER_DENSITY %s" % glsl_float(GAS_ABSORPTION_PER_DENSITY),
 	])
 	var stats := {"STAT_MAX_T": STAT_MAX_T, "STAT_REACTION_SUM": STAT_REACTION_SUM,
 		"STAT_REACTION_MAX": STAT_REACTION_MAX, "STAT_FUEL_SUM": STAT_FUEL_SUM,
