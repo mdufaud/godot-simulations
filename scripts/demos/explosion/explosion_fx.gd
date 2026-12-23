@@ -17,7 +17,7 @@ const SCREEN_FLASH_LAYER := 0
 const SCREEN_FLASH_ENERGY := 100.0
 const SCREEN_FLASH_PEAK := 0.7
 const SCREEN_FLASH_RISE_S := 0.05
-const SCREEN_FLASH_DECAY_S := 1.4
+const SCREEN_FLASH_DECAY_S := 0.6
 const SPARK_BARREL_RADIUS_M := 1.2
 const SPARK_MAX_SPEED_MPS := 28.0
 ## Front speed of the visible shock of a small blast at its start: the shell slows down to the blast radius.

@@ -33,7 +33,7 @@ const SKY_GAIN := 0.042
 const SUN_SHADOW_TAPS := 6
 ## Light energy per m^2 of visible emitting area (the solver's light_power): the range scenes, and the kilometre scene above NUKE_METRIC_SCALE.
 const LIGHT_ENERGY_PER_M2 := 0.80
-const NUKE_LIGHT_ENERGY_PER_M2 := 1.64e-4
+const NUKE_LIGHT_ENERGY_PER_M2 := 6.2e-5
 const NUKE_METRIC_SCALE := 10.0
 const SUN_SHADOW_LENGTH_M := 16.0
 ## Taps at mid-step: a blue-noise offset prints a 1 px stipple into the sunlit smoke.
@@ -49,8 +49,8 @@ const FRAMING := [
 		pitch = -10.0, fov = 60.0, far = 300.0, zoom_speed = 1.0, move_speed = 15.0},
 	{target = Vector3(0.0, 2.2, 0.0), distance = 15.0, min_distance = 4.0, max_distance = 40.0,
 		pitch = -22.0, fov = 60.0, far = 300.0, zoom_speed = 1.0, move_speed = 15.0},
-	{target = Vector3(0.0, 529.0, 0.0), distance = 3700.0, min_distance = 1500.0, max_distance = 3800.0,
-		pitch = 7.9, fov = 19.5, far = 14000.0, zoom_speed = 150.0, move_speed = 1500.0},
+	{target = Vector3(0.0, 568.0, 0.0), distance = 3700.0, min_distance = 1500.0, max_distance = 3800.0,
+		pitch = 8.5, fov = 19.5, far = 14000.0, zoom_speed = 150.0, move_speed = 1500.0},
 ]
 
 var world_env: WorldEnvironment

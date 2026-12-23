@@ -1,8 +1,8 @@
 extends Node3D
 
 const FIREBALL_PROJECTILE := preload("res://resources/explosion/presets/fireball_projectile.tres")
-## Centre height of the mushroom charge in radii: an air burst, the fireball clears the ground.
-const BURST_HEIGHT := 1.5
+## Centre height of the mushroom charge in radii: below 1, the fireball sits on the ground with its foot in it.
+const BURST_HEIGHT := 0.6
 const CAPTURE_POINT := Vector3(0.0, 1.4, 0.0)
 
 @onready var fire_volume: MeshInstance3D = $FireVolume

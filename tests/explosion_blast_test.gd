@@ -1090,7 +1090,7 @@ func _test_refusal_rules() -> void:
 	var at_limit := ExplosionActions.scaled_charge(nuke, limit * 0.999)
 	var past_limit := ExplosionActions.scaled_charge(nuke, limit * 1.05)
 	_check(limit > 0.0 and limit < INF and system.refusal(at_limit) == "" and system.refusal(past_limit) != "", "max_charge_scale is the largest scale refusal still accepts")
-	system.blast_force_scale = 0.85
+	system.blast_force_scale = 0.2
 	var slow_limit := system.max_charge_scale(nuke)
 	_check(slow_limit < limit and system.refusal(ExplosionActions.scaled_charge(nuke, slow_limit * 0.999)) == "" and system.refusal(ExplosionActions.scaled_charge(nuke, slow_limit * 1.05)) != "", "a slower front lowers the largest accepted scale")
 	system.blast_force_scale = 1.0
