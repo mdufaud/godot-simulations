@@ -17,11 +17,11 @@ const PLAIN_TILE_M := 333.0
 ## Depth fog starts here and reaches full strength at the camera far plane, hiding the plain's far edge.
 const FOG_BEGIN_M := 6000.0
 ## Night smoke is lit by a faint ambient that scales with its albedo.
-const NIGHT_AMBIENT_GAIN := 0.35
+const NIGHT_AMBIENT_GAIN := 0.387
 const SMOKE_ABSORPTION_PER_M := 4.5
 ## Scales the sun and the sky fill; the fill is a quarter of the sun's strength at most.
-const SUN_GAIN := 0.8
-const SKY_GAIN := 0.04
+const SUN_GAIN := 0.87
+const SKY_GAIN := 0.042
 const SUN_SHADOW_TAPS := 6
 ## Light energy per watt radiated: the range scenes, and the kilometre scene above NUKE_METRIC_SCALE.
 const LIGHT_ENERGY_PER_W := 2.6e-7

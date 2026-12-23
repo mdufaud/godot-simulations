@@ -12390,3 +12390,111 @@ func _light_campfire(tag: String) -> void:
 			power_sum += float(demo.solver.get_stats().get("radiated_power_w", 0.0))
 		print("EXPLOSION LIGHT %s %s mean_energy=%.3f max_energy=%.3f mean_power_w=%s" % [
 			tag, "gas" if gas else "wood", energy_sum / count, energy_max, String.num_scientific(power_sum / count)])
+
+
+# fire_slab
+const FIRE_SLAB_INCLUDE := "res://shaders/fire/fire_volume.gdshaderinc"
+const SLAB_CELL_M := 0.15
+const SLAB_CELLS := 14
+const SLAB_STEP_CELLS := [0.5, 1.0, 2.0]
+const SLAB_TOLERANCE := 0.02
+
+
+## A homogeneous cold smoke slab, then a steam slab, marched by the shared accumulate(): radiance and
+## transmittance must not depend on the step and must match J / sigma (1 - exp(-sigma L)).
+## include=res://... swaps the file under test.
+func _run_fire_slab() -> void:
+	var include := FIRE_SLAB_INCLUDE
+	for arg in _extra:
+		if arg.begins_with("include="):
+			include = arg.trim_prefix("include=")
+	var shader := Shader.new()
+	shader.code = """shader_type spatial;
+render_mode unshaded, cull_disabled;
+#include "%s"
+uniform vec4 slab_sample;
+uniform float slab_step_m;
+uniform int slab_steps;
+
+void fragment() {
+	vec3 col = vec3(0.0);
+	float trans = 1.0;
+	float blue;
+	for (int i = 0; i < slab_steps; i++) {
+		accumulate(slab_sample, vec3(0.0), vec3(0.0), 1.0, slab_step_m, 0.0, vec4(0.0), vec4(0.0), 1.0,
+			1.0, 1.0, 1.0, 0.0, col, trans, blue);
+	}
+	ALBEDO = UV.x < 0.5 ? col : vec3(trans);
+}
+""" % include
+	var ambient := Vector3(0.1, 0.1, 0.1)
+	var sun_rgb := Vector3(1.0, 0.9, 0.8)
+	var albedo := Vector3(0.25, 0.24, 0.23)
+	var soot := 0.6
+	var absorption_per_m := 4.5
+	var marker := 0.1
+	var steam_strength := 6.0
+	var steam_absorption := 4.0
+	var material := ShaderMaterial.new()
+	material.shader = shader
+	var values := {
+		smoke_ambient_rgb = ambient, sun_rgb = sun_rgb, smoke_albedo = albedo, fire_light_rgb = Vector3.ZERO,
+		smoke_absorption = absorption_per_m, steam_strength = steam_strength, steam_absorption = steam_absorption,
+		billow_mode = 0, noise_detail = 0.0, cold_detail = 0.0,
+		glow_visible_from_k = 700.0, glow_visible_full_k = 800.0,
+	}
+	for key: String in values:
+		material.set_shader_parameter(key, values[key])
+	var view := SubViewport.new()
+	view.size = Vector2i(64, 32)
+	view.own_world_3d = true
+	view.use_hdr_2d = true
+	view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	root.add_child(view)
+	var camera := Camera3D.new()
+	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
+	camera.size = 1.0
+	camera.position = Vector3(0.0, 0.0, 2.0)
+	view.add_child(camera)
+	camera.make_current()
+	var quad := MeshInstance3D.new()
+	var mesh := QuadMesh.new()
+	mesh.size = Vector2(2.0, 1.0)
+	mesh.material = material
+	quad.mesh = mesh
+	view.add_child(quad)
+	var weights := Vector3(0.2126, 0.7152, 0.0722)
+	var slabs := [
+		{name = "smoke", sample = Vector4(0.0, soot, 0.0, 0.0), sigma = soot * absorption_per_m,
+			source = (ambient + albedo * sun_rgb) * soot},
+		{name = "steam", sample = Vector4(0.0, 0.0, 0.0, marker), sigma = marker * steam_strength * steam_absorption,
+			source = Vector3(0.85, 0.88, 0.92) * marker * steam_strength},
+	]
+	for slab: Dictionary in slabs:
+		var length_m := SLAB_CELLS * SLAB_CELL_M
+		var expected_trans := exp(-slab.sigma * length_m)
+		var expected_lum: float = slab.source.dot(weights) / slab.sigma * (1.0 - expected_trans)
+		var lums: Array[float] = []
+		var transmittances: Array[float] = []
+		for step_cells: float in SLAB_STEP_CELLS:
+			material.set_shader_parameter("slab_sample", slab.sample)
+			material.set_shader_parameter("slab_step_m", step_cells * SLAB_CELL_M)
+			material.set_shader_parameter("slab_steps", roundi(SLAB_CELLS / step_cells))
+			await _boot_frames(3)
+			await RenderingServer.frame_post_draw
+			var image := view.get_texture().get_image()
+			var radiance := image.get_pixel(16, 16)
+			var lum := Vector3(radiance.r, radiance.g, radiance.b).dot(weights)
+			var trans := image.get_pixel(48, 16).g
+			lums.append(lum)
+			transmittances.append(trans)
+			print("FIRE_SLAB %s step_cells=%.1f luminance=%.5f expected=%.5f ratio=%.4f transmittance=%.6f expected=%.6f ratio=%.4f" % [
+				slab.name, step_cells, lum, expected_lum, lum / expected_lum, trans, expected_trans, trans / expected_trans])
+			_check(absf(lum / expected_lum - 1.0) <= SLAB_TOLERANCE,
+				"fire_slab: %s luminance at step %.1f is %.4f of the closed form" % [slab.name, step_cells, lum / expected_lum])
+			_check(absf(trans / expected_trans - 1.0) <= SLAB_TOLERANCE,
+				"fire_slab: %s transmittance at step %.1f is %.4f of the closed form" % [slab.name, step_cells, trans / expected_trans])
+		_check(lums.max() / lums.min() - 1.0 <= SLAB_TOLERANCE and transmittances.max() / transmittances.min() - 1.0 <= SLAB_TOLERANCE,
+			"fire_slab: %s depends on the step (luminance %.4f, transmittance %.4f max/min)" % [
+				slab.name, lums.max() / lums.min(), transmittances.max() / transmittances.min()])
+	_finish("fire_slab")

@@ -307,6 +307,12 @@ float billow_strength_at(float height, float t_norm) {
 	return strength * mix(billow_rise_base, 1.0, smoothstep(0.0, billow_rise_m, height));
 }
 
+// Integral of exp(-sigma t) over a segment: the length through which a source of 1 per metre is seen.
+float segment_length(float sigma, float ds) {
+	float x = sigma * ds;
+	return x > 1e-3 ? (1.0 - exp(-x)) / sigma : ds * (1.0 - 0.5 * x);
+}
+
 // One front-to-back sample of the volume. [param p] is the sample point in
 // object space, [param world_p] the same point in world space — the noise is
 // keyed off the world position, so moving the display proxy does not drag the
@@ -332,7 +338,7 @@ void accumulate(vec4 s, vec3 p, vec3 world_p, float height, float ds, float time
 	float steam_amount = s.a * (1.0 - smoothstep(0.05, 0.35, s.r));
 	float steam = steam_amount * steam_strength;
 	if (steam_amount > visible_floor * STEAM_GATE_RATIO) {
-		col += trans * vec3(0.85, 0.88, 0.92) * steam * ds;
+		col += trans * vec3(0.85, 0.88, 0.92) * steam * segment_length(steam * steam_absorption, ds);
 		trans *= exp(-steam * steam_absorption * ds);
 	}
 
@@ -370,7 +376,7 @@ void accumulate(vec4 s, vec3 p, vec3 world_p, float height, float ds, float time
 		// absorption emits nothing and soot absorbs exactly where it also glows, so a cold
 		// soot shell is black and no dark rim forms around a flame.
 		float w_gas = smoothstep(900.0, 1500.0, T_kelvin);
-		float sigma_soot = s.g * smoke_absorption * density_mod;
+		float soot = s.g * density_mod;
 		float sigma_gas = w_gas * flame_absorption * density_mod;
 		float T_emit = T_kelvin;
 		if (billow_mode > 0 && billow_strength > 0.0) {
@@ -380,23 +386,23 @@ void accumulate(vec4 s, vec3 p, vec3 world_p, float height, float ds, float time
 			float depth = bs * mix(1.0, 0.35, core);
 			float keep = smoothstep(depth * 0.7 - 0.3, depth * 0.7, bh);
 			if (billow_mode >= 3) {
-				sigma_soot *= 1.0 + billow_soot * bs * (1.0 - bh);
+				soot *= 1.0 + billow_soot * bs * (1.0 - bh);
 			}
-			sigma_soot *= keep;
+			soot *= keep;
 			sigma_gas *= keep;
 			T_emit = billow_emission_temperature(s, bh, bs);
 		}
-		float sigma = sigma_soot + sigma_gas;
+		float sigma = soot * smoke_absorption + sigma_gas;
 		float seg = 1.0 - exp(-sigma * ds);
 		col += trans * blackbody_radiance(T_emit) * seg;
 
-		emit += smoke_ambient_rgb * s.g * (1.0 - t_eff) * density_mod;
+		emit += smoke_ambient_rgb * soot * (1.0 - t_eff);
 
 		// Hearth-lit smoke on top of the flat ambient fill: grey keeps the
 		// silhouette away from black, the light term gives the plume the
 		// colour and the falloff of the fire it wraps. Self-shadowing comes
 		// from the caller's taps; with 0 taps the term is unoccluded.
-		float smoke_scatter = s.g * (1.0 - t_eff) * density_mod;
+		float smoke_scatter = soot * (1.0 - t_eff);
 		if (smoke_scatter > 1e-4
 				&& fire_light_rgb.r + fire_light_rgb.g + fire_light_rgb.b > 1e-5) {
 			float r2 = dot(world_p - fire_light_pos, world_p - fire_light_pos);
@@ -413,7 +419,7 @@ void accumulate(vec4 s, vec3 p, vec3 world_p, float height, float ds, float time
 			emit += smoke_scatter * smoke_albedo * sun_rgb * (sun_occl * sun_phase);
 		}
 
-		col += trans * emit * ds;
+		col += trans * emit * segment_length(sigma, ds);
 		trans *= 1.0 - seg;
 	}
 }

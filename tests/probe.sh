@@ -66,6 +66,7 @@ PROBE_TABLE=(
 	"explosion_leak|300|^LEAK DONE|LEAK "
 	"explosion_light|600|^TEST PASS explosion_light$|EXPLOSION LIGHT "
 	"fire_blast|300|^TEST PASS fire_blast$|FIRE_BLAST "
+	"fire_slab|120|^TEST PASS fire_slab$|FIRE_SLAB "
 	"fluid_honey_fall|180|^TEST PASS fluid_honey_fall$|FLUHONEY "
 	"fluid_materials|180|^TEST PASS fluid_materials$|FLUMAT "
 	"fluid_pool|180|^TEST PASS fluid_pool$|FLUPOOL "
