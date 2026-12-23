@@ -98,6 +98,10 @@ func is_enabled() -> bool:
 	return _enabled
 
 
+func viewport() -> SubViewport:
+	return _vp
+
+
 func set_enabled(on: bool) -> void:
 	if _vp == null:
 		return

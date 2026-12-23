@@ -250,9 +250,9 @@ func _run() -> void:
 func _gpu_viewports() -> Array:
 	var out := [{"name": "root", "rid": root.get_viewport_rid(), "vp": root}]
 	var presentation = _demo.presentation
-	if presentation._volume_vp != null:
-		out.append({"name": "volume", "rid": presentation._volume_vp.get_viewport_rid(),
-			"vp": presentation._volume_vp})
+	if presentation.volume_viewport() != null:
+		out.append({"name": "volume", "rid": presentation.volume_viewport().get_viewport_rid(),
+			"vp": presentation.volume_viewport()})
 	if presentation.fluid_renderer != null:
 		var names := ["depth", "thick", "filter_h", "filter_v", "foam", "thick_h", "thick_v"]
 		var vps: Array = presentation.fluid_renderer.profiled_viewports()

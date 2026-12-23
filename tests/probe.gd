@@ -10449,7 +10449,7 @@ func _settings_vec(value: Variant) -> String:
 # Frame-averaged GPU ms of the main viewport and of the half-resolution volume viewport after the chain starts.
 func _settings_gpu_ms(demo: Node, frames: int) -> Vector2:
 	var main_rid := root.get_viewport_rid()
-	var volume_rid: RID = demo.presentation._volume_vp.get_viewport_rid()
+	var volume_rid: RID = demo.presentation.volume_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(main_rid, true)
 	RenderingServer.viewport_set_measure_render_time(volume_rid, true)
 	var main_sum := 0.0
@@ -10622,7 +10622,7 @@ func _run_explosion_pace() -> void:
 				demo.cycle_slow()
 			await _actions_wait(demo, 0.5)
 			var main_rid := root.get_viewport_rid()
-			var volume_rid: RID = demo.presentation._volume_vp.get_viewport_rid()
+			var volume_rid: RID = demo.presentation.volume_viewport().get_viewport_rid()
 			RenderingServer.viewport_set_measure_render_time(main_rid, true)
 			RenderingServer.viewport_set_measure_render_time(volume_rid, true)
 			var sums := {"total": 0.0, "topology": 0.0, "main": 0.0, "volume": 0.0, "substeps": 0.0, "frames": 0.0}
@@ -11251,7 +11251,7 @@ func _run_explosion_perf() -> void:
 	var solver: FireGpuSolver = demo.explosion.solver
 	solver.profiling = true
 	var main_rid := root.get_viewport_rid()
-	var volume_rid: RID = demo.presentation._volume_vp.get_viewport_rid()
+	var volume_rid: RID = demo.presentation.volume_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(main_rid, true)
 	RenderingServer.viewport_set_measure_render_time(volume_rid, true)
 	var vol_mat: ShaderMaterial = demo.presentation.volume_material
@@ -11259,8 +11259,8 @@ func _run_explosion_perf() -> void:
 	print("PERF cfg scene=%d quality=%s cam_mult=%.2f dist=%.0f fov=%.1f cell=%.1f time_scale=%.2f hz=%d max_sub=%d march_step=%s march_budget=%s half_res=%s vol_vp=%s main_vp=%s" % [
 		scene_index, quality_arg, cam_mult, demo.orbit_cam.distance, demo.camera.fov, solver.cell_size, Engine.time_scale,
 		solver.simulation_hz, solver.max_catchup_steps, str(vol_mat.get_shader_parameter("march_step")),
-		str(vol_mat.get_shader_parameter("march_budget")), str(demo.presentation._volume_vp.render_target_update_mode),
-		str(demo.presentation._volume_vp.size), str(root.size)])
+		str(vol_mat.get_shader_parameter("march_budget")), str(demo.presentation.volume_viewport().render_target_update_mode),
+		str(demo.presentation.volume_viewport().size), str(root.size)])
 	demo.detonate_scene()
 	var sim0 := solver.simulation_time
 	var window_s := 5.0

@@ -268,6 +268,11 @@ func set_volume_taa(on: bool) -> void:
 		_half_res.set_taa(on)
 
 
+## The half-resolution volume viewport, for GPU timing; null before the pass exists.
+func volume_viewport() -> SubViewport:
+	return _half_res.viewport() if _half_res != null else null
+
+
 func set_half_res(on: bool) -> void:
 	if _half_res == null:
 		return
