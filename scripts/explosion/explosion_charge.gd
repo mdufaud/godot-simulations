@@ -32,9 +32,11 @@ class_name ExplosionCharge extends Resource
 ## Companion only: dust thrown up at the shock front. Above 0 the charge is a ring on the ground instead of a sphere: its centre line rides the front outwards at the speed of the charge that released it, from that charge's radius up to this charge's radius_m, where the ring ends; the dust fades out this far either side of the line.
 @export_range(0.0, 500.0, 0.5) var front_ring_width_m := 0.0
 ## Height above the ground over which the ring's dust fades out.
-@export_range(0.0, 200.0, 0.5) var front_ring_height_m := 0.0
-## Upward speed the front band gives the air it passes through.
+@export_range(0.0, 500.0, 0.5) var front_ring_height_m := 0.0
+## Upward speed the front band gives the air it passes through; the dust grows to front_ring_height_m at this speed.
 @export_range(0.0, 200.0, 0.5) var front_ring_lift_mps := 0.0
+## Wavelength of the ring's dust clumps as a share of front_ring_height_m: they stand apart and reach unequal heights; 0 keeps a continuous band with faint 10-cell lumps.
+@export_range(0.0, 3.0, 0.05) var front_ring_lump_share := 0.0
 ## Simulated seconds after release before the afterwind starts to ramp in; its fade-out is timed against the rest of the pulse.
 @export_range(0.0, 60.0, 0.1) var afterwind_delay_s := 0.0
 ## Peak inward ground wind while this charge runs, a return flow towards ground zero; 0 is off.
@@ -109,10 +111,10 @@ func validate() -> String:
 		return "onset_s must be shorter than pulse_duration_s"
 	if front_ring_width_m < 0.0 or front_ring_height_m < 0.0 or afterwind_delay_s < 0.0:
 		return "front_ring_width_m, front_ring_height_m and afterwind_delay_s must not be negative"
-	if front_ring_lift_mps < 0.0:
-		return "front_ring_lift_mps must not be negative"
-	if has_front_ring() and (front_ring_height_m <= 0.0 or not continuous):
-		return "a front ring needs a positive front_ring_height_m and a continuous charge"
+	if front_ring_lift_mps < 0.0 or front_ring_lump_share < 0.0:
+		return "front_ring_lift_mps and front_ring_lump_share must not be negative"
+	if has_front_ring() and (front_ring_height_m <= 0.0 or front_ring_lift_mps <= 0.0 or not continuous):
+		return "a front ring needs a positive front_ring_height_m and front_ring_lift_mps, and a continuous charge"
 	if has_front_ring() and sink_m > 0.0:
 		return "a front ring lies on the ground: sink_m must be 0"
 	if afterwind_mps > 0.0 and afterwind_delay_s >= pulse_duration_s:

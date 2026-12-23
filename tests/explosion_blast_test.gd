@@ -1048,7 +1048,7 @@ func _test_nuke_front() -> void:
 	system.advance(0.0)
 	system.advance(0.0)
 	var slot := 1
-	_check(system.solver._blast_ring[slot] == Vector4(nuke.final_radius_m(), dust.front_ring_width_m, dust.front_ring_height_m, 0.0), "the companion's ring row starts at the fireball radius")
+	_check(system.solver._blast_ring[slot] == Vector4(nuke.final_radius_m(), dust.front_ring_width_m, config.cell_size_m, dust.front_ring_lump_share * dust.front_ring_height_m), "the companion's ring row starts at the fireball radius, one cell high")
 	_check(system.solver._blast_ring[0] == Vector4(0.0, 0.0, 0.0, system.config.lobe_radius_share * nuke.final_radius_m()), "the nuke itself uploads no ring, only its lobe wavelength")
 	system.advance(0.1)
 	system.advance(0.1)
@@ -1062,7 +1062,10 @@ func _test_nuke_front() -> void:
 	system.advance(1.0)
 	system.advance(1.0)
 	system.advance(0.0)
-	_check(system.solver._blast_rate[slot].x == 0.0 and system.solver._blast_ring[slot].x == dust.radius_m, "the ring stops dusting once it reaches its cap")
+	_check(system.solver._blast_rate[slot].x > 0.0 and system.solver._blast_ring[slot].x == dust.radius_m and system.solver._blast_ring[slot].z < dust.front_ring_height_m, "at its cap the ring keeps dusting while the dust still climbs")
+	system.advance((dust.front_ring_height_m - config.cell_size_m) / dust.front_ring_lift_mps - 2.22 + 0.005)
+	system.advance(0.0)
+	_check(system.solver._blast_rate[slot].x == 0.0 and system.solver._blast_ring[slot].z == dust.front_ring_height_m, "the ring stops dusting once it stands at full height")
 	var early: Vector4 = system.solver._blast_rate[2]
 	_check(early.w > 0.0 and early.w < 0.5 * dome.soot_fraction and early.y > system.solver.ambient_temperature and early.y < dome.temperature_k, "the dome's soot and heat are part way up their onset ramp")
 	system.advance(dome.onset_s)

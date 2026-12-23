@@ -33,8 +33,11 @@ const SKY_GAIN := 0.042
 const SUN_SHADOW_TAPS := 6
 ## Light energy per m^2 of visible emitting area (the solver's light_power): the range scenes, and the kilometre scene above NUKE_METRIC_SCALE.
 const LIGHT_ENERGY_PER_M2 := 0.80
-const NUKE_LIGHT_ENERGY_PER_M2 := 6.2e-5
+const NUKE_LIGHT_ENERGY_PER_M2 := 1.12e-4
 const NUKE_METRIC_SCALE := 10.0
+## Fire light on the smoke of the kilometre scene: the gain per metre and the halving distance at metric scale 1.
+const NUKE_SMOKE_LIGHT_GAIN := 2.5
+const NUKE_FIRE_LIGHT_CORE_M := 3.0
 const SUN_SHADOW_LENGTH_M := 8.0
 ## Taps at mid-step: a blue-noise offset prints a 1 px stipple into the sunlit smoke.
 const SUN_JITTER_STRENGTH := 0.0
@@ -198,6 +201,8 @@ static func make_presentation(solver: FireGpuSolver, volume: MeshInstance3D, cam
 	presentation.light_energy_per_power = NUKE_LIGHT_ENERGY_PER_M2 if metric_scale > NUKE_METRIC_SCALE else LIGHT_ENERGY_PER_M2
 	presentation.proxy_margin_m *= metric_scale
 	presentation.smoke_light_gain = 0.06 if metric_scale <= 1.0 else 0.0
+	if metric_scale > NUKE_METRIC_SCALE:
+		presentation.smoke_light_gain = NUKE_SMOKE_LIGHT_GAIN / metric_scale
 	return presentation
 
 
@@ -233,10 +238,14 @@ static func scale_volume(presentation: FirePresentation, metric_scale: float, co
 		march_step = 1.5 if coarse else 0.75, march_budget = 512 if coarse else 320,
 		external_scene_depth = false, scene_distance_tex = null,
 		noise_detail = 0.0, scroll_speed = 0.0,
+		fire_light_core_m = NUKE_FIRE_LIGHT_CORE_M * metric_scale if metric_scale > NUKE_METRIC_SCALE else 2.0,
 		exposure_temperature_k = config.exposure_temperature_k,
 	}
 	for key: String in values:
 		presentation.set_volume_parameter(key, values[key])
+	if metric_scale > NUKE_METRIC_SCALE:
+		# The shadow tap towards the light samples the fireball's own soot and blacks out the dust around it.
+		presentation.set_volume_parameter("smoke_light_taps", 0)
 	presentation.apply_billow(config.billow, config.cell_size_m)
 
 

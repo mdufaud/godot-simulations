@@ -577,9 +577,12 @@ float blast_curl_noise_fine(vec3 x, float t, int axis, float wavelength_m, float
 
 const float BLAST_WAVELENGTH_CELLS = 4.0;
 const float BLAST_ROUGHNESS = 0.35;
-// Front ring dust: billow size in cells and the dimmest lump.
+// Front ring dust without a lump wavelength of its own: billow size in cells and the dimmest lump.
 const float BLAST_LUMP_CELLS = 10.0;
 const float BLAST_LUMP_FLOOR = 0.3;
+// Second size of the clumps, as a share of their wavelength, and its weight.
+const float BLAST_FINE_LUMP_SHARE = 0.4;
+const float BLAST_FINE_LUMP_WEIGHT = 0.35;
 
 // Both the divergence source and the injection use this one function. The noise only
 // pushes the edge inward, so the sphere stays inside the tiles seeded around its radius.
@@ -592,9 +595,21 @@ float blast_falloff(vec3 p, int i) {
 		float rough = 1.0 + BLAST_ROUGHNESS * n;
 		float line = distance(p.xz, centre.xz) - ring.x;
 		float up = max(p.y - centre.y, 0.0) * rough;
-		float lump = blast_noise((p - centre) / (BLAST_LUMP_CELLS * params.cell.x) + offset + vec3(3.1, 1.7, 5.3));
-		float front = (1.0 - smoothstep(0.0, ring.y, abs(line) * rough)) * mix(BLAST_LUMP_FLOOR, 1.0, lump);
-		return front * (1.0 - smoothstep(0.0, max(ring.z, 1e-6), up));
+		float lump_m = ring.w > 0.0 ? ring.w : BLAST_LUMP_CELLS * params.cell.x;
+		float lump = blast_noise((p - centre) / lump_m + offset + vec3(3.1, 1.7, 5.3));
+		float density = mix(BLAST_LUMP_FLOOR, 1.0, lump);
+		float height = ring.z;
+		if (ring.w > 0.0) {
+			// Separate clumps of unequal height, two sizes, carried up with the top of the band: thrown dust boils up instead of
+			// standing in pillars.
+			vec3 q = p - centre - vec3(0.0, ring.z, 0.0);
+			lump = mix(blast_noise(q / lump_m + offset + vec3(3.1, 1.7, 5.3)),
+				blast_noise(q / (BLAST_FINE_LUMP_SHARE * lump_m) + offset.zxy + vec3(7.7, 2.9, 0.4)), BLAST_FINE_LUMP_WEIGHT);
+			density = smoothstep(0.25, 0.6, lump);
+			height *= mix(BLAST_LUMP_FLOOR, 1.0, smoothstep(0.3, 0.75, lump));
+		}
+		float front = (1.0 - smoothstep(0.0, ring.y, abs(line) * rough)) * density;
+		return front * (1.0 - smoothstep(0.0, max(height, 1e-6), up));
 	}
 	float lobe_m = max(ring.w, BLAST_WAVELENGTH_CELLS * params.cell.x);
 	float n = blast_noise((p - centre) / lobe_m + offset);

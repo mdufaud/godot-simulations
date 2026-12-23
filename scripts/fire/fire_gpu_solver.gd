@@ -120,7 +120,7 @@ const STAT_MASS_SCALE := 1e9
 ##   torch3     tip radius, temperature, speed, pilot fraction
 ##   explosion  velocity clamp, blast count, curl-noise strength (0 = off), keep speed
 ##   blast_carry per slot: horizontal velocity [m/s] added once inside the source sphere, share of the O2 removed at its centre by the injection (0 = none)
-##   blast_ring per slot: ring radius [m], ring half width [m], ring height [m], sphere lobe wavelength [m] (0 = 4 cells); a zero half width is a sphere
+##   blast_ring per slot: ring radius [m], ring half width [m], ring height [m], sphere lobe wavelength [m] (0 = 4 cells) or ring clump wavelength [m] (0 = a continuous band); a zero half width is a sphere
 ##   blast_soot soot keep unit, decay rate [1/s], base keep threshold, reserved slots
 ##   blast_relief relief slots, relief max (the tile pool's keep-bar ramp, for the soot floor and decay), pressed soot decay rate [1/s]
 ##   turbulence curl-noise wavelength [m], band low [K], band high [K], evolution time [s]

@@ -31,6 +31,8 @@ uniform float water_absorption_scale = 0.25;
 // included, so the volumetric smoke flickers with the OmniLight3D.
 uniform vec3 fire_light_pos = vec3(0.0, 2.5, 0.0);
 uniform vec3 fire_light_rgb = vec3(0.0);
+// Distance at which the fire light on smoke has halved.
+uniform float fire_light_core_m = 2.0;
 // 0 taps keeps the flat unshaded smoke; 1/2 add volume taps between the sample
 // and the light for self-shadowing.
 uniform int smoke_light_taps : hint_range(0, 2) = 0;
@@ -423,7 +425,7 @@ void accumulate(vec4 s, vec3 p, vec3 world_p, float height, float ds, float time
 				occl = exp(-smoke_absorption * (light_tap_a.g + light_tap_b.g)
 					* light_dist * 0.5);
 			}
-			emit += smoke_scatter * fire_light_rgb * occl / (1.0 + r2 * 0.25);
+			emit += smoke_scatter * fire_light_rgb * occl / (1.0 + r2 / (fire_light_core_m * fire_light_core_m));
 		}
 		if (smoke_scatter > 1e-4 && sun_rgb.r + sun_rgb.g + sun_rgb.b > 1e-5) {
 			emit += smoke_scatter * smoke_albedo * sun_rgb * (sun_occl * sun_phase);

@@ -396,12 +396,16 @@ func _upload_blasts(sim_dt: float) -> void:
 		if charge.has_front_ring():
 			var front: Vector2 = _slots[i].front
 			var ring_m := front_ring_radius_m(charge, front, age)
-			ring[i] = Vector4(ring_m, charge.front_ring_width_m, charge.front_ring_height_m, 0.0)
+			# Dust stands no higher than it has been thrown, so the band keeps dusting until it is full.
+			var height_m := minf(charge.front_ring_height_m, charge.front_ring_lift_mps * age + config.cell_size_m)
+			ring[i] = Vector4(ring_m, charge.front_ring_width_m, height_m, charge.front_ring_lump_share * charge.front_ring_height_m)
 			radius_m = ring_m + charge.front_ring_width_m
-			if age < front_ring_duration_s(charge, front):
+			var riding := age < front_ring_duration_s(charge, front)
+			if riding or height_m < charge.front_ring_height_m:
 				ring_reach_m = front_ring_reach_m(charge, front, age)
 				soot_fraction *= minf(sim_dt / FRONT_RING_REFERENCE_DT_S, 1.0)
-				impulse = Vector3(0.0, charge.front_ring_lift_mps * minf(front.x * sim_dt / charge.front_ring_width_m, 1.0), 0.0)
+				if riding:
+					impulse = Vector3(0.0, charge.front_ring_lift_mps * minf(front.x * sim_dt / charge.front_ring_width_m, 1.0), 0.0)
 			else:
 				source_rate = 0.0
 		table[i] = Vector4(origin.x, origin.y, origin.z, radius_m)
