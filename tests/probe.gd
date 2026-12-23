@@ -12437,7 +12437,7 @@ func _light_blast(scene_index: int, tag: String) -> void:
 		origins.append(origin))
 	demo.set_frozen(false)
 	var csv := FileAccess.open("%s/light_s%d_%s.csv" % [LIGHT_OUT_DIR, scene_index, tag], FileAccess.WRITE)
-	csv.store_line("t_s,energy,light_y_m,max_temperature_k,radiated_power_w")
+	csv.store_line("t_s,energy,light_y_m,max_temperature_k,light_power")
 	var energies := PackedFloat64Array()
 	var heights := PackedFloat64Array()
 	var last_flame := -1
@@ -12449,7 +12449,7 @@ func _light_blast(scene_index: int, tag: String) -> void:
 		demo.presentation.update_effects(stats, dt)
 		var energy: float = demo.fire_light.light_energy
 		var height: float = demo.fire_light.global_position.y
-		var power := float(stats.get("radiated_power_w", 0.0))
+		var power := float(stats.get("light_power", 0.0))
 		energies.append(energy)
 		heights.append(height)
 		peak = maxf(peak, energy)
@@ -12467,7 +12467,7 @@ func _light_blast(scene_index: int, tag: String) -> void:
 	for i in energies.size():
 		if energies[i] > 0.1 * peak:
 			rise = maxf(rise, heights[i] - origin_y)
-	print("EXPLOSION LIGHT scene=%d peak_energy=%.3f peak_power_w=%s flames_end_s=%.2f energy_1s_after=%.4f (%.2f %% of peak) origin_y=%.2f rise_m=%.2f end_energy=%.4f" % [
+	print("EXPLOSION LIGHT scene=%d peak_energy=%.3f peak_light_power=%s flames_end_s=%.2f energy_1s_after=%.4f (%.2f %% of peak) origin_y=%.2f rise_m=%.2f end_energy=%.4f" % [
 		scene_index, peak, String.num_scientific(peak_power), float(last_flame + 1) * dt, after, 100.0 * after / maxf(peak, 1e-9), origin_y, rise, energies[-1]])
 	if scene_index != 0:
 		return
@@ -12502,8 +12502,8 @@ func _light_campfire(tag: String) -> void:
 			var energy: float = demo.fire_light.light_energy
 			energy_sum += energy
 			energy_max = maxf(energy_max, energy)
-			power_sum += float(demo.solver.get_stats().get("radiated_power_w", 0.0))
-		print("EXPLOSION LIGHT %s %s mean_energy=%.3f max_energy=%.3f mean_power_w=%s" % [
+			power_sum += float(demo.solver.get_stats().get("light_power", 0.0))
+		print("EXPLOSION LIGHT %s %s mean_energy=%.3f max_energy=%.3f mean_light_power=%s" % [
 			tag, "gas" if gas else "wood", energy_sum / count, energy_max, String.num_scientific(power_sum / count)])
 
 

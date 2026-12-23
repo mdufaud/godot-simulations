@@ -23,5 +23,5 @@ lobe_radius_share = 0.5
 turbulence_wavelength_m = 1.5
 soot_half_life_s = 1.5
 pressed_soot_half_life_s = 1.5
-exposure_temperature_k = 1700.0
+exposure_temperature_k = 1600.0
 billow = ExtResource("2_billow")

@@ -189,7 +189,7 @@ func _test_validation() -> void:
 
 
 func _test_billow_config() -> void:
-	for path in ["res://resources/explosion/presets/billow_explosion.tres", "res://resources/fire/billow_campfire.tres"]:
+	for path in ["res://resources/explosion/presets/billow_explosion.tres", "res://resources/explosion/presets/billow_mushroom.tres", "res://resources/fire/billow_campfire.tres"]:
 		var preset := load(path) as FireBillowConfig
 		_check(preset != null and preset.validate() == "", "%s validates" % path)
 	var billow := FireBillowConfig.new()

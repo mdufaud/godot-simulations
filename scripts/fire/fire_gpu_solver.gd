@@ -85,15 +85,17 @@ const STATS_WORDS := STAT_DIAG + 16
 ## The flame-sensor word sits past STATS_WORDS: the parity probes hash the first
 ## STATS_WORDS words, which the sensor must not change for a solver that has none.
 const STAT_SENSOR := STATS_WORDS
-## Radiated power and its x, y, z moments, past STATS_WORDS for the same reason.
+## The light power and its x, y, z moments, past STATS_WORDS for the same reason.
 const STAT_POWER := STATS_WORDS + 1
 const STATS_BUFFER_WORDS := STATS_WORDS + 5
-## Fixed point of those words, per cell radiating as much as CO2 at the temperature clamp (under FIRE_BLAST, per cell
-## of the reference absorption at that clamp): 4096 full tiles stay under
+## Fixed point of those words, per cell radiating as much as CO2 at the temperature clamp (under FIRE_BLAST, per saturated
+## cell of the reference absorption): 4096 full tiles stay under
 ## 2^31 in the power word, in the signed x and z moments (cells off the domain centre) and in the y moment.
 const RADIATION_POWER_SCALE := 1024.0
 const RADIATION_SIDE_MOMENT_SCALE := 1.0
 const RADIATION_UP_MOMENT_SCALE := 2.0
+## ln Lv = a - VISIBLE_BAND_K / T: Planck against the CIE 1931 y-bar (Wyman 2013 fit), 900-2700 K within 13 %.
+const VISIBLE_BAND_K := 24232.0
 const STAT_SCALE := 1000.0
 const STAT_MASS_SCALE := 1e9
 ## std430 layout of fire_common.comp's Config buffer: [name, vec4 count] in order.
@@ -124,7 +126,7 @@ const STAT_MASS_SCALE := 1e9
 ##   turbulence curl-noise wavelength [m], band low [K], band high [K], evolution time [s]
 ##   turbulence2 curl-noise octave count (2 adds the lambda / 2 octave)
 ##   sensor     flame sensor sphere: pos.xyz, radius [m] (radius 0 = off)
-##   radiation_blast  soot absorption [1/m], absorption the radiated power words are normalised by [1/m]
+##   radiation_blast  soot absorption [1/m], absorption the light power words are normalised by [1/m], exposure temperature [K] (0 = T^4 power)
 ##   diag       flags (bit0 counters, bit1 Cp probe), probe T [K],
 ##              Eq. 27 evaporation Cp A/B (0 gas [shipped], 1 liquid),
 ##              droplet h model (0 constant [shipped], 1 Ranz-Marshall)
@@ -477,6 +479,8 @@ var blast_soot_half_life_s := 0.0
 var blast_pressed_soot_half_life_s := 0.0
 ## Absorption of soot at mass fraction 1 [1/m] in the P-1 radiation (FIRE_BLAST only).
 var blast_soot_absorption_per_m := 0.0
+## Above 0 the light power is what a camera exposed for this temperature sees of the gas; 0 = the net radiated watts.
+var blast_exposure_temperature_k := 0.0
 ## Upward-velocity damping layer (FIRE_BLAST only): world height the ramp starts at, its thickness, full rate [1/s]; 0 rate = off.
 var blast_lid_base_m := 0.0
 var blast_lid_thickness_m := 1.0
@@ -800,11 +804,14 @@ func _radiation_reference_absorption() -> float:
 	return maxf(blast_soot_absorption_per_m + 0.25 * radiation_coefficient, 1e-6)
 
 
-## Watts radiated by the gas above the Draper point, by the law of fire_diffusion.comp; under FIRE_BLAST the net power leaving it.
-func _radiated_power_w(s: PackedInt64Array) -> float:
+## Watts radiated by the gas above the Draper point, by the law of fire_diffusion.comp; under FIRE_BLAST the net power
+## leaving it, or with an exposure temperature the visible emitting area in m^2 (absorption x visible share x volume).
+func _light_power(s: PackedInt64Array) -> float:
 	if blast_enabled:
-		return float(s[STAT_POWER]) / RADIATION_POWER_SCALE * _radiation_reference_absorption() * 4.0 * SIGMA_SB \
-			* pow(temperature_clamp, 4.0) * pow(cell_size, 3.0)
+		var area_m2 := float(s[STAT_POWER]) / RADIATION_POWER_SCALE * _radiation_reference_absorption() * pow(cell_size, 3.0)
+		if blast_exposure_temperature_k > 0.0:
+			return area_m2
+		return area_m2 * 4.0 * SIGMA_SB * pow(temperature_clamp, 4.0)
 	var reference_density := P_AMBIENT * M_CO2 / (R_GAS * temperature_clamp)
 	return float(s[STAT_POWER]) / RADIATION_POWER_SCALE * radiation_coefficient * SIGMA_SB \
 		* reference_density * pow(temperature_clamp, 4.0) * pow(cell_size, 3.0)
@@ -842,7 +849,7 @@ func get_stats() -> Dictionary:
 		"wood_temperatures": wood_temps,
 		"sensor_temperature": float(s[STAT_SENSOR]),
 		"max_temperature": float(s[STAT_MAX_T]),
-		"radiated_power_w": _radiated_power_w(s),
+		"light_power": _light_power(s),
 		"radiated_center": _radiated_center(s),
 		"total_reaction": float(s[STAT_REACTION_SUM]) / STAT_SCALE,
 		"max_reaction": float(s[STAT_REACTION_MAX]) / STAT_SCALE,
@@ -1947,6 +1954,7 @@ static func glsl_defines() -> String:
 		"#define STAT_MASS_SCALE %s" % glsl_float(STAT_MASS_SCALE),
 		"#define R_GAS %s" % glsl_float(R_GAS),
 		"#define SIGMA_SB %s" % glsl_float(SIGMA_SB),
+		"#define VISIBLE_BAND_K %s" % glsl_float(VISIBLE_BAND_K),
 	])
 	var stats := {"STAT_MAX_T": STAT_MAX_T, "STAT_REACTION_SUM": STAT_REACTION_SUM,
 		"STAT_REACTION_MAX": STAT_REACTION_MAX, "STAT_FUEL_SUM": STAT_FUEL_SUM,
@@ -2047,7 +2055,8 @@ func _upload_config() -> void:
 		_put_config(v, "lid", [blast_lid_base_m, blast_lid_thickness_m, blast_lid_damping_per_s, 0.0])
 		_put_vec4s(v, "afterwind", _afterwind)
 		_blast_mutex.unlock()
-		_put_config(v, "radiation_blast", [blast_soot_absorption_per_m, _radiation_reference_absorption(), 0.0, 0.0])
+		_put_config(v, "radiation_blast", [blast_soot_absorption_per_m, _radiation_reference_absorption(),
+			blast_exposure_temperature_k, 0.0])
 
 	_put_config(v, "sensor", [flame_sensor_position.x, flame_sensor_position.y,
 		flame_sensor_position.z, flame_sensor_radius_m])

@@ -1,7 +1,7 @@
 [gd_resource type="Resource" script_class="ExplosionConfig" format=3]
 
 [ext_resource type="Script" path="res://scripts/explosion/explosion_config.gd" id="1_config"]
-[ext_resource type="Resource" path="res://resources/explosion/presets/billow_explosion.tres" id="2_billow"]
+[ext_resource type="Resource" path="res://resources/explosion/presets/billow_mushroom.tres" id="2_billow"]
 
 [resource]
 script = ExtResource("1_config")

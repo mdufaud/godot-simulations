@@ -60,21 +60,31 @@ void main() {
 		max(s2.w / STEAM_GATE_RATIO, reaction));
 	atomicMax(visual_max_bits, floatBitsToUint(max(visual_signal, 0.0)));
 
-	// Radiated power of the cell by the law of fire_diffusion.comp, in units of a CO2 cell at the temperature
-	// clamp; under FIRE_BLAST the net emission a (4 sigma T^4 - G) that leaves the gas, in units of the
-	// reference absorption at the clamp. FireGpuSolver.get_stats multiplies the constants back.
+	// The cell's share of the light. Without FIRE_BLAST, its radiated power by the law of fire_diffusion.comp, in units
+	// of a CO2 cell at the temperature clamp. Under FIRE_BLAST, what the camera sees of the gas, a max(1 - G/E, 0) D(T)
+	// with D the display law of fire_volume.gdshaderinc, in units of the reference absorption; at exposure 0 the net
+	// power a (4 sigma T^4 - G) that leaves the gas, in units of the reference absorption at the clamp.
+	// FireGpuSolver.get_stats multiplies the constants back.
 	float radiated = 0.0;
-	if (!out_of_grid(c) && s.x > DRAPER_POINT_K) {
 #ifdef FIRE_BLAST
+	float exposure_k = cfg.radiation_blast.z;
+	if (!out_of_grid(c) && (exposure_k > 0.0 || s.x > DRAPER_POINT_K)) {
 		float escaping = (soot_absorption(s2) + gas_absorption(s, s2)) * max(black_body(s.x) - load_rad_g(c), 0.0);
-		radiated = min(escaping / (cfg.radiation_blast.y * black_body(cfg.thermo.w)), 1.0);
+		if (exposure_k > 0.0) {
+			float x = exp(VISIBLE_BAND_K * (1.0 / exposure_k - 1.0 / max(s.x, 300.0)));
+			radiated = min(escaping / (cfg.radiation_blast.y * black_body(max(s.x, 300.0))) * (x / (1.0 + x)), 1.0);
+		} else {
+			radiated = min(escaping / (cfg.radiation_blast.y * black_body(cfg.thermo.w)), 1.0);
+		}
+	}
 #else
+	if (!out_of_grid(c) && s.x > DRAPER_POINT_K) {
 		float reference_density = cfg.thermo.z * cfg.molar.y / (R_GAS * cfg.thermo.w);
 		float hot = s.x / cfg.thermo.w;
 		float cold = t_amb / cfg.thermo.w;
 		radiated = min(gas_density(s, s2) / reference_density * (pow(hot, 4.0) - pow(cold, 4.0)), 1.0);
-#endif
 	}
+#endif
 	radiating[gl_LocalInvocationIndex] = radiated;
 	barrier();
 	store_visual_activity(c, uintBitsToFloat(visual_max_bits));

@@ -62,6 +62,8 @@ uniform float glow_visible_full_k = 0.0;
 // Above 0 the camera sees the visible band instead of T^4: half of emission_strength at this temperature, saturating at it.
 // The glow window above is then ignored.
 uniform float exposure_temperature_k = 0.0;
+// Temperature scale of the visible-band law, pushed by the host from FireGpuSolver.VISIBLE_BAND_K.
+uniform float visible_band_k = 0.0;
 // Absorption of the hot gas per metre at full flame temperature (soot has smoke_absorption).
 uniform float flame_absorption : hint_range(0.0, 10.0) = 2.5;
 uniform float smoke_absorption : hint_range(0.0, 20.0) = 9.0;
@@ -132,8 +134,8 @@ vec3 blackbody_chroma(float T_kelvin) {
 // (T / T_display)^4 (Stefan-Boltzmann) times the linear peak value emission_strength, unless exposure_temperature_k is set.
 vec3 blackbody_radiance(float T_kelvin) {
 	if (exposure_temperature_k > 0.0) {
-		// ln Lv = a - 24232 / T: Planck against the CIE 1931 y-bar (Wyman 2013 fit), 900-2700 K within 13 %.
-		float x = exp(24232.0 * (1.0 / exposure_temperature_k - 1.0 / max(T_kelvin, 300.0)));
+		// ln Lv = a - visible_band_k / T: Planck against the CIE 1931 y-bar (Wyman 2013 fit), 900-2700 K within 13 %.
+		float x = exp(visible_band_k * (1.0 / exposure_temperature_k - 1.0 / max(T_kelvin, 300.0)));
 		return blackbody_chroma(T_kelvin) * (emission_strength * x / (1.0 + x));
 	}
 	float ratio = T_kelvin / display_temperature;
