@@ -35,7 +35,7 @@ const SUN_SHADOW_TAPS := 6
 const LIGHT_ENERGY_PER_M2 := 0.80
 const NUKE_LIGHT_ENERGY_PER_M2 := 6.2e-5
 const NUKE_METRIC_SCALE := 10.0
-const SUN_SHADOW_LENGTH_M := 16.0
+const SUN_SHADOW_LENGTH_M := 8.0
 ## Taps at mid-step: a blue-noise offset prints a 1 px stipple into the sunlit smoke.
 const SUN_JITTER_STRENGTH := 0.0
 const SUN_PHASE_G := 0.2
