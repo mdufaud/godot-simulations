@@ -61,13 +61,19 @@ void main() {
 	atomicMax(visual_max_bits, floatBitsToUint(max(visual_signal, 0.0)));
 
 	// Radiated power of the cell by the law of fire_diffusion.comp, in units of a CO2 cell at the temperature
-	// clamp; FireGpuSolver.get_stats multiplies the constants back.
+	// clamp; under FIRE_BLAST the net emission a (4 sigma T^4 - G) that leaves the gas, in units of the
+	// reference absorption at the clamp. FireGpuSolver.get_stats multiplies the constants back.
 	float radiated = 0.0;
 	if (!out_of_grid(c) && s.x > DRAPER_POINT_K) {
+#ifdef FIRE_BLAST
+		float escaping = (soot_absorption(s2) + gas_absorption(s, s2)) * max(black_body(s.x) - load_rad_g(c), 0.0);
+		radiated = min(escaping / (cfg.radiation_blast.y * black_body(cfg.thermo.w)), 1.0);
+#else
 		float reference_density = cfg.thermo.z * cfg.molar.y / (R_GAS * cfg.thermo.w);
 		float hot = s.x / cfg.thermo.w;
 		float cold = t_amb / cfg.thermo.w;
 		radiated = min(gas_density(s, s2) / reference_density * (pow(hot, 4.0) - pow(cold, 4.0)), 1.0);
+#endif
 	}
 	radiating[gl_LocalInvocationIndex] = radiated;
 	barrier();

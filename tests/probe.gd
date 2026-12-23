@@ -12392,6 +12392,235 @@ func _light_campfire(tag: String) -> void:
 			tag, "gas" if gas else "wood", energy_sum / count, energy_max, String.num_scientific(power_sum / count)])
 
 
+# blast_radiation: the radiation stages and the temperature update alone, on a sphere written into a resident box of
+# still tiles. No advection, combustion or topology pass runs, so only radiation (and the molecular conduction
+# of fire_diffusion) moves the temperature. The reference is the shipped law: a solver without FIRE_BLAST.
+const RAD_OUT_DIR := "res://tmp/visual_plan/lot2"
+const RAD_CENTRE := Vector3(0.0, 3.3, 0.0)
+const RAD_HZ := 60
+const RAD_CELL_M := 0.15
+const RAD_SOOT_ABSORPTION_PER_M := 4.5
+
+
+func _run_blast_radiation() -> void:
+	await _boot_frames(2)
+	var dir := ProjectSettings.globalize_path(RAD_OUT_DIR)
+	DirAccess.make_dir_recursive_absolute(dir)
+
+	# a. soot-free sphere against the shipped law.
+	var clear := {radius_m = 0.5, temperature_k = 2000.0, soot = 0.0}
+	var new_a := await _rad_case(true, 1.0, clear, 30, 3, 0.0)
+	var old_a := await _rad_case(false, 1.0, clear, 30, 3, 0.0)
+	var csv := FileAccess.open(dir + "/rad_a.csv", FileAccess.WRITE)
+	csv.store_line("t_s,centre_new_k,centre_old_k")
+	var worst := 0.0
+	for i in mini(new_a.size(), old_a.size()):
+		var diff: float = absf(new_a[i].centre - old_a[i].centre) / old_a[i].centre
+		worst = maxf(worst, diff)
+		csv.store_line("%.4f,%.2f,%.2f" % [new_a[i].t, new_a[i].centre, old_a[i].centre])
+	csv.close()
+	print("BLAST_RADIATION a t=%.2f centre_new=%.1f centre_old=%.1f worst_diff=%.3f%%" % [
+		new_a[-1].t, new_a[-1].centre, old_a[-1].centre, 100.0 * worst])
+	_check(worst < 0.02 and old_a[-1].centre < 1900.0, "blast_radiation a: soot-free centre within 2 %% of the shipped law (%.3f %%)" % (100.0 * worst))
+
+	# b. clean air 1 m outside a hot sooty ball.
+	var ball := {radius_m = 1.5, temperature_k = 2400.0, soot = 0.9}
+	var run_b := await _rad_case(true, 1.0, ball, 60, 6, 0.0)
+	var air_max := 0.0
+	for row in run_b:
+		air_max = maxf(air_max, row.air_max - 300.0)
+	print("BLAST_RADIATION b air_1m_max_rise=%.3f K skin_end=%.0f" % [air_max, run_b[-1].skin])
+	_check(air_max < 5.0 and run_b[-1].skin < 1800.0, "blast_radiation b: clean air 1 m out stays within 5 K (%.3f K)" % air_max)
+
+	# c. sooty sphere: core against skin. d. G stays in its bounds.
+	var big := {radius_m = 3.0, temperature_k = 2400.0, soot = 0.9}
+	var run_c := await _rad_case(true, 1.0, big, 360, 6, 1000.0)
+	_rad_csv(dir + "/rad_c_new.csv", run_c)
+	var loss_new := _rad_core_loss("new", run_c)
+	# A converged 1D P-1 solve of this sphere loses 33 % at this cell size; without trapping it is 58 %.
+	_check(loss_new >= 0.0 and loss_new < 0.40, "blast_radiation c: core lost under 40 %% when the skin passed 1000 K (%.1f %%)" % (100.0 * loss_new))
+	for eps: float in [1.0, 3.5]:
+		var run_old := await _rad_case(false, eps, big, 360, 6, 1000.0)
+		_rad_csv(dir + "/rad_c_old_eps%.1f.csv" % eps, run_old)
+		var loss_old := _rad_core_loss("old eps=%.1f" % eps, run_old)
+		_check(loss_old > 0.40, "blast_radiation c: the old cooling fails the core criterion (%.1f %%)" % (100.0 * loss_old))
+	var bad := 0
+	var g_lo := INF
+	var g_hi := 0.0
+	for run: Array in [new_a, run_b, run_c]:
+		for row in run:
+			bad += int(row.bad)
+			g_lo = minf(g_lo, row.g_min)
+			g_hi = maxf(g_hi, row.g_max)
+	var ambient_g := 4.0 * FireGpuSolver.SIGMA_SB * pow(300.0, 4.0)
+	var top_g := 4.0 * FireGpuSolver.SIGMA_SB * pow(2400.0, 4.0)
+	print("BLAST_RADIATION d g_min=%.1f g_max=%.1f bounds=[%.1f, %.1f] nonfinite=%d" % [g_lo, g_hi, ambient_g, top_g, bad])
+	_check(bad == 0 and g_lo >= ambient_g * 0.9999 and g_hi <= top_g * 1.0001, "blast_radiation d: G finite and within [ambient, max emission]")
+	_finish("blast_radiation")
+
+
+## Core loss share at the first sample whose skin is under 1000 K, -1 when the skin never gets there.
+func _rad_core_loss(label: String, rows: Array) -> float:
+	for row in rows:
+		if row.skin < 1000.0:
+			var loss := 1.0 - float(row.centre) / 2400.0
+			print("BLAST_RADIATION c %s skin<1000 at t=%.2f skin=%.0f core=%.0f loss=%.1f%%" % [label, row.t, row.skin, row.centre, 100.0 * loss])
+			return loss
+	print("BLAST_RADIATION c %s skin never under 1000: skin=%.0f core=%.0f t=%.2f" % [label, rows[-1].skin, rows[-1].centre, rows[-1].t])
+	return -1.0
+
+
+func _rad_csv(path: String, rows: Array) -> void:
+	var csv := FileAccess.open(path, FileAccess.WRITE)
+	csv.store_line("t_s,centre_k,skin_k,half_radius_k,air_1m_max_k,g_min,g_max")
+	for row in rows:
+		csv.store_line("%.4f,%.1f,%.1f,%.1f,%.2f,%.1f,%.1f" % [row.t, row.centre, row.skin, row.half, row.air_max, row.g_min, row.g_max])
+	csv.close()
+
+
+## One solver, one sphere, [param samples] samples of [param steps] substeps; stops early once the skin is under [param stop_skin_k].
+func _rad_case(blast: bool, emissivity: float, sphere: Dictionary, samples: int, steps: int, stop_skin_k: float) -> Array:
+	var solver := FireGpuSolver.new()
+	solver.blast_enabled = blast
+	solver.cell_size = RAD_CELL_M
+	solver.set_simulation_hz(RAD_HZ)
+	solver.radiation_coefficient = emissivity
+	solver.blast_soot_absorption_per_m = RAD_SOOT_ABSORPTION_PER_M
+	RenderingServer.call_on_render_thread(solver.init_render)
+	var deadline := Time.get_ticks_msec() + 60000
+	while not solver.initialized and Time.get_ticks_msec() < deadline:
+		await process_frame
+	var rows: Array = []
+	if not solver.initialized:
+		_check(false, "blast_radiation: solver not initialized")
+		return rows
+	var state := {}
+	var out := {}
+	RenderingServer.call_on_render_thread(_rad_setup.bind(solver, sphere, state, out))
+	await _fire_parity_wait(out, 60000)
+	for i in samples:
+		var sample := {}
+		RenderingServer.call_on_render_thread(_rad_step.bind(solver, sphere, state, steps, sample))
+		if not await _fire_parity_wait(sample, 60000):
+			_check(false, "blast_radiation: readback timed out")
+			break
+		sample.t = float((i + 1) * steps) / RAD_HZ
+		rows.append(sample)
+		if stop_skin_k > 0.0 and sample.skin < stop_skin_k:
+			break
+		await process_frame
+	var freed := {}
+	RenderingServer.call_on_render_thread(func():
+		solver.free_render()
+		freed["done"] = true)
+	await _fire_parity_wait(freed, 10000)
+	return rows
+
+
+func _rad_setup(solver: FireGpuSolver, sphere: Dictionary, state: Dictionary, out: Dictionary) -> void:
+	var rd: RenderingDevice = solver._rd
+	var pool: FireTilePool = solver._pool
+	# One topology pass: the bootstrap leaves the active list the stages are dispatched over empty.
+	solver.prepare_topology_render()
+	var indir := rd.texture_get_data(pool._tex["indir"], 0).to_int32_array()
+	var cells := pool.atlas_cells()
+	var dims := solver.sim_dims()
+	var h := solver.cell_size
+	var half := Vector3(dims.x, 0.0, dims.z) * h * 0.5
+	var ambient_g := 4.0 * FireGpuSolver.SIGMA_SB * pow(300.0, 4.0)
+	var scal := PackedFloat32Array()
+	var scal2 := PackedFloat32Array()
+	var incident := PackedFloat32Array()
+	var total := cells.x * cells.y * cells.z
+	scal.resize(total * 4)
+	scal2.resize(total * 4)
+	incident.resize(total)
+	incident.fill(ambient_g)
+	for i in total:
+		scal[i * 4] = 300.0
+		scal[i * 4 + 2] = FireGpuSolver.Y_O2_AIR
+	var centre_idx := -1
+	var centre_d := INF
+	var skin := PackedInt32Array()
+	var half_shell := PackedInt32Array()
+	var air := PackedInt32Array()
+	var all := PackedInt32Array()
+	var radius: float = sphere.radius_m
+	for vti in indir.size():
+		if indir[vti] < 0:
+			continue
+		var vt := FireTilePool.vt_of(vti)
+		var origin := pool.atlas_origin(indir[vti])
+		for lz in FireTilePool.TILE:
+			for ly in FireTilePool.TILE:
+				for lx in FireTilePool.TILE:
+					var idx := ((origin.z + lz) * cells.y + origin.y + ly) * cells.x + origin.x + lx
+					var p := (Vector3(vt * FireTilePool.TILE + Vector3i(lx, ly, lz)) + Vector3.ONE * 0.5) * h - half
+					var d := p.distance_to(RAD_CENTRE)
+					all.append(idx)
+					if d < centre_d:
+						centre_d = d
+						centre_idx = idx
+					if d <= radius:
+						scal[idx * 4] = sphere.temperature_k
+						scal2[idx * 4 + 1] = sphere.soot
+						# What fire_inject seeds.
+						if solver.blast_enabled:
+							incident[idx] = maxf(ambient_g, minf(sphere.soot, 1.0) * 4.0 * FireGpuSolver.SIGMA_SB * pow(sphere.temperature_k, 4.0))
+						if d > radius - h:
+							skin.append(idx)
+						elif absf(d - 0.5 * radius) < 0.5 * h:
+							half_shell.append(idx)
+					elif absf(d - (radius + 1.0)) < 0.5 * h:
+						air.append(idx)
+	var suffix := "_a" if solver._parity == 0 else "_b"
+	rd.texture_update(solver._tex["scal" + suffix], 0, scal.to_byte_array())
+	rd.texture_update(solver._tex["scal2" + suffix], 0, scal2.to_byte_array())
+	if solver.blast_enabled:
+		rd.texture_update(solver._tex["rad_g"], 0, incident.to_byte_array())
+	state.merge({centre = centre_idx, skin = skin, half = half_shell, air = air, all = all})
+	out["done"] = true
+
+
+func _rad_step(solver: FireGpuSolver, sphere: Dictionary, state: Dictionary, steps: int, out: Dictionary) -> void:
+	var rd: RenderingDevice = solver._rd
+	solver._upload_config()
+	var cl := rd.compute_list_begin()
+	var pc := solver._push_constant(0, Vector3.ZERO, 1.0, 0.0)
+	for i in steps:
+		if solver.blast_enabled:
+			solver._dispatch_radiation(cl, solver._parity, pc)
+		solver._dispatch(cl, "diffusion", solver._parity, pc)
+		solver._parity = 1 - solver._parity
+	rd.compute_list_end()
+	var suffix := "_a" if solver._parity == 0 else "_b"
+	var scal := rd.texture_get_data(solver._tex["scal" + suffix], 0).to_float32_array()
+	var bad := 0
+	var g_min := INF
+	var g_max := 0.0
+	if solver.blast_enabled:
+		var incident := rd.texture_get_data(solver._tex["rad_g"], 0).to_float32_array()
+		for idx: int in state.all:
+			if not is_finite(incident[idx]) or not is_finite(scal[idx * 4]):
+				bad += 1
+				continue
+			g_min = minf(g_min, incident[idx])
+			g_max = maxf(g_max, incident[idx])
+	out.bad = bad
+	out.g_min = g_min
+	out.g_max = g_max
+	out.centre = scal[state.centre * 4]
+	for key: String in ["skin", "half", "air"]:
+		var sum := 0.0
+		var top := 0.0
+		for idx: int in state[key]:
+			sum += scal[idx * 4]
+			top = maxf(top, scal[idx * 4])
+		out[key] = sum / maxf(float(state[key].size()), 1.0)
+		out[key + "_max"] = top
+	out["done"] = true
+
+
 # fire_slab
 const FIRE_SLAB_INCLUDE := "res://shaders/fire/fire_volume.gdshaderinc"
 const SLAB_CELL_M := 0.15

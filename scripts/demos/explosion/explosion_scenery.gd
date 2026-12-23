@@ -27,14 +27,13 @@ const NIGHT_GRAIN_COLORS: Array[Color] = [Color(0.22, 0.205, 0.185, 0.5), Color(
 const NIGHT_FOG_BEGIN_M := 100.0
 ## Night smoke is lit by a faint ambient that scales with its albedo.
 const NIGHT_AMBIENT_GAIN := 0.387
-const SMOKE_ABSORPTION_PER_M := 4.5
 ## Scales the sun and the sky fill; the fill is a quarter of the sun's strength at most.
 const SUN_GAIN := 0.87
 const SKY_GAIN := 0.042
 const SUN_SHADOW_TAPS := 6
 ## Light energy per watt radiated: the range scenes, and the kilometre scene above NUKE_METRIC_SCALE.
-const LIGHT_ENERGY_PER_W := 2.6e-7
-const NUKE_LIGHT_ENERGY_PER_W := 1.47e-11
+const LIGHT_ENERGY_PER_W := 2.49e-7
+const NUKE_LIGHT_ENERGY_PER_W := 2.21e-11
 const NUKE_METRIC_SCALE := 10.0
 const SUN_SHADOW_LENGTH_M := 16.0
 ## Taps at mid-step: a blue-noise offset prints a 1 px stipple into the sunlit smoke.
@@ -207,7 +206,7 @@ func smoke_lighting(albedo: Vector3) -> Dictionary:
 	if _index != ExplosionMenu.SCENE_MUSHROOM:
 		return {sun_rgb = Vector3.ZERO, sun_shadow_taps = 0,
 			smoke_ambient_rgb = albedo * NIGHT_AMBIENT_GAIN, smoke_albedo = albedo}
-	var per_m := SMOKE_ABSORPTION_PER_M / _metric_scale
+	var per_m := config_for(_index).soot_absorption_per_m
 	var sun_color := Vector3(sun.light_color.r, sun.light_color.g, sun.light_color.b)
 	var sky := world_env.environment.ambient_light_color
 	var sky_rgb := Vector3(sky.r, sky.g, sky.b) * world_env.environment.ambient_light_energy
@@ -229,7 +228,7 @@ static func scale_volume(presentation: FirePresentation, metric_scale: float, co
 	var values := {
 		max_distance = 80.0 * metric_scale, smoke_light_range = 8.0 * metric_scale,
 		noise_scale = 0.35 / metric_scale, emission_strength = 12.0,
-		flame_absorption = 1.0 / metric_scale, smoke_absorption = SMOKE_ABSORPTION_PER_M / metric_scale,
+		flame_absorption = 1.0 / metric_scale, smoke_absorption = config.soot_absorption_per_m,
 		steam_strength = 6.0 / metric_scale, steam_absorption = 4.0 / metric_scale,
 		march_step = 1.5 if coarse else 0.75, march_budget = 512 if coarse else 320,
 		external_scene_depth = false, scene_distance_tex = null,

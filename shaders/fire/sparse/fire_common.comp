@@ -79,6 +79,11 @@ layout(rgba16f, set = 0, binding = 38) uniform restrict image3D rest1_out;
 layout(rgba16f, set = 0, binding = 39) uniform restrict image3D rest2_out;
 #endif
 
+#ifdef FIRE_BLAST
+// Incident radiation G [W/m^2] of the P-1 model (fire_radiation), warm started across substeps.
+layout(r32f, set = 0, binding = 40) uniform restrict image3D rad_g;
+#endif
+
 layout(std430, set = 0, binding = 11) restrict buffer Stats {
 	uint data[];
 }
@@ -440,6 +445,21 @@ DEF_STORE1(store_w_fwd, w_fwd)
 DEF_STORE1(store_w_dst, w_dst)
 
 DEF_STORE1(store_activity, activity_tex)
+
+#ifdef FIRE_BLAST
+// 4 sigma T^4: the emission term, and the incident radiation in equilibrium with T.
+float black_body(float t) {
+	float t2 = t * t;
+	return 4.0 * SIGMA_SB * t2 * t2;
+}
+
+// A miss reads ambient radiation, not 0: the resident set's surface is an open boundary.
+float load_rad_g(ivec3 c) {
+	ivec3 t_ = field_texel(c);
+	return (t_.x < 0) ? black_body(cfg.thermo.x) : imageLoad(rad_g, t_).r;
+}
+DEF_STORE1(store_rad_g, rad_g)
+#endif
 
 ivec3 grid_max() {
 	return params.dims.xyz - ivec3(1);
@@ -905,6 +925,17 @@ float mixture_cp(vec4 s, vec4 s2) {
 			+ nitrogen_fraction(s, s2) * cp_n2(t) / cfg.molar.w,
 		1.0);
 }
+
+#ifdef FIRE_BLAST
+// Absorption [1/m] of the soot and of the gas (NON-PAPER: eps rho / 4).
+float soot_absorption(vec4 s2) {
+	return cfg.radiation_blast.x * clamp(s2.y, 0.0, 1.0);
+}
+
+float gas_absorption(vec4 s, vec4 s2) {
+	return 0.25 * cfg.thermo.y * gas_density(s, s2);
+}
+#endif
 
 // Scalar variant of SAMPLE_TRI for the face textures. They each have their own
 // extent, so the clamp bound is passed in rather than taken from grid_max().

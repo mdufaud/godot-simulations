@@ -64,6 +64,7 @@ PROBE_TABLE=(
 	"explosion_faces|600|^TEST PASS explosion_faces |SAMESPOT AUDIT "
 	"explosion_k1_shots|300|^K1 SHOTS DONE|K1 "
 	"explosion_leak|300|^LEAK DONE|LEAK "
+	"blast_radiation|600|^TEST PASS blast_radiation$|BLAST_RADIATION "
 	"explosion_light|600|^TEST PASS explosion_light$|EXPLOSION LIGHT "
 	"fire_blast|300|^TEST PASS fire_blast$|FIRE_BLAST "
 	"fire_slab|120|^TEST PASS fire_slab$|FIRE_SLAB "

@@ -29,8 +29,10 @@ const VORTICITY_RAMP_S := 0.3
 @export_range(1.0, 1000.0, 0.5) var tile_keep_scale := 1.0
 ## Dimensionless confinement applied outside the source spheres of running pulses only; inside them it is off, at 8 it carves terraces into the fireball.
 @export_range(0.0, 50.0, 0.1) var vorticity_strength := 0.0
-## Fire-X Tab. 3 radiative loss; higher cools the fireball into smoke sooner.
-@export_range(0.0, 6.0, 0.1) var radiation_coefficient := 1.0
+## Emissivity factor of the gas absorption eps rho / 4 of the P-1 radiation: 1 / metric scale, so coarse cells keep their optical depth.
+@export_range(0.0, 1.0, 0.001) var radiation_coefficient := 1.0
+## Absorption of soot at mass fraction 1, per real metre; the renderer and the radiation model both read it.
+@export_range(0.001, 20.0, 0.001) var soot_absorption_per_m := 4.5
 ## Soot mass fraction that keeps a tile resident, times tile_keep_scale; the render draws no soot below that bar.
 @export_range(0.00001, 0.01, 0.00001) var soot_keep_fraction := 0.001
 ## Half-life of the soot in cells cooler than 500 K with a free tile pool; the smoke thins out in proportion and the render draws none below the tile keep bar.

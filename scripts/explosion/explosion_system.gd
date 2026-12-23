@@ -68,6 +68,7 @@ func start() -> void:
 	solver.blast_turbulence_octaves = config.turbulence_octaves()
 	solver.blast_rest_period_s = config.billow.reset_s if config.billow.rest_active() else 0.0
 	solver.radiation_coefficient = config.radiation_coefficient
+	solver.blast_soot_absorption_per_m = config.soot_absorption_per_m
 	solver.blast_soot_half_life_s = config.soot_half_life_s
 	solver.blast_pressed_soot_half_life_s = config.pressed_soot_half_life_s
 	solver.blast_soot_keep = config.soot_keep_fraction

@@ -29,6 +29,10 @@ const REST_KEYS := ["rest1_a", "rest1_b", "rest2_a", "rest2_b", "rest1_out", "re
 ## reads them. Dispatched over the pool's new-tile list, not the
 ## active list, so it never appears in the substep loop.
 const CLEAR_STAGE := "clear"
+## P-1 radiation (FIRE_BLAST only): coefficients, then the incident radiation passes, ahead of diffusion.
+const RADIATION_STAGES: Array[String] = ["rad_coeff", "radiation"]
+## Even, so the incident radiation ends in its own texture.
+const RADIATION_PASSES := 4
 ## The coarse level of the pressure solve, one unknown per tile.
 ## restrict and prolong run one workgroup per tile like everything else; the solve
 ## between them is the one dispatch of the whole solver that is a single
@@ -84,7 +88,8 @@ const STAT_SENSOR := STATS_WORDS
 ## Radiated power and its x, y, z moments, past STATS_WORDS for the same reason.
 const STAT_POWER := STATS_WORDS + 1
 const STATS_BUFFER_WORDS := STATS_WORDS + 5
-## Fixed point of those words, per cell radiating as much as CO2 at the temperature clamp: 4096 full tiles stay under
+## Fixed point of those words, per cell radiating as much as CO2 at the temperature clamp (under FIRE_BLAST, per cell
+## of the reference absorption at that clamp): 4096 full tiles stay under
 ## 2^31 in the power word, in the signed x and z moments (cells off the domain centre) and in the y moment.
 const RADIATION_POWER_SCALE := 1024.0
 const RADIATION_SIDE_MOMENT_SCALE := 1.0
@@ -119,6 +124,7 @@ const STAT_MASS_SCALE := 1e9
 ##   turbulence curl-noise wavelength [m], band low [K], band high [K], evolution time [s]
 ##   turbulence2 curl-noise octave count (2 adds the lambda / 2 octave)
 ##   sensor     flame sensor sphere: pos.xyz, radius [m] (radius 0 = off)
+##   radiation_blast  soot absorption [1/m], absorption the radiated power words are normalised by [1/m]
 ##   diag       flags (bit0 counters, bit1 Cp probe), probe T [K],
 ##              Eq. 27 evaporation Cp A/B (0 gas [shipped], 1 liquid),
 ##              droplet h model (0 constant [shipped], 1 Ranz-Marshall)
@@ -134,7 +140,7 @@ const CONFIG_LAYOUT := [
 	["blast", MAX_BLASTS], ["blast_rate", MAX_BLASTS], ["explosion", 1],
 	["turbulence", 1], ["turbulence2", 1], ["blast_carry", MAX_BLASTS], ["blast_soot", 1],
 	["blast_relief", 1], ["lid", 1], ["afterwind", 2], ["blast_ring", MAX_BLASTS],
-	["sensor", 1],
+	["sensor", 1], ["radiation_blast", 1],
 ]
 
 enum { EVENT_FUEL = 1, EVENT_IGNITE = 2, EVENT_WATER = 3, EVENT_SMOTHER = 4,
@@ -469,6 +475,8 @@ var blast_soot_keep := 1e-3
 var blast_soot_half_life_s := 0.0
 ## Same, once no tile slot is free.
 var blast_pressed_soot_half_life_s := 0.0
+## Absorption of soot at mass fraction 1 [1/m] in the P-1 radiation (FIRE_BLAST only).
+var blast_soot_absorption_per_m := 0.0
 ## Upward-velocity damping layer (FIRE_BLAST only): world height the ramp starts at, its thickness, full rate [1/s]; 0 rate = off.
 var blast_lid_base_m := 0.0
 var blast_lid_thickness_m := 1.0
@@ -787,8 +795,16 @@ func clear_torch() -> void:
 	_torch_mutex.unlock()
 
 
-## Watts radiated by the gas above the Draper point, by the law of fire_diffusion.comp.
+## Absorption a radiating cell is normalised by under FIRE_BLAST: full soot plus gas at 1 kg/m^3, above any gas past the Draper point.
+func _radiation_reference_absorption() -> float:
+	return maxf(blast_soot_absorption_per_m + 0.25 * radiation_coefficient, 1e-6)
+
+
+## Watts radiated by the gas above the Draper point, by the law of fire_diffusion.comp; under FIRE_BLAST the net power leaving it.
 func _radiated_power_w(s: PackedInt64Array) -> float:
+	if blast_enabled:
+		return float(s[STAT_POWER]) / RADIATION_POWER_SCALE * _radiation_reference_absorption() * 4.0 * SIGMA_SB \
+			* pow(temperature_clamp, 4.0) * pow(cell_size, 3.0)
 	var reference_density := P_AMBIENT * M_CO2 / (R_GAS * temperature_clamp)
 	return float(s[STAT_POWER]) / RADIATION_POWER_SCALE * radiation_coefficient * SIGMA_SB \
 		* reference_density * pow(temperature_clamp, 4.0) * pow(cell_size, 3.0)
@@ -1045,6 +1061,8 @@ func init_render() -> void:
 	_stages = STAGES.duplicate()
 	_stages.append(CLEAR_STAGE)
 	_stages.append_array(COARSE_STAGES)
+	if blast_enabled:
+		_stages.append_array(RADIATION_STAGES)
 
 	var common := FileAccess.get_file_as_string(SHADER_DIR + "fire_common.comp")
 	for stage in _stages:
@@ -1279,6 +1297,10 @@ func _create_textures() -> void:
 	_tex["display_prev"] = _rd.texture_create(
 		_make_format(_display_format, usage, dims),
 		RDTextureView.new(), [])
+	if blast_enabled:
+		_tex["rad_g"] = _rd.texture_create(
+			_make_format(RenderingDevice.DATA_FORMAT_R32_SFLOAT, usage, dims),
+			RDTextureView.new(), [])
 	if _rest_built:
 		for key in REST_KEYS:
 			_tex[key] = _rd.texture_create(
@@ -1361,6 +1383,9 @@ func clear_fields() -> void:
 		_rd.texture_clear(_tex[key], air, 0, 1, 0, 1)
 	for key in _zeroed_keys():
 		_rd.texture_clear(_tex[key], Color(0, 0, 0, 0), 0, 1, 0, 1)
+	if blast_enabled:
+		var incident := 4.0 * SIGMA_SB * pow(ambient_temperature, 4.0)
+		_rd.texture_clear(_tex["rad_g"], Color(incident, 0.0, 0.0, 0.0), 0, 1, 0, 1)
 	_parity = 0
 	_simulation_step = 0
 	_rest_steps = 0
@@ -1424,6 +1449,8 @@ func _build_uniform_sets() -> void:
 	}
 	fields[27] = "activity"
 	fields[29] = "visual_activity"
+	if blast_enabled:
+		fields[40] = "rad_g"
 	if _rest_built:
 		for i in REST_KEYS.size():
 			fields[34 + i] = REST_KEYS[i]
@@ -1433,6 +1460,11 @@ func _build_uniform_sets() -> void:
 
 	var pressure_flipped := fields.duplicate()
 	_swap_binding(pressure_flipped, 7, 8)
+
+	# The radiation passes ping-pong the incident radiation with the divergence, free until fire_divergence.
+	var radiation_flipped := fields.duplicate()
+	if blast_enabled:
+		_swap_binding(radiation_flipped, 9, 40)
 
 	# The indirection volume and the tile lists are the same for every stage and
 	# every variant: only the fields ping-pong.
@@ -1446,6 +1478,8 @@ func _build_uniform_sets() -> void:
 	for stage in _stages:
 		var variants := [fields, pressure_flipped] if stage == "pressure" \
 			else [fields, fields_flipped]
+		if stage == "radiation":
+			variants = [fields, radiation_flipped]
 		if _rest_built and stage == "display":
 			# Variant = field parity + 2 * rest parity: the rest pair flips every substep
 			# while the field parity returns to its start after the two flips of one.
@@ -1687,6 +1721,8 @@ func _substep(cl: int, liquid_active: bool) -> void:
 	# same work with one launch and one barrier fewer. strain always runs (writes
 	# ~0 when Cs = 0) so a live Cs change never leaves stale nu_t behind.
 	_dispatch(cl, "comb_strain", p, pc)
+	if blast_enabled:
+		_dispatch_radiation(cl, p, pc)
 	# 20. Diffusion + thermal radiation. A stencil, and it swaps parity.
 	_dispatch(cl, "diffusion", p, pc)
 	p = 1 - p
@@ -1731,6 +1767,13 @@ func _substep(cl: int, liquid_active: bool) -> void:
 
 	_parity = p
 	_simulation_step += 1
+
+
+## Absorption coefficients of the current scalars, then the incident radiation (NON-PAPER P-1, Nielsen 2019).
+func _dispatch_radiation(cl: int, p: int, pc: PackedByteArray) -> void:
+	_dispatch(cl, "rad_coeff", p, pc)
+	for i in RADIATION_PASSES:
+		_dispatch(cl, "radiation", i & 1, pc, i == 0)
 
 
 ## Display push constant with the rest state, empty when the lattices are off. Switching
@@ -2004,6 +2047,7 @@ func _upload_config() -> void:
 		_put_config(v, "lid", [blast_lid_base_m, blast_lid_thickness_m, blast_lid_damping_per_s, 0.0])
 		_put_vec4s(v, "afterwind", _afterwind)
 		_blast_mutex.unlock()
+		_put_config(v, "radiation_blast", [blast_soot_absorption_per_m, _radiation_reference_absorption(), 0.0, 0.0])
 
 	_put_config(v, "sensor", [flame_sensor_position.x, flame_sensor_position.y,
 		flame_sensor_position.z, flame_sensor_radius_m])
