@@ -31,10 +31,27 @@ static var _ring_material: ShaderMaterial
 
 
 var system: ExplosionSystem
+var fragments := ExplosionFragments.new()
 var _scenery: ExplosionScenery
 var _hearth: OmniLight3D
 var _screen_flash: ColorRect
 var _screen_flash_tween: Tween
+
+
+func _init() -> void:
+	add_child(fragments)
+
+
+## Dresses a thrown ball; its fire burns in the running solver.
+func dress(ball: RigidBody3D, preset: ProjectilePreset) -> void:
+	ExplosionFireball.attach(ball, preset, system)
+
+
+## Detonates [param charge]; [param burning] also throws the burning fragments of a fireball that arrived at [param arrival_velocity].
+func detonate(origin: Vector3, charge: ExplosionCharge, arrival_velocity: Vector3, burning: bool) -> void:
+	system.detonate(origin, charge, arrival_velocity)
+	if burning:
+		fragments.burst(system, origin, arrival_velocity, _scenery.ground_height_m())
 
 
 ## Wires the effects to [param source]; [param hearth] is the light that follows each detonation.
@@ -58,8 +75,10 @@ func clear() -> void:
 		_screen_flash_tween.kill()
 	_screen_flash_tween = null
 	_screen_flash = null
+	fragments.clear()
 	for child in get_children():
-		child.queue_free()
+		if child != fragments:
+			child.queue_free()
 
 
 func _flash(origin: Vector3, charge: ExplosionCharge) -> void:

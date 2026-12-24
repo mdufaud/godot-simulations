@@ -48,7 +48,7 @@ const SUN_ELEVATION_DEG := 35.0
 ## Per scene: orbit camera target, distance range, pitch, fov, far plane, then the wheel step and the move speed
 ## (metres): the mushroom's km scale needs them scaled with its distance, nothing else differs.
 const FRAMING := [
-	{target = Vector3(0.0, 2.5, 0.0), distance = 14.0, min_distance = 4.0, max_distance = 40.0,
+	{target = Vector3(0.0, 4.0, 0.0), distance = 16.0, min_distance = 4.0, max_distance = 40.0,
 		pitch = -10.0, fov = 60.0, far = 300.0, zoom_speed = 1.0, move_speed = 15.0},
 	{target = Vector3(0.0, 2.2, 0.0), distance = 15.0, min_distance = 4.0, max_distance = 40.0,
 		pitch = -22.0, fov = 60.0, far = 300.0, zoom_speed = 1.0, move_speed = 15.0},

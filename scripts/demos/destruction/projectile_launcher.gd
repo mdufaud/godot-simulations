@@ -22,6 +22,8 @@ var radius_scale := 1.0
 var power_scale := 1.0
 ## A ball that does not explode reports every body it touches, not only the first.
 var report_every_contact := false
+## Camera space: a non-zero offset moves the spawn point there and re-aims the flight at the same target point.
+var muzzle_offset_m := Vector3.ZERO
 ## Velocity a straight-flight projectile carried into the contact that last emitted [signal impact].
 var impact_velocity := Vector3.ZERO
 
@@ -45,14 +47,20 @@ func fire(screen_pos: Vector2) -> void:
 	var origin := camera.project_ray_origin(screen_pos)
 	var dir := camera.project_ray_normal(screen_pos)
 	var velocity_dir := dir
+	var spawn := origin + dir * 0.6
+	var target := origin + dir * STRAIGHT_RANGE_M
 	if preset.straight_flight and dir.y < -1e-4:
 		# The ball centre reaches the aimed ground point at the height where its surface touches the ground.
 		var t := (origin.y - preset.radius_m) / -dir.y
 		if t > 0.0:
-			velocity_dir = (origin + dir * t - (origin + dir * 0.6)).normalized()
+			target = origin + dir * t
+			velocity_dir = (target - spawn).normalized()
+	if muzzle_offset_m != Vector3.ZERO:
+		spawn = camera.global_transform * muzzle_offset_m
+		velocity_dir = (target - spawn).normalized()
 
 	var ball := RigidBody3D.new()
-	ball.position = origin + dir * 0.6
+	ball.position = spawn
 	ball.mass = preset.mass_kg
 	ball.continuous_cd = true
 	ball.contact_monitor = true
