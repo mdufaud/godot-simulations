@@ -44,7 +44,7 @@ func _ready() -> void:
 	if not _build_simulation(ExplosionScenery.config_for(0)):
 		return
 	_actions.shake.camera = camera
-	launcher = ExplosionActions.make_launcher(camera, projectile_root)
+	launcher = ExplosionActions.make_launcher(camera, projectile_root, _fx)
 	launcher.impact.connect(_on_impact)
 	set_scene(0)
 
@@ -123,7 +123,7 @@ func detonate_scene() -> void:
 			ExplosionScenery.POST_RING_M)
 		origin.y = _charge().radius_m
 		launcher.flash(origin)
-		explosion.detonate(origin, _charge())
+		_fx.detonate(origin, _charge(), Vector3.ZERO, true)
 
 
 func clear_smoke() -> void:
@@ -209,7 +209,7 @@ func _on_impact(origin: Vector3, _radius_m: float, _impulse: float) -> void:
 		return
 	var charge := _charge()
 	origin.y = maxf(origin.y, charge.radius_m)
-	explosion.detonate(origin, charge, launcher.impact_velocity)
+	_fx.detonate(origin, charge, launcher.impact_velocity, scene_index == ExplosionMenu.SCENE_RANGE)
 
 
 func capture_ready() -> bool:

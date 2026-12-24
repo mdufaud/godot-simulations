@@ -56,6 +56,7 @@ PROBE_TABLE=(
 	"explosion_yard_shots|200|^YARD SWEEP DONE|YARD SWEEP "
 	"explosion_yard_sweep|400|^YARD SWEEP DONE|YARD SWEEP |POOL "
 	"explosion_soak|900|^EXPLOSION SOAK DONE|EXPLOSION SOAK |POOL "
+	"explosion_trail|300|^TEST PASS explosion_trail$|EXPLOSION TRAIL "
 	"explosion_carry|300|^TEST PASS explosion_carry$|EXPLOSION CARRY "
 	"explosion_smoke|1500|^EXPLOSION SMOKE DONE|EXPLOSION SMOKE |POOL "
 	"explosion_perf|900|^PERF DONE|PERF "

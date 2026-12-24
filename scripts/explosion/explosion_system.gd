@@ -5,6 +5,7 @@ class_name ExplosionSystem extends Node3D
 ## the solver's blast table. A slot drives the solver for pulse_duration_s of
 ## simulated time with a linearly decaying rate, then frees. The host must assign
 ## [member config] before [method start] and draws the solver with its own presentation.
+## [method attach_source] holds a slot for a continuous charge that follows a node.
 ##
 ##     var system := ExplosionSystem.new()
 ##     system.config = preload("res://resources/explosion/presets/range.tres")
@@ -28,6 +29,8 @@ var charge_filter := Callable()
 
 const AFTERWIND_RAMP_IN_S := 1.5
 const AFTERWIND_CORE_M := 40.0
+## Slots followed sources never take: they stay free for detonations.
+const SOURCE_RESERVED_SLOTS := 2
 
 var _pending: Array[Dictionary] = []
 var _slots: Array[Dictionary] = []
@@ -271,6 +274,28 @@ func detonate(origin: Vector3, charge: ExplosionCharge, carry_velocity := Vector
 	_pending.append({origin = origin, charge = charge, carry_velocity = carry_velocity})
 
 
+## Runs the continuous [param charge] centred on [param node], wherever it goes, until the pulse ends, the node leaves or [method detach_source].
+## False, and nothing happens, when fewer than [constant SOURCE_RESERVED_SLOTS] slots would stay free for detonations.
+func attach_source(charge: ExplosionCharge, node: Node3D) -> bool:
+	if not _started or _slots.count({}) <= SOURCE_RESERVED_SLOTS:
+		return false
+	var error := refusal(charge)
+	if error == "" and (not charge.continuous or charge.has_front_ring() or charge.companion != null):
+		error = "a followed source needs a continuous charge without a front ring or companion"
+	if error != "":
+		push_error("Explosion source refused: %s" % error)
+		return false
+	_slots[_slots.find({})] = {origin = node.global_position, charge = charge, age = 0.0,
+		front = Vector2.ZERO, carry = Vector3.ZERO, node = node}
+	return true
+
+
+func detach_source(node: Node3D) -> void:
+	for i in _slots.size():
+		if _slots[i].has("node") and is_same(_slots[i].node, node):
+			_slots[i] = {}
+
+
 ## Detonates on a clean map: the gas, pulses and dust of the previous one go first. For a charge whose cloud fills the tile pool on its own.
 func detonate_alone(origin: Vector3, charge: ExplosionCharge) -> void:
 	if refusal(charge) == "":
@@ -377,8 +402,14 @@ func _upload_blasts(sim_dt: float) -> void:
 	rate.resize(_slots.size())
 	carry.resize(_slots.size())
 	ring.resize(_slots.size())
+	var sweep := PackedVector4Array()
+	sweep.resize(_slots.size())
 	for i in _slots.size():
 		if _slots[i].is_empty():
+			continue
+		var followed: bool = _slots[i].has("node")
+		if followed and (not is_instance_valid(_slots[i].node) or _slots[i].node.is_queued_for_deletion()):
+			_slots[i] = {}
 			continue
 		var charge: ExplosionCharge = _slots[i].charge
 		var origin: Vector3 = _slots[i].origin
@@ -390,6 +421,17 @@ func _upload_blasts(sim_dt: float) -> void:
 			impulse = Vector3.ZERO
 			source_rate = maxf(kernel_rate_per_s(charge, age, maxf(sim_dt, 1.0 / float(config.simulation_hz))), KERNEL_IDLE_RATE_PER_S)
 		var radius_m := kernel_radius_m(charge, age)
+		var wake := Vector3.ZERO
+		if followed:
+			# origin stays at the previous simulated frame while no time passes, so the sweep spans the skipped frames.
+			var at: Vector3 = (_slots[i].node as Node3D).global_position
+			var moved := origin - at
+			sweep[i] = Vector4(moved.x, moved.y, moved.z, 1.0)
+			if sim_dt > 0.0:
+				wake = -moved / sim_dt * charge.wake_fraction
+				_slots[i].origin = at
+			origin = at
+			radius_m *= lerpf(1.0, charge.end_radius_share, clampf(age / charge.pulse_duration_s, 0.0, 1.0))
 		var soot_fraction := charge.soot_fraction
 		var ring_reach_m := 0.0
 		ring[i] = Vector4(0.0, 0.0, 0.0, config.lobe_radius_share * charge.final_radius_m())
@@ -409,6 +451,8 @@ func _upload_blasts(sim_dt: float) -> void:
 			else:
 				source_rate = 0.0
 		table[i] = Vector4(origin.x, origin.y, origin.z, radius_m)
+		if followed:
+			impulse = wake
 		carry[i] = Vector4(impulse.x, impulse.y, impulse.z, 1.0 - charge.oxidizer_fraction)
 		var temperature_k := charge.temperature_k
 		if charge.onset_s > 0.0:
@@ -423,7 +467,7 @@ func _upload_blasts(sim_dt: float) -> void:
 		_slots[i].age = age + sim_dt
 		if age + sim_dt >= charge.pulse_duration_s:
 			_slots[i] = {}
-	solver.set_blasts(table, rate, carry, ring)
+	solver.set_blasts(table, rate, carry, ring, sweep)
 	_push_afterwind()
 	_ramp_vorticity(sim_dt)
 

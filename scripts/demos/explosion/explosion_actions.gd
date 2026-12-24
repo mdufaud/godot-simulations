@@ -9,6 +9,8 @@ const BARREL_HIT_TOLERANCE_M := 0.2
 ## Game seconds between two throws, and balls that may be flying at once: stops clicks stacking balls on one spot.
 const THROW_COOLDOWN_S := 0.15
 const MAX_BALLS_IN_FLIGHT := 16
+## Camera space: balls leave the caster's right hand.
+const THROW_HAND_M := Vector3(0.6, -0.5, -1.0)
 
 var paused := false
 var slow_index := 0
@@ -21,12 +23,13 @@ var _touches := {}
 var _cooldown_s := 0.0
 
 
-static func make_launcher(camera: Camera3D, container: Node3D) -> ProjectileLauncher:
+static func make_launcher(camera: Camera3D, container: Node3D, fx: ExplosionFx) -> ProjectileLauncher:
 	var launcher := ProjectileLauncher.new()
 	launcher.camera = camera
 	launcher.container = container
 	launcher.report_every_contact = true
-	launcher.fired.connect(ExplosionFireball.attach)
+	launcher.muzzle_offset_m = THROW_HAND_M
+	launcher.fired.connect(fx.dress)
 	return launcher
 
 

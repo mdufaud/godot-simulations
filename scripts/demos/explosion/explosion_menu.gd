@@ -9,6 +9,7 @@ const HINTS := [
 ]
 ## Per scene: whether a click and the Throw action launch a ball (the mushroom has one charge, Detonate).
 const THROW_ENABLED := [true, true, false]
+const SCENE_RANGE := 0
 const SCENE_BARRELS := 1
 const SCENE_MUSHROOM := 2
 const CHARGE_SCALE_MIN := 0.5
