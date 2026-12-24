@@ -8,6 +8,9 @@ const COLUMN_M := preload("flow_grid.gd").CELL_M
 const SPLASHES_PER_M := 9.0
 const MIST_PER_M := 4.0
 const MAX_PARTICLES := 110
+# How much larger the mist of a tall fall is, and the heights between which it grows.
+const TALL_PLUME := 2.6
+const TALL_M := Vector2(5.0, 30.0)
 
 
 static func build(parent: Node3D, falls: Array, bed: Callable, pattern: Texture2D) -> void:
@@ -37,7 +40,8 @@ static func _emitter(points: PackedVector3Array, length: float, fall: Dictionary
 	for point in points:
 		bounds = bounds.expand(point)
 	var splashes := ceili(length * SPLASHES_PER_M)
-	var mist := ceili(length * MIST_PER_M) if misty else 0
+	var plume := lerpf(1.0, TALL_PLUME, smoothstep(TALL_M.x, TALL_M.y, fall.drop_m))
+	var mist := ceili(length * MIST_PER_M * plume) if misty else 0
 	# Longer lines are thinned along their whole length.
 	var stride := ceili(float(points.size()) / MAX_POINTS)
 	var kept := PackedVector3Array()
@@ -49,6 +53,7 @@ static func _emitter(points: PackedVector3Array, length: float, fall: Dictionary
 	process.set_shader_parameter("point_count", kept.size())
 	process.set_shader_parameter("forward", Vector3(fall.direction.x, 0.0, fall.direction.y))
 	process.set_shader_parameter("strength", fall.strength)
+	process.set_shader_parameter("plume", plume)
 	process.set_shader_parameter("level", fall.level)
 	process.set_shader_parameter("splashes", ceili(MAX_PARTICLES * float(splashes) / maxi(splashes + mist, MAX_PARTICLES))
 			if splashes + mist > MAX_PARTICLES else splashes)
@@ -61,6 +66,6 @@ static func _emitter(points: PackedVector3Array, length: float, fall: Dictionary
 	particles.local_coords = false
 	particles.process_material = process
 	particles.draw_pass_1 = quad
-	particles.visibility_aabb = bounds.grow(3.0)
+	particles.visibility_aabb = bounds.grow(8.0)
 	particles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	return particles

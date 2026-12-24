@@ -2,7 +2,6 @@ extends RefCounted
 # The field of one discharge, per lattice point: current (RG), foam (B), surface offset in metres (A).
 
 const Reach := preload("flow_reach.gd")
-const Grid := preload("flow_grid.gd")
 const Rock := preload("flow_rock.gd")
 # A level no ground reaches.
 const DRY := -1000.0
@@ -14,44 +13,56 @@ const BANK_FALL_M := 0.045
 const FOAM_DECAY_S := 0.9
 const FOAM_STEP_S := 0.12
 const FOAM_STEPS := 50
-const JET_M_S := 0.9
 const JET_REACH_M := 2.2
+const SMALL_JET_M_S := 1.5
 const CREST_M := 0.06
-const STEEP_SLOPE := Vector2(0.08, 0.35)
 const STEEP_FOAM := 0.7
 const TONGUE_M := 1.5
 const ROLL_LENGTH_M := 1.6
+# What a rock does to the water around it is over within this many of its radii, and within these metres.
+const ROCK_REACH := 4.0
+const ROCK_REACH_M := 7.0
+const ROCK_LEE_M := 0.8
 const ROLL_HEIGHT_M := 0.05
 
+## Grades between which a slope turns to rapids.
+var steep_slope := Vector2(0.08, 0.35)
 var owner := PackedByteArray()
 var data := PackedFloat32Array()
 ## Level of the drawn water per point, a little into the banks, DRY where there is none.
 var levels := PackedFloat32Array()
 
 var _grid: RefCounted
+var _wanted := Rect2i()
 var _velocity := PackedVector2Array()
 var _source := PackedFloat32Array()
 # Where falling water strikes it is white whatever the discharge.
 var _struck := PackedFloat32Array()
+# What the rocks make, on a slope too.
+var _wake := PackedFloat32Array()
 var _offset := PackedFloat32Array()
 var _surface := PackedFloat32Array()
 var _past := PackedFloat32Array()
 var _steep := PackedFloat32Array()
 var _coords := PackedVector2Array()
 var _uneven := FastNoiseLite.new()
+# Whether anything makes foam at all.
+var _foaming := false
 
 
-## `landings` is [landing line, direction, boil height, owner id of the water struck]; `rocks` are
+## `landings` is [landing line, direction, boil height, owner id of the water struck, speed given to it]; `rocks` are
 ## hulls as flow_rock.gd takes them; `flowing` are the points of the falling water.
 func bake(grid: RefCounted, reaches: Array, rocks: Array[PackedVector3Array], landings: Array, foam_gain: float,
-		flowing: PackedVector3Array) -> void:
+		flowing: PackedVector3Array, wanted := Rect2i(), with_levels := true) -> void:
 	_grid = grid
+	_wanted = wanted if wanted.has_area() else Rect2i(Vector2i.ZERO, grid.size)
 	_uneven.frequency = 0.7
 	_claim(reaches)
 	for rock in rocks:
 		_part(rock)
 	for landing: Array in landings:
-		_land(landing[0], landing[1], landing[2], landing[3])
+		_land(landing[0], landing[1], landing[2], landing[3], landing[4])
+	_foaming = _source.count(0.0) < _source.size() or _wake.count(0.0) < _wake.size()
 	var rows := []
 	rows.resize(grid.size.y)
 	WorkerThreadPool.wait_for_group_task_completion(WorkerThreadPool.add_group_task(
@@ -59,6 +70,8 @@ func bake(grid: RefCounted, reaches: Array, rocks: Array[PackedVector3Array], la
 	data = PackedFloat32Array()
 	for row: PackedFloat32Array in rows:
 		data.append_array(row)
+	if not with_levels:
+		return
 	levels.resize(owner.size())
 	for i in owner.size():
 		levels[i] = _surface[i] if owner[i] > 0 else DRY
@@ -104,6 +117,7 @@ func _claim(reaches: Array) -> void:
 	_velocity.resize(count)
 	_source.resize(count)
 	_struck.resize(count)
+	_wake.resize(count)
 	_offset.resize(count)
 	_surface.resize(count)
 	_past.resize(count)
@@ -125,7 +139,7 @@ func _claim(reaches: Array) -> void:
 			_past[id] = past
 			_steep[id] = sheet.slope[n]
 			# White water on a slope drifts on into the pool below.
-			_source[id] = STEEP_FOAM * smoothstep(STEEP_SLOPE.x, STEEP_SLOPE.y, sheet.slope[n])
+			_source[id] = STEEP_FOAM * smoothstep(steep_slope.x, steep_slope.y, sheet.slope[n])
 			_coords[id] = Vector2(sheet.coords[n].x, sheet.coords[n].y)
 			if not reach.lips.is_empty() and past > -0.8:
 				var point: Vector2 = _grid.point_of(id)
@@ -140,8 +154,8 @@ static func crest(point: Vector2) -> float:
 
 
 func _around(bounds: Rect2) -> Array[int]:
-	var from := Vector2i(((bounds.position - _grid.origin) / Grid.CELL_M).floor()).clamp(Vector2i.ZERO, _grid.size - Vector2i.ONE)
-	var to := Vector2i(((bounds.end - _grid.origin) / Grid.CELL_M).ceil()).clamp(Vector2i.ZERO, _grid.size - Vector2i.ONE)
+	var from := Vector2i(((bounds.position - _grid.origin) / _grid.cell_m).floor()).clamp(Vector2i.ZERO, _grid.size - Vector2i.ONE)
+	var to := Vector2i(((bounds.end - _grid.origin) / _grid.cell_m).ceil()).clamp(Vector2i.ZERO, _grid.size - Vector2i.ONE)
 	var out: Array[int] = []
 	for y in range(from.y, to.y + 1):
 		for x in range(from.x, to.x + 1):
@@ -179,7 +193,9 @@ func _part(rock: PackedVector3Array) -> void:
 		bounds = bounds.expand(Vector2(point.dot(direction), point.dot(side)))
 	var middle := bounds.get_center()
 	var half := maxf(bounds.size.y * 0.5, 0.1)
-	for id in _around(Rect2(centre, Vector2.ZERO).grow(ball.z * 4.0 + 0.7)):
+	var short := minf(half, ROCK_LEE_M)
+	var reach_m := minf(ball.z * ROCK_REACH + 0.7, ROCK_REACH_M)
+	for id in _around(Rect2(centre, Vector2.ZERO).grow(reach_m)):
 		var at: Vector2 = _grid.point_of(id)
 		var along := at.dot(direction) - middle.x
 		var across := absf(at.dot(side) - middle.y)
@@ -190,7 +206,8 @@ func _part(rock: PackedVector3Array) -> void:
 		var facing := -normal.dot(direction)
 		var sunk := _surface[id] - ball.w
 		var emerged := 1.0 - smoothstep(0.02, 0.25, sunk)
-		var fade := smoothstep(0.1, 0.8, -_past[id])
+		var ending := 1.0 - smoothstep(0.7, 1.0, at.distance_to(centre) / reach_m)
+		var fade := smoothstep(0.1, 0.8, -_past[id]) * ending
 		var bow := 0.10 * exp(-pow((out.z - 0.1) / 0.35, 2.0)) * smoothstep(-0.2, 1.0, facing)
 		var arm := across - half * 0.8 - maxf(along, 0.0) * 0.45
 		var wake := 0.05 * exp(-pow(arm / 0.35, 2.0) - maxf(along, 0.0) / (1.5 * half)) \
@@ -198,19 +215,21 @@ func _part(rock: PackedVector3Array) -> void:
 		var pillow := 0.06 * exp(-maxf(sunk, 0.0) / 0.35 - pow(maxf(out.z, 0.0) / 0.4, 2.0)) * smoothstep(0.0, 0.1, sunk)
 		_offset[id] += speed * fade * ((bow + wake) * emerged + pillow)
 		var rim := exp(-pow(out.z / 0.2, 2.0))
-		_source[id] = maxf(_source[id], rim * clampf(facing * 0.9 + 0.2, 0.0, 0.6) * clampf(speed - 0.15, 0.0, 1.0) * emerged)
+		_wake[id] = maxf(_wake[id], rim * clampf(facing * 0.9 + 0.2, 0.0, 0.6) * clampf(speed - 0.15, 0.0, 1.0) * emerged)
 		# Fast water breaks behind what stands in it: thick against it, then torn between the two seams of its wake.
-		var behind := maxf(along / half, 0.0)
+		# Behind a wide one no farther than behind a man-sized one, from its downstream side on.
+		var rear := (along - half + short) / short
+		var behind := maxf(rear, 0.0)
 		var beside := across / half / (1.0 + 0.15 * behind)
-		var lee := smoothstep(-0.3, 0.5, along / half) * exp(-behind / 2.6) * (1.0 - smoothstep(0.85, 1.45, beside)) \
+		var lee := smoothstep(-0.3, 0.5, rear) * exp(-behind / 2.6) * (1.0 - smoothstep(0.85, 1.45, beside)) \
 				* (0.62 + 0.38 * exp(-pow((beside - 1.0) / 0.25, 2.0)))
-		_source[id] = maxf(_source[id], lee * clampf((speed - 0.6) / 0.9, 0.0, 1.0) * (1.0 - smoothstep(0.05, 0.5, sunk)))
+		_wake[id] = maxf(_wake[id], lee * ending * clampf((speed - 0.6) / 0.9, 0.0, 1.0) * (1.0 - smoothstep(0.05, 0.5, sunk)))
 		var parted := (1.0 - smoothstep(0.0, half * 1.2, out.z)) * emerged
 		_velocity[id] -= normal * minf(_velocity[id].dot(normal), 0.0) * parted
 
 
-# A landing line foams, boils and pushes the water away downstream.
-func _land(line: PackedVector2Array, direction: Vector2, boil_m: float, struck: int) -> void:
+# A landing line foams, boils and pushes the water away downstream, the farther the harder it falls.
+func _land(line: PackedVector2Array, direction: Vector2, boil_m: float, struck: int, jet_m_s: float) -> void:
 	var coarse := PackedVector2Array()
 	for k in range(0, line.size() - 1, 4):
 		coarse.append(line[k])
@@ -218,7 +237,8 @@ func _land(line: PackedVector2Array, direction: Vector2, boil_m: float, struck: 
 	var bounds := Rect2(line[0], Vector2.ZERO)
 	for point in coarse:
 		bounds = bounds.expand(point)
-	for id in _around(bounds.grow(JET_REACH_M * 1.5)):
+	var spread := maxf(jet_m_s / SMALL_JET_M_S, 1.0)
+	for id in _around(bounds.grow(JET_REACH_M * 1.5 * spread)):
 		if owner[id] != struck:
 			continue
 		var point: Vector2 = _grid.point_of(id)
@@ -227,15 +247,17 @@ func _land(line: PackedVector2Array, direction: Vector2, boil_m: float, struck: 
 			var on := Geometry2D.get_closest_point_to_segment(point, coarse[k], coarse[k + 1])
 			if point.distance_squared_to(on) < point.distance_squared_to(nearest):
 				nearest = on
-		var distance := point.distance_to(nearest)
+		var distance := point.distance_to(nearest) / spread
 		var ragged := 1.0 + 0.45 * sin(point.x * 6.1 + point.y * 2.7) * sin(point.y * 5.3 - point.x * 1.9)
 		_source[id] = maxf(_source[id], 1.0 - smoothstep(0.25, 1.1 * ragged, distance))
 		# Shut in between the fall and the rock behind it, the water is white all over.
 		var shut_in := (point - nearest).dot(direction) < 0.0
 		_struck[id] = maxf(_struck[id], 1.0 - smoothstep(0.2, 2.0 if shut_in else 0.7 * ragged, distance))
-		_offset[id] = maxf(_offset[id], boil_m * ragged * (1.0 - smoothstep(0.1, 1.2, distance)))
+		# It heaves where it is struck, not all over the pool, and never over its rim.
+		var deep := smoothstep(0.1, 0.8, _surface[id] - _grid.bed_at(id))
+		_offset[id] = maxf(_offset[id], boil_m * ragged * (1.0 - smoothstep(0.1, 1.2 * sqrt(spread), distance * spread)) * deep)
 		var ahead := smoothstep(-0.3, 0.5, (point - line[line.size() / 2]).dot(direction))
-		_velocity[id] += direction * JET_M_S * exp(-distance / JET_REACH_M) * ahead
+		_velocity[id] += direction * jet_m_s * exp(-distance / JET_REACH_M) * ahead
 
 
 # The bumps without their corners: the lattice is coarser than the light that falls on them.
@@ -253,7 +275,9 @@ func _smooth_offset(x: int, y: int) -> float:
 func _carry(y: int, foam_gain: float) -> PackedFloat32Array:
 	var row := PackedFloat32Array()
 	row.resize(_grid.size.x * 4)
-	for x in _grid.size.x:
+	if y < _wanted.position.y or y >= _wanted.end.y:
+		return row
+	for x in range(_wanted.position.x, _wanted.end.x):
 		var i: int = y * _grid.size.x + x
 		row[x * 4] = _velocity[i].x
 		row[x * 4 + 1] = _velocity[i].y
@@ -261,25 +285,30 @@ func _carry(y: int, foam_gain: float) -> PackedFloat32Array:
 			continue
 		var point: Vector2 = _grid.point_of(i)
 		var foam := 0.0
-		for step in FOAM_STEPS:
+		var wake := 0.0
+		for step in FOAM_STEPS if _foaming else 0:
 			var index: int = _grid.id_of(point)
 			if index < 0:
 				break
-			foam = maxf(foam, _source[index] * exp(-step * FOAM_STEP_S / FOAM_DECAY_S))
+			var left := exp(-step * FOAM_STEP_S / FOAM_DECAY_S)
+			foam = maxf(foam, _source[index] * left)
+			wake = maxf(wake, _wake[index] * left)
 			point -= _velocity[index] * FOAM_STEP_S
 		var wave := 0.0
-		if _steep[i] > STEEP_SLOPE.x:
+		if _steep[i] > steep_slope.x:
 			var tongue := lerpf(TONGUE_M * 0.2, TONGUE_M, smoothstep(0.2, 0.5, _steep[i]))
 			var above: int = _grid.id_of(_grid.point_of(i) - _velocity[i].normalized() * tongue)
-			var steep := smoothstep(STEEP_SLOPE.x, STEEP_SLOPE.y, minf(_steep[i], _steep[above] if above >= 0 else 0.0))
+			var steep := smoothstep(steep_slope.x, steep_slope.y, minf(_steep[i], _steep[above] if above >= 0 else 0.0))
 			# Uneven across the channel in spacing, phase and strength, or the crests line up into chevrons.
 			var at := Vector2(_coords[i].x * 0.45, _coords[i].y * 1.3)
 			var phase := TAU * _coords[i].x / ROLL_LENGTH_M + 7.0 * _uneven.get_noise_2dv(at)
 			wave = ROLL_HEIGHT_M * steep * sin(phase) * clampf(1.0 + 1.8 * _uneven.get_noise_2dv(at + Vector2(31.0, 17.0)), 0.2, 1.8)
 			# On the slope the waves alone decide; what drifts down shows once past it.
-			foam = lerpf(foam, steep * (0.22 + 0.6 * smoothstep(-0.2, 0.9, -cos(phase))),
-					smoothstep(STEEP_SLOPE.x, STEEP_SLOPE.y, _steep[i]))
-		row[x * 4 + 2] = clampf(maxf(foam * foam_gain, _struck[i]), 0.0, 1.0)
+			# In patches, longer than wide, or it lies like scraps of one size.
+			var patch := clampf(0.75 + 1.5 * _uneven.get_noise_2d(_coords[i].x * 0.16, _coords[i].y * 0.4 + 57.0), 0.15, 1.35)
+			foam = lerpf(foam, steep * (0.22 + 0.6 * smoothstep(-0.2, 0.9, -cos(phase))) * patch,
+					smoothstep(steep_slope.x, steep_slope.y, _steep[i]))
+		row[x * 4 + 2] = clampf(maxf(maxf(foam, wake) * foam_gain, _struck[i]), 0.0, 1.0)
 		row[x * 4 + 3] = _smooth_offset(x, y) + wave
 	return row
 

@@ -1,4 +1,7 @@
-// Shared by plate and sheet: lit water body, foam in river coordinates, sun on both.
+#ifndef FLOW_LOOK
+#define FLOW_LOOK
+// Shared by plate and sheet: lit water body, foam in river coordinates, sun on both. A host with its own water defines
+// FLOW_HOST_BODY and declares the colours, water_body() and light() between this file and flow_surface.
 // ALBEDO holds what the sun lights (scatter, foam), EMISSION what passes through or mirrors.
 uniform sampler2D screen_texture : hint_screen_texture, repeat_disable, filter_linear_mipmap;
 uniform sampler2D depth_texture : hint_depth_texture, repeat_disable, filter_nearest;
@@ -13,22 +16,28 @@ uniform sampler2D foam_bubbles : filter_linear_mipmap_anisotropic, repeat_enable
 uniform sampler2D micro_normal : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform vec2 domain_origin_m;
 uniform vec2 domain_size_m;
+#ifndef FLOW_HOST_BODY
 uniform vec3 sky_horizon : source_color = vec3(0.70, 0.80, 0.90);
 uniform vec3 sky_zenith : source_color = vec3(0.32, 0.50, 0.76);
 uniform vec3 shore_color : source_color = vec3(0.34, 0.60, 0.53);
 uniform vec3 shallow_color : source_color = vec3(0.08, 0.42, 0.45);
 uniform vec3 deep_color : source_color = vec3(0.02, 0.20, 0.27);
 uniform vec3 foam_color : source_color = vec3(0.76, 0.81, 0.81);
+uniform vec3 absorption = vec3(1.30, 0.48, 0.40);
+#endif
 uniform vec3 foam_shade : source_color = vec3(0.40, 0.60, 0.65);
 uniform vec3 churned_color : source_color = vec3(0.36, 0.55, 0.60);
-uniform vec3 absorption = vec3(1.30, 0.48, 0.40);
+// What white water gives off on its own follows the day.
+uniform float daylight = 1.0;
 const float FLOW_PERIOD_S = 1.4;
-// The water has no end to show: it fades out before the host domain does.
-const float EDGE_FADE_M = 2.0;
+// The water has no end to show: it fades out before the host domain does. Zero where other water carries on.
+uniform float edge_fade_m = 2.0;
 
 varying vec3 world_position;
 varying vec3 world_normal;
+#ifndef FLOW_HOST_BODY
 varying vec3 glint_normal;
+#endif
 // 1 where the water is a falling sheet, lit from either side.
 varying float thin_light;
 
@@ -111,12 +120,14 @@ vec2 foam_cover(float foam, vec2 coords, float channel, vec2 velocity, float tim
 
 float domain_fade() {
 	vec2 inside = min(world_position.xz - domain_origin_m, domain_origin_m + domain_size_m - world_position.xz);
-	return smoothstep(0.1, EDGE_FADE_M, min(inside.x, inside.y));
+	return edge_fade_m > 0.0 ? smoothstep(0.1, edge_fade_m, min(inside.x, inside.y)) : 1.0;
 }
 
+#ifndef FLOW_HOST_BODY
 // Ripple tilt bends the ray through the water; the bed shows through the thickness, the sky and the banks mirror.
 void water_body(vec3 view_pos, vec3 normal, vec2 tilt, vec2 screen_uv, float depth_m, float blur, float time, vec3 eye,
-		mat4 view_matrix, mat4 projection, mat4 inverse_projection, float mirror_max, out vec3 lit, out vec3 through, out float thickness) {
+		mat4 view_matrix, mat4 projection, mat4 inverse_projection, float mirror_max, out vec3 lit, out vec3 through, out float thickness, out vec4 finish) {
+	finish = vec4(1.0, 0.0, 0.0, 0.0);
 	float surface_depth = -view_pos.z;
 	float scene_depth = linear_depth(screen_uv, inverse_projection);
 	thickness = max(scene_depth - surface_depth, 0.0);
@@ -181,3 +192,5 @@ void light() {
 	float sparkle = smoothstep(0.35, 0.8, pow(clamp(dot(glint_normal, half_way), 0.0, 1.0), 1400.0));
 	SPECULAR_LIGHT += sun * sparkle * 2.2;
 }
+#endif
+#endif

@@ -4,10 +4,16 @@ extends RefCounted
 
 const Grid := preload("flow_grid.gd")
 const Rock := preload("flow_rock.gd")
-const ROWS := 48
+const FORMAT := Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT \
+		| Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM1_SHIFT \
+		| Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM2_SHIFT \
+		| Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM3_SHIFT
+const MIN_ROWS := 48
+const MAX_ROWS := 240
+const ROW_M := 0.35
 const STEP_M := 0.05
-const LENGTH_M := 40.0
-const STEPS := 2000
+const LENGTH_M := 160.0
+const STEPS := 4000
 const UNDER_M := 0.5
 const GRAVITY := 9.81
 const TERMINAL_M_S := 8.0
@@ -21,6 +27,12 @@ const WET_M := 0.01
 # against the wall on both sides and nothing opens behind it.
 const WALL_PACE := 0.12
 const WALL_REACH_M := 1.3
+# A sheet opens out as it falls: what its sides gain on its middle.
+const SPREAD_M_S := 0.25
+# How far from its sides a sheet still frays.
+const SIDE_M := 2.0
+# The last column of a lip against its bank still pours.
+const END_M := 0.05
 # Length of the white trail below a rock standing in the sheet.
 const TRAIL_M := 1.2
 
@@ -85,17 +97,32 @@ static func _fall(reach: RefCounted, sheet: Dictionary, bed: Callable, last: Dic
 	var columns := []
 	columns.resize(lip.size())
 	var speed: float = reach.launch_speed_m_s()
-	var paces := _paces(vertices, uvs, lip, edges, column_of, reach.lip_level_m)
-	WorkerThreadPool.wait_for_group_task_completion(WorkerThreadPool.add_group_task(func(c: int) -> void:
-		columns[c] = _column(reach, bed, vertices[lip[c]], uvs[lip[c]].y, speed * paces[c], rocks), lip.size()))
-	var ids := PackedInt32Array()
+	var sides := _sides(reach, vertices, lip, edges, column_of)
+	var middle := Vector2.ZERO
 	for vertex in lip:
-		ids.append(sheet.ids[vertex])
-	var mesh := _mesh(plate, lip, columns, edges, column_of, ids, last, reach.lip_level_m)
-	var fall := {mesh = mesh, columns = lip, ids = ids, lost = 0,
+		middle += Vector2(vertices[vertex].x, vertices[vertex].z) / lip.size()
+	var half := 0.1
+	for vertex in lip:
+		half = maxf(half, middle.distance_to(Vector2(vertices[vertex].x, vertices[vertex].z)))
+	WorkerThreadPool.wait_for_group_task_completion(WorkerThreadPool.add_group_task(func(c: int) -> void:
+		var pace := speed * lerpf(WALL_PACE, 1.0, smoothstep(0.0, WALL_REACH_M, sides[c]))
+		columns[c] = _column(reach, bed, vertices[lip[c]], uvs[lip[c]].y if sides[c] > 0.0 else INF, pace, middle, half),
+		lip.size()))
+	var ids := PackedInt32Array()
+	var longest := 0.0
+	for c in lip.size():
+		ids.append(sheet.ids[lip[c]])
+		longest = maxf(longest, columns[c].along[-1] if columns[c].depth >= WET_M else 0.0)
+	var rows := clampi(ceili(longest / ROW_M), MIN_ROWS, MAX_ROWS)
+	for column: Dictionary in columns:
+		_lay(column, rows, rocks)
+	var mesh := _mesh(plate, lip, columns, edges, column_of, ids, last, reach.lip_level_m, rows, sides)
+	var fall := {mesh = mesh, columns = lip, rows = rows, ids = ids, lost = 0,
 			hits = PackedVector3Array(), flowing = PackedVector3Array(), landing = _landing(columns, edges, column_of),
 			offsets = PackedVector3Array(), thickness = PackedFloat32Array()}
 	var direction := Vector2.ZERO
+	fall.at = reach.fall_at if reach.fall_at != Vector2.INF else middle
+	fall.drop_m = 0.0
 	var level: float = reach.downstream.level_m
 	for column: Dictionary in columns:
 		fall.offsets.append_array(column.offsets)
@@ -103,6 +130,7 @@ static func _fall(reach: RefCounted, sheet: Dictionary, bed: Callable, last: Dic
 		if column.depth < WET_M:
 			continue
 		direction += column.direction
+		fall.drop_m = maxf(fall.drop_m, column.drop_m)
 		fall.lost += int(not column.arrived)
 		fall.hits.append_array(column.hits)
 		fall.flowing.append_array(column.flowing)
@@ -113,12 +141,21 @@ static func _fall(reach: RefCounted, sheet: Dictionary, bed: Callable, last: Dic
 
 
 
-# Share of the launch speed per column, from the way along the lip to the nearest dry one.
-static func _paces(vertices: PackedVector3Array, uvs: PackedVector2Array, lip: PackedInt32Array, edges: Array[Vector2i],
-		column_of: Dictionary, level: float) -> PackedFloat32Array:
+# Metres along the lip from each column to the nearest dry one, or to the end of the lip.
+static func _sides(reach: RefCounted, vertices: PackedVector3Array, lip: PackedInt32Array, edges: Array[Vector2i],
+		column_of: Dictionary) -> PackedFloat32Array:
 	var away := PackedFloat32Array()
 	for vertex in lip:
-		away.append(0.0 if level - uvs[vertex].y < WET_M else INF)
+		var dry: bool = reach.off_pour(Vector2(vertices[vertex].x, vertices[vertex].z)) > reach.LIP_STEP_M * 1.5
+		away.append(0.0 if dry else INF)
+	var ends := PackedInt32Array()
+	ends.resize(lip.size())
+	for edge in edges:
+		ends[column_of[edge.x]] += 1
+		ends[column_of[edge.y]] += 1
+	for c in lip.size():
+		if ends[c] < 2:
+			away[c] = minf(away[c], END_M)
 	var changed := true
 	while changed:
 		changed = false
@@ -130,28 +167,32 @@ static func _paces(vertices: PackedVector3Array, uvs: PackedVector2Array, lip: P
 				if away[pair.x] + step < away[pair.y] - 1.0e-4:
 					away[pair.y] = away[pair.x] + step
 					changed = true
-	for c in away.size():
-		away[c] = lerpf(WALL_PACE, 1.0, smoothstep(0.0, WALL_REACH_M, away[c]))
 	return away
 
 
 static func _column(reach: RefCounted, bed: Callable, start: Vector3, upstream_bed: float, speed: float,
-		rocks: PackedVector4Array) -> Dictionary:
+		middle: Vector2, half: float) -> Dictionary:
 	var lip_point := Vector2(start.x, start.z)
 	# Columns leave side by side: the pool's current fans out around rocks and would cross them.
 	var direction: Vector2 = reach.channel_direction(lip_point)
 	# The plate's own depth on the lip.
-	var depth := maxf(reach.lip_level_m - upstream_bed, 0.0)
+	var depth := 0.0
+	if upstream_bed < INF:
+		depth = maxf(reach.lip_level_m + start.y - upstream_bed, reach.LEAST_SHARE * reach.critical_depth_m)
 	var discharge := speed * depth
 	var below: RefCounted = reach.downstream
 	var top := Vector3(start.x, reach.lip_level_m + start.y, start.z)
 	var at := top
 	var velocity := Vector3(direction.x * speed, -reach.lip_slope() * speed, direction.y * speed)
+	# The air holds the water back but not its opening out.
+	var out := direction.orthogonal() * (lip_point - middle).dot(direction.orthogonal()) / half * SPREAD_M_S
+	var aside := Vector3(out.x, 0.0, out.y)
 	var path := PackedVector3Array([at])
 	var along := PackedFloat32Array([0.0])
 	var thick := PackedFloat32Array([depth])
 	var hits := PackedVector3Array()
 	var landing := Vector2.INF
+	var fell := 0.0
 	var flowing := PackedVector3Array()
 	var length := 0.0
 	var under := 0.0
@@ -160,7 +201,7 @@ static func _column(reach: RefCounted, bed: Callable, start: Vector3, upstream_b
 		var pace := velocity.length()
 		var dt := STEP_M / maxf(pace, 1.0)
 		velocity += (Vector3(0.0, -GRAVITY, 0.0) - velocity * (GRAVITY * pace / (TERMINAL_M_S * TERMINAL_M_S))) * dt
-		var next := at + velocity * dt
+		var next := at + (velocity + aside * smoothstep(0.0, 1.0, top.y - at.y)) * dt
 		var thickness := discharge / maxf(velocity.length(), MIN_SPEED_M_S)
 		var flat := Vector2(next.x, next.z)
 		var ground: float = bed.call(flat)
@@ -191,36 +232,46 @@ static func _column(reach: RefCounted, bed: Callable, start: Vector3, upstream_b
 			if under > 0.0 or (at.y < water and (depth == 0.0 or bed.call(flat) < water)):
 				if landing == Vector2.INF:
 					landing = flat
+					fell = top.y - water
 				under += moved
 		if under == 0.0 and depth >= WET_M:
 			flowing.append(at)
 		if under >= UNDER_M or length >= LENGTH_M:
 			break
-	var column := {direction = direction, depth = depth, arrived = under >= UNDER_M, hits = hits, landing = landing,
-			offsets = PackedVector3Array(), thickness = PackedFloat32Array(), normals = PackedVector3Array(),
-			extra = PackedVector2Array(), struck = PackedFloat32Array(), flowing = flowing}
+	return {direction = direction, depth = depth, arrived = under >= UNDER_M, hits = hits, landing = landing,
+			drop_m = fell, flowing = flowing, path = path, along = along, thick = thick, below = below}
+
+
+# The column as `rows` points, evenly down its length.
+static func _lay(column: Dictionary, rows: int, rocks: PackedVector4Array) -> void:
+	column.merge({offsets = PackedVector3Array(), thickness = PackedFloat32Array(), normals = PackedVector3Array(),
+			extra = PackedVector2Array(), struck = PackedFloat32Array()})
+	var path: PackedVector3Array = column.path
+	var along: PackedFloat32Array = column.along
+	var thick: PackedFloat32Array = column.thick
+	var length := along[along.size() - 1]
+	var direction: Vector2 = column.direction
 	var points := PackedVector3Array()
 	var right := Vector3(-direction.y, 0.0, direction.x)
 	var trail := 0.0
 	var k := 0
-	for row in ROWS:
-		var goal := length * row / (ROWS - 1)
+	for row in rows:
+		var goal := length * row / (rows - 1)
 		while k < along.size() - 2 and along[k + 1] < goal:
 			k += 1
 		var share := clampf((goal - along[k]) / maxf(along[k + 1] - along[k], 1.0e-6), 0.0, 1.0)
 		var point := path[k].lerp(path[k + 1], share)
 		points.append(point)
 		var flat := Vector2(point.x, point.z)
-		var water: float = below.surface_m(flat)
-		column.offsets.append(point - top)
+		var water: float = column.below.surface_m(flat)
+		column.offsets.append(point - path[0])
 		column.thickness.append(lerpf(thick[k], thick[k + 1], share))
-		trail = maxf(trail * exp(-length / (ROWS - 1) / TRAIL_M), _strike(point, rocks))
+		trail = maxf(trail * exp(-length / (rows - 1) / TRAIL_M), _strike(point, rocks))
 		column.struck.append(trail)
 		column.extra.append(Vector2(point.y - water, goal))
-	for row in ROWS:
-		var tangent := points[mini(row + 1, ROWS - 1)] - points[maxi(row - 1, 0)]
+	for row in rows:
+		var tangent := points[mini(row + 1, rows - 1)] - points[maxi(row - 1, 0)]
 		column.normals.append(right.cross(tangent).normalized())
-	return column
 
 
 # How much a rock (x, z, radius, top) stands in the way of the water at a point of the sheet.
@@ -271,15 +322,16 @@ static func _landing(columns: Array, edges: Array[Vector2i], column_of: Dictiona
 	return lines
 
 
-# Row 0 carries the plate vertex's own attributes; so does every row below it. CUSTOM0 and 1: offset from row 0 and
+# Row 0 carries the plate vertex's own attributes; so does every row below it. COLOR blue: how far from its sides. CUSTOM0 and 1: offset from row 0 and
 # thickness, after and before. CUSTOM2: flight normal, how much a rock breaks it. CUSTOM3: height over the
 # water below, metres of path, then where the plate vertex reads the field.
 static func _mesh(plate: Array, lip: PackedInt32Array, columns: Array, edges: Array[Vector2i], column_of: Dictionary,
-		ids: PackedInt32Array, last: Dictionary, lip_level: float) -> ArrayMesh:
+		ids: PackedInt32Array, last: Dictionary, lip_level: float, rows: int,
+		sides: PackedFloat32Array) -> ArrayMesh:
 	var previous := {}
-	if not last.is_empty():
+	if not last.is_empty() and last.rows == rows:
 		for c in last.ids.size():
-			previous[last.ids[c]] = c * ROWS
+			previous[last.ids[c]] = c * rows
 	var vertices := PackedVector3Array()
 	var normals := PackedVector3Array()
 	var uvs := PackedVector2Array()
@@ -295,12 +347,15 @@ static func _mesh(plate: Array, lip: PackedInt32Array, columns: Array, edges: Ar
 		var column: Dictionary = columns[c]
 		var start: Vector3 = plate[Mesh.ARRAY_VERTEX][source]
 		var from: int = previous.get(ids[c], -1)
-		for row in ROWS:
+		var shade: Color = plate[Mesh.ARRAY_COLOR][source]
+		var uv: Vector2 = plate[Mesh.ARRAY_TEX_UV][source]
+		for row in rows:
 			vertices.append(start)
 			normals.append(plate[Mesh.ARRAY_NORMAL][source])
-			uvs.append(plate[Mesh.ARRAY_TEX_UV][source])
+			# Under the crest it is as deep as what pours, whatever stands on the lip there.
+			uvs.append(uv if row == 0 else Vector2(uv.x, raised.y + start.y - column.depth))
 			uv2s.append(plate[Mesh.ARRAY_TEX_UV2][source])
-			colors.append(plate[Mesh.ARRAY_COLOR][source])
+			colors.append(Color(shade.r, shade.g, minf(sides[c] / SIDE_M, 1.0)))
 			var after: Vector3 = column.offsets[row]
 			var before: Vector3 = after if from < 0 else last.offsets[from + row]
 			var thickness: float = column.thickness[row]
@@ -314,9 +369,9 @@ static func _mesh(plate: Array, lip: PackedInt32Array, columns: Array, edges: Ar
 			box = box.expand(start + raised + after).expand(start + raised + before)
 	# The plate's triangle has its edge one way, so the quad continuing it takes it the other: one winding for both.
 	for edge in edges:
-		var a: int = column_of[edge.x] * ROWS
-		var b: int = column_of[edge.y] * ROWS
-		for row in ROWS - 1:
+		var a: int = column_of[edge.x] * rows
+		var b: int = column_of[edge.y] * rows
+		for row in rows - 1:
 			indices.append_array(PackedInt32Array([b + row, a + row, a + row + 1, b + row, a + row + 1, b + row + 1]))
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
@@ -325,13 +380,11 @@ static func _mesh(plate: Array, lip: PackedInt32Array, columns: Array, edges: Ar
 	arrays[Mesh.ARRAY_TEX_UV] = uvs
 	arrays[Mesh.ARRAY_TEX_UV2] = uv2s
 	arrays[Mesh.ARRAY_COLOR] = colors
-	var flags := 0
 	for i in 4:
 		arrays[Mesh.ARRAY_CUSTOM0 + i] = custom[i]
-		flags |= Mesh.ARRAY_CUSTOM_RGBA_FLOAT << (Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT + i * Mesh.ARRAY_FORMAT_CUSTOM_BITS)
 	arrays[Mesh.ARRAY_INDEX] = indices
 	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, flags)
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, FORMAT)
 	# The surface level of the reach moves row 0 in the shader.
 	mesh.custom_aabb = box.grow(2.0)
 	return mesh

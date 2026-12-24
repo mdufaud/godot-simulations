@@ -10,11 +10,18 @@ const SHORE_CELLS := 3
 const READ_BACK_M := CELL_M * 1.6
 const PAST_LIP_M := CELL_M * 1.5
 # Where a pool stops only because its host ground ends, it fades out over this length.
-const CUT_FADE_CELLS := 12
+const CUT_FADE_M := 2.4
 const TONGUE_STEP_M := 0.2
+# Water crosses ground no higher over it than this: more, and puddles show on the banks.
+const CROSS_M := 0.01
+const PUDDLE_M2 := 4.0
+# Upstream of a stretch of lip that does not pour the water runs out over this length.
+const DRY_LIP_M := Vector2(-1.4, -0.3)
 const PLATE_FORMAT := Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM3_SHIFT
 const NEIGHBOURS: Array[Vector2i] = [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]
 
+## Side of a cell. Wide calm water does without the fine ones that a fall, a rapid or a stream wants.
+var cell_m := CELL_M
 var origin := Vector2.ZERO
 var size := Vector2i.ZERO
 ## Per reach: parallel arrays over its wet and shore points.
@@ -24,13 +31,16 @@ var states := PackedVector3Array()
 # The bed per lattice point, NAN until asked for: it never changes.
 var _beds := PackedFloat32Array()
 var _bed: Callable
+var _drawn := Rect2i()
 
 
-func build(reaches: Array, domain: Rect2, bed: Callable) -> void:
+## Only the cells inside `drawn` are meshed, the whole domain when it is empty.
+func build(reaches: Array, domain: Rect2, bed: Callable, drawn := Rect2()) -> void:
 	origin = domain.position
-	size = Vector2i(domain.size / CELL_M) + Vector2i.ONE
+	size = Vector2i((domain.size / cell_m).round()) + Vector2i.ONE
 	states.clear()
 	_bed = bed
+	_drawn = cells_of(drawn if drawn.has_area() else domain)
 	if _beds.size() != size.x * size.y:
 		_beds.resize(size.x * size.y)
 		_beds.fill(NAN)
@@ -43,11 +53,11 @@ func build(reaches: Array, domain: Rect2, bed: Callable) -> void:
 
 func point_of(id: int) -> Vector2:
 	@warning_ignore("integer_division")
-	return origin + Vector2(id % size.x, id / size.x) * CELL_M
+	return origin + Vector2(id % size.x, id / size.x) * cell_m
 
 
 func id_of(point: Vector2) -> int:
-	var cell := Vector2i(((point - origin) / CELL_M).round())
+	var cell := Vector2i(((point - origin) / cell_m).round())
 	if cell.x < 0 or cell.y < 0 or cell.x >= size.x or cell.y >= size.y:
 		return -1
 	return cell.y * size.x + cell.x
@@ -61,9 +71,20 @@ func bed_at(id: int) -> float:
 	return height
 
 
+## The lattice cells a rect of whole cells holds, by their low corners.
+func cells_of(rect: Rect2) -> Rect2i:
+	return Rect2i(Vector2i(((rect.position - origin) / cell_m).round()), Vector2i((rect.size / cell_m).round())) \
+			.intersection(Rect2i(Vector2i.ZERO, size - Vector2i.ONE))
+
+
+## A field over the lattice (four floats per point) as an image of the points in `window`.
+func image_of(field: PackedFloat32Array, window: Rect2i) -> Image:
+	return Image.create_from_data(size.x, size.y, false, Image.FORMAT_RGBAF, field.to_byte_array()).get_region(window)
+
+
 ## The rect whose texel centres are the lattice points.
 func rect() -> Rect2:
-	return Rect2(origin - Vector2.ONE * CELL_M * 0.5, Vector2(size) * CELL_M)
+	return Rect2(origin - Vector2.ONE * cell_m * 0.5, Vector2(size) * cell_m)
 
 
 ## True when some reach now stands above the water it was flooded with.
@@ -109,10 +130,11 @@ func _flood(reach: RefCounted, bed: Callable) -> Dictionary:
 				continue
 			var index := _sample(reach, bed, id, sheet)
 			local[id] = index
-			if sheet.bed[index] < Reach.surface(sheet.past[index], sheet.grade[index], state) + 0.05:
+			if sheet.bed[index] < Reach.surface(sheet.past[index], sheet.grade[index], state) + CROSS_M:
 				queue.append(next)
 			else:
 				shore.append(id)
+	_dry_puddles(sheet, local, queue, state)
 	for ring in SHORE_CELLS:
 		var grown := PackedInt32Array()
 		for id in shore:
@@ -131,6 +153,38 @@ func _flood(reach: RefCounted, bed: Callable) -> Dictionary:
 	sheet.local = local
 	sheet.mesh = _plate(reach, sheet, _cut_shares(sheet, local, cut))
 	return sheet
+
+
+# Water cut off from the rest by its banks, too small to be a pool: it would show as scraps beside the river.
+func _dry_puddles(sheet: Dictionary, local: Dictionary, wet: Array[Vector2i], state: Vector3) -> void:
+	var seen := {}
+	for start in wet:
+		var first := start.y * size.x + start.x
+		if seen.has(first) or not _covered(sheet, local[first], state):
+			continue
+		seen[first] = true
+		var patch := PackedInt32Array([first])
+		var cut := false
+		var head := 0
+		while head < patch.size():
+			var id := patch[head]
+			head += 1
+			@warning_ignore("integer_division")
+			var cell := Vector2i(id % size.x, id / size.x)
+			cut = cut or cell.x == 0 or cell.y == 0 or cell.x == size.x - 1 or cell.y == size.y - 1
+			for offset: int in [-1, 1, -size.x, size.x]:
+				var next := id + offset
+				if local.has(next) and not seen.has(next) and _covered(sheet, local[next], state):
+					seen[next] = true
+					patch.append(next)
+		if not cut and patch.size() * cell_m * cell_m < PUDDLE_M2:
+			for id in patch:
+				var index: int = local[id]
+				sheet.bed[index] = Reach.surface(sheet.past[index], sheet.grade[index], state) + 0.05
+
+
+static func _covered(sheet: Dictionary, index: int, state: Vector3) -> bool:
+	return sheet.bed[index] < Reach.surface(sheet.past[index], sheet.grade[index], state)
 
 
 func _sample(reach: RefCounted, bed: Callable, id: int, sheet: Dictionary) -> int:
@@ -160,12 +214,13 @@ func _cut_shares(sheet: Dictionary, local: Dictionary, cut: Array[int]) -> Packe
 	var shares := PackedFloat32Array()
 	shares.resize(sheet.ids.size())
 	var front := cut
-	for ring in CUT_FADE_CELLS:
+	var rings := roundi(CUT_FADE_M / cell_m)
+	for ring in rings:
 		var next: Array[int] = []
 		for index in front:
 			if shares[index] > 0.0:
 				continue
-			shares[index] = 1.0 - float(ring) / CUT_FADE_CELLS
+			shares[index] = 1.0 - float(ring) / rings
 			for offset: int in [-1, 1, -size.x, size.x]:
 				var other: int = local.get(sheet.ids[index] + offset, -1)
 				if other >= 0:
@@ -197,7 +252,12 @@ func _plate(reach: RefCounted, sheet: Dictionary, cut: PackedFloat32Array) -> Ar
 		normals.append(Vector3(direction.x * sheet.slope[i], 1.0, direction.y * sheet.slope[i]).normalized())
 		uvs.append(Vector2(minf(past, 0.0), sheet.bed[i]))
 		uv2s.append(Vector2(at.y, at.x))
-		colors.append(Color(at.z, cut[i], 0.0))
+		var gone := cut[i]
+		if reach.fade.is_valid():
+			gone = maxf(gone, reach.fade.call(point))
+		if past > DRY_LIP_M.x and not reach.lips.is_empty():
+			gone = maxf(gone, smoothstep(DRY_LIP_M.x, DRY_LIP_M.y, past) * smoothstep(0.1, 0.6, reach.off_pour(point - direction * minf(past, 0.0))))
+		colors.append(Color(at.z, gone, 0.0))
 		var read := point
 		if past > -READ_BACK_M and not reach.lips.is_empty():
 			read -= reach.channel_direction(point) * (READ_BACK_M + minf(past, 0.0))
@@ -224,8 +284,50 @@ func _plate(reach: RefCounted, sheet: Dictionary, cut: PackedFloat32Array) -> Ar
 	arrays[Mesh.ARRAY_COLOR] = colors
 	arrays[Mesh.ARRAY_CUSTOM3] = reads
 	arrays[Mesh.ARRAY_INDEX] = indices
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, PLATE_FORMAT)
+	# The falls hang from the whole plate, drawn or not.
 	sheet.arrays = arrays
+	var shown := _shown(arrays, sheet.ids)
+	if (shown[Mesh.ARRAY_INDEX] as PackedInt32Array).is_empty():
+		return mesh
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, shown, [], {}, PLATE_FORMAT)
 	mesh.custom_aabb = box.grow(1.0)
 	return mesh
 
+
+# The part of a plate over the drawn cells, on its own vertices.
+func _shown(arrays: Array, ids: PackedInt32Array) -> Array:
+	if _drawn == Rect2i(Vector2i.ZERO, size - Vector2i.ONE):
+		return arrays
+	var kept := PackedInt32Array()
+	var place := PackedInt32Array()
+	place.resize(ids.size())
+	place.fill(-1)
+	var indices := PackedInt32Array()
+	var all: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+	for q in range(0, all.size(), 6):
+		var id := ids[all[q]]
+		@warning_ignore("integer_division")
+		if not _drawn.has_point(Vector2i(id % size.x, id / size.x)):
+			continue
+		for k in range(q, q + 6):
+			var vertex := all[k]
+			if place[vertex] < 0:
+				place[vertex] = kept.size()
+				kept.append(vertex)
+			indices.append(place[vertex])
+	var out := []
+	out.resize(Mesh.ARRAY_MAX)
+	out[Mesh.ARRAY_INDEX] = indices
+	for channel: int in [Mesh.ARRAY_VERTEX, Mesh.ARRAY_NORMAL, Mesh.ARRAY_TEX_UV, Mesh.ARRAY_TEX_UV2, Mesh.ARRAY_COLOR]:
+		var from: Variant = arrays[channel]
+		var to: Variant = from.duplicate()
+		to.resize(kept.size())
+		for k in kept.size():
+			to[k] = from[kept[k]]
+		out[channel] = to
+	var reads: PackedFloat32Array = arrays[Mesh.ARRAY_CUSTOM3]
+	var some := PackedFloat32Array()
+	for vertex in kept:
+		some.append_array(reads.slice(vertex * 4, vertex * 4 + 4))
+	out[Mesh.ARRAY_CUSTOM3] = some
+	return out

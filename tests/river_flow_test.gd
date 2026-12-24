@@ -14,7 +14,7 @@ const PAINTED_M := 0.301
 const WALL_LIMIT_MS := 30000
 const PRESETS := ["calm", "natural_flow", "rapids", "high_water"]
 const ANGLES := [20.0, 35.0, 50.0, 70.0, 90.0]
-const SAME := [Mesh.ARRAY_VERTEX, Mesh.ARRAY_NORMAL, Mesh.ARRAY_TEX_UV, Mesh.ARRAY_TEX_UV2, Mesh.ARRAY_COLOR]
+const SAME := [Mesh.ARRAY_VERTEX, Mesh.ARRAY_NORMAL, Mesh.ARRAY_TEX_UV, Mesh.ARRAY_TEX_UV2]
 
 
 func _initialize() -> void:
@@ -249,8 +249,8 @@ func _check_edge(plate: Array, fall: Dictionary, label: String) -> int:
 	for t in range(0, found.size(), 3):
 		var top := []
 		for k in 3:
-			if found[t + k] % Sheet.ROWS == 0:
-				top.append(columns[found[t + k] / Sheet.ROWS])
+			if found[t + k] % int(fall.rows) == 0:
+				top.append(columns[found[t + k] / int(fall.rows)])
 		if top.size() == 2:
 			top.sort()
 			wanted[top] = wanted.get(top, -100) + 1
@@ -264,13 +264,16 @@ func _check_edge(plate: Array, fall: Dictionary, label: String) -> int:
 	var apart := 0
 	for c in columns.size():
 		for kind: int in SAME:
-			apart += int(sheet[kind][c * Sheet.ROWS] != source[kind][columns[c]])
+			apart += int(sheet[kind][c * fall.rows] != source[kind][columns[c]])
+		var shade: Color = source[Mesh.ARRAY_COLOR][columns[c]]
+		var worn: Color = sheet[Mesh.ARRAY_COLOR][c * fall.rows]
+		apart += int(worn.r != shade.r or worn.g != shade.g)
 		for channel: int in [Mesh.ARRAY_CUSTOM0, Mesh.ARRAY_CUSTOM1]:
 			var values: PackedFloat32Array = sheet[channel]
-			var at := c * Sheet.ROWS * 4
+			var at: int = c * fall.rows * 4
 			apart += int(Vector3(values[at], values[at + 1], values[at + 2]) != Vector3.ZERO)
 		for part: int in [2, 3]:
-			apart += int(sheet[Mesh.ARRAY_CUSTOM3][c * Sheet.ROWS * 4 + part] != source[Mesh.ARRAY_CUSTOM3][columns[c] * 4 + part])
+			apart += int(sheet[Mesh.ARRAY_CUSTOM3][c * fall.rows * 4 + part] != source[Mesh.ARRAY_CUSTOM3][columns[c] * 4 + part])
 	_check(apart == 0, "%s: %d row 0 attributes differ from the plate's" % [label, apart])
 	return wanted.size()
 
@@ -280,10 +283,15 @@ func _sunk(reach: RefCounted, fall: Dictionary, bed: Callable) -> int:
 	var sheet := mesh.surface_get_arrays(0)
 	var vertices: PackedVector3Array = sheet[Mesh.ARRAY_VERTEX]
 	var offsets: PackedFloat32Array = sheet[Mesh.ARRAY_CUSTOM0]
+	var uvs: PackedVector2Array = sheet[Mesh.ARRAY_TEX_UV]
 	var count := 0
 	for i in vertices.size():
 		# Dry columns are not drawn.
-		if offsets[(i - i % Sheet.ROWS) * 4 + 3] <= Sheet.WET_M:
+		var crest: int = i - i % int(fall.rows)
+		if offsets[crest * 4 + 3] <= Sheet.WET_M:
+			continue
+		# One that closes under a rock standing on the lip starts inside it.
+		if uvs[crest].y > reach.lip_level_m + vertices[crest].y:
 			continue
 		var point := vertices[i] + Vector3(offsets[i * 4], reach.lip_level_m + offsets[i * 4 + 1], offsets[i * 4 + 2])
 		var flat := Vector2(point.x, point.z)

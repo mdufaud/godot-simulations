@@ -1,6 +1,8 @@
 extends RefCounted
 # A rock standing in the water, given by the points of its convex hull in the world.
 
+const DROWNED_M := 0.15
+
 
 ## (x, z, radius, top).
 static func ball(hull: PackedVector3Array) -> Vector4:
@@ -11,18 +13,19 @@ static func ball(hull: PackedVector3Array) -> Vector4:
 	return Vector4(centre.x, centre.z, (bounds.size.x + bounds.size.z) * 0.25, bounds.end.y)
 
 
-## Its waterline: the hull cut at a height, seen from above. The whole rock when the water covers it, nothing when it
-## hangs above.
+## Its waterline: the hull cut at a height, seen from above. A little under its top when the water covers it, nothing
+## when it hangs above.
 static func outline(hull: PackedVector3Array, height: float) -> PackedVector2Array:
+	var top := -INF
+	for point in hull:
+		top = maxf(top, point.y)
+	height = minf(height, top - DROWNED_M)
 	var points := PackedVector2Array()
 	for a in hull:
 		for b in hull:
 			if a.y <= height and b.y > height:
 				var cut := a.lerp(b, (height - a.y) / (b.y - a.y))
 				points.append(Vector2(cut.x, cut.z))
-	if points.is_empty() and hull[0].y <= height:
-		for point in hull:
-			points.append(Vector2(point.x, point.z))
 	return Geometry2D.convex_hull(points)
 
 

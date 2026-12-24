@@ -8,17 +8,21 @@ varying float kind;
 varying float share;
 varying float random;
 varying float water;
+varying float plume;
 
 void vertex() {
 	kind = INSTANCE_CUSTOM.y;
 	share = INSTANCE_CUSTOM.z;
 	random = INSTANCE_CUSTOM.w;
 	water = COLOR.r;
-	float size = kind < 0.5 ? mix(0.25, 0.5, random) * (0.8 + 0.4 * share) : mix(1.1, 2.0, random) * (0.6 + 0.9 * share);
+	plume = COLOR.g;
+	float size = kind < 0.5 ? mix(0.25, 0.5, random) * (0.8 + 0.4 * share) : mix(1.1, 2.0, random) * (0.6 + 0.9 * share) * plume;
 	if (INSTANCE_CUSTOM.x < 0.0) {
 		size = 0.0;
 	}
 	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(INV_VIEW_MATRIX[0], INV_VIEW_MATRIX[1], INV_VIEW_MATRIX[2], MODEL_MATRIX[3]);
+	// Before the sheet it rises from, which would cut it in a straight line.
+	MODELVIEW_MATRIX[3].xyz -= normalize(MODELVIEW_MATRIX[3].xyz) * size * 0.6;
 	VERTEX *= size;
 }
 
@@ -40,7 +44,7 @@ void fragment() {
 		float churn = texture(pattern, UV * 0.35 + random * 5.0 + vec2(0.0, share * 0.12)).r * 0.65
 				+ texture(pattern, UV * 0.8 - random * 3.0 + share * 0.2).r * 0.35;
 		float puff = 1.0 - smoothstep(0.1, 1.0, length(p) + (churn - 0.45) * 1.1);
-		alpha = puff * 0.36 * smoothstep(0.0, 0.2, share) * (1.0 - smoothstep(0.35, 1.0, share));
+		alpha = puff * 0.36 / (plume * plume) * smoothstep(0.0, 0.2, share) * (1.0 - smoothstep(0.35, 1.0, share));
 		softness = 0.9;
 	}
 	vec4 scene = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, texture(depth_texture, SCREEN_UV).r, 1.0);

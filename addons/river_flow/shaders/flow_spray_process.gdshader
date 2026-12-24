@@ -5,6 +5,8 @@ uniform vec3 points[64];
 uniform int point_count;
 uniform vec3 forward;
 uniform float strength;
+// Size of the mist, 1 at the foot of a small fall.
+uniform float plume = 1.0;
 uniform float level;
 uniform int splashes;
 
@@ -13,12 +15,12 @@ float draw(inout uint seed) {
 	return float(seed >> 8u) / 16777216.0;
 }
 
-// COLOR.r: height of the water it left. CUSTOM: age in seconds, kind (0 splash, 1 mist), share of life, own random.
+// COLOR.r: height of the water it left. COLOR.g: its plume. CUSTOM: age in seconds, kind (0 splash, 1 mist), share of life, own random.
 void process() {
 	uint seed = RANDOM_SEED + uint(INDEX) * 7919u + uint(TIME * 1000.0);
 	float kind = int(INDEX) < splashes ? 0.0 : 1.0;
-	float life = kind == 0.0 ? 0.5 : 2.4;
-	COLOR = vec4(level, 0.0, 0.0, 1.0);
+	float life = kind == 0.0 ? 0.5 : 2.4 * sqrt(plume);
+	COLOR = vec4(level, plume, 0.0, 1.0);
 	if (RESTART) {
 		CUSTOM = vec4(-draw(seed) * life, kind, 0.0, draw(seed));
 		TRANSFORM[3].xyz = vec3(0.0, -1000.0, 0.0);
@@ -36,13 +38,14 @@ void process() {
 		vec3 at = distance(a, b) < 0.6 ? mix(a, b, fract(along)) : a;
 		vec3 side = vec3(-forward.z, 0.0, forward.x);
 		float spread = draw(seed) - 0.5;
-		TRANSFORM[3].xyz = at + forward * (draw(seed) * 0.3 - 0.05) + side * spread * 0.15;
+		// Splashes start over a band, or they line up as beads along the foot.
+		TRANSFORM[3].xyz = at + forward * (draw(seed) * (kind == 0.0 ? 0.9 : 0.3) - 0.05) + side * spread * 0.4;
 		float up = draw(seed);
 		float ahead = draw(seed);
 		if (kind == 0.0) {
 			VELOCITY = forward * (0.2 + 0.7 * ahead) + side * spread * 0.7 + vec3(0.0, (0.5 + 0.9 * up) * strength, 0.0);
 		} else {
-			VELOCITY = forward * (0.1 + 0.5 * ahead) + side * spread * 0.3 + vec3(0.0, (0.2 + 0.5 * up) * strength, 0.0);
+			VELOCITY = (forward * (0.1 + 0.5 * ahead) + side * spread * 0.5 + vec3(0.0, (0.2 + 0.5 * up) * strength, 0.0)) * plume;
 		}
 		CUSTOM.w = draw(seed);
 	}
