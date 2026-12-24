@@ -2044,11 +2044,11 @@ func _run_river_waterfall() -> void:
 			await process_frame
 		var river: RiverSystem = demo.river
 		_check(demo.capture_ready() and river.swe.active and river.waterfall != null and river.field.spills
-			and is_equal_approx((river.field as WaterfallField).angle_degrees, angle),
+			and is_equal_approx(river.field.angle_degrees, angle),
 			"river_waterfall: controller must boot the selected waterfall through the live spilling solver")
 		if not river.swe.initialized:
 			continue
-		var field := river.field as WaterfallField
+		var field: Variant = river.field
 		for point: Vector2 in [Vector2.ZERO, Vector2(0.0, crest), Vector2(WaterfallField.WIDTH_M * 0.5, crest),
 				Vector2(0.0, -field.domain_m.y * 0.5), Vector2(0.0, field.domain_m.y * 0.5)]:
 			var sample: Color = field.sample(point, river.config.water_level_m)
@@ -2121,7 +2121,7 @@ func _run_river_waterfall() -> void:
 			deadline = Time.get_ticks_msec() + 18000
 			while Time.get_ticks_msec() < deadline and (crate.global_position.z > crest - field.run_m() - 1.0 or crate.global_position.y > demo.config.water_level_m + 0.7):
 				await physics_frame
-				reached_ramp = reached_ramp or field.water_zone(Vector2(crate.global_position.x, crate.global_position.z)) == WaterfallField.ZONE_RAMP
+				reached_ramp = reached_ramp or field.water_zone(Vector2(crate.global_position.x, crate.global_position.z)) == field.ZONE_RAMP
 			_check((reached_ramp or scene == 2) and crate.global_position.z < crest - field.run_m() - 1.0
 				and crate.global_position.y < demo.config.water_level_m + 1.0,
 				"river_waterfall: floating body must descend from the upper pool down the ramp into the basin")
@@ -7487,7 +7487,7 @@ func _run_river_slope() -> void:
 
 func _river_slope_case(scene: Node3D, camera: Camera3D, grade: float, heading: Vector2,
 		speed: float, guidance: Vector2, cell: float, window: Vector2, seconds: float, shift: Vector2, output_dir: String) -> bool:
-	var field := SlopeLandscape.new(grade, heading, Vector2(40.0, 40.0))
+	var field: Variant = SlopeLandscape.new(grade, heading, Vector2(40.0, 40.0))
 	var config := RiverConfig.new()
 	config.water_level_m = 0.0
 	config.speed_m_s = speed
@@ -8195,7 +8195,7 @@ func _run_river_domain() -> void:
 	root.size = Vector2i(1280, 720)
 	var scene := _river_probe_stage()
 	var camera := scene.get_node("Camera") as Camera3D
-	var field := SlopeLandscape.new(0.05, Vector2(0.0, -1.0), Vector2(40.0, 40.0))
+	var field: Variant = SlopeLandscape.new(0.05, Vector2(0.0, -1.0), Vector2(40.0, 40.0))
 	_river_prepare_images(field, Vector2.ZERO)
 	var config := RiverConfig.new()
 	config.water_level_m = 0.0
