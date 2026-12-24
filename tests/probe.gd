@@ -11280,8 +11280,7 @@ func _run_explosion_yard_sweep() -> void:
 		str(stats.get("exhausted", "?")), events.size(), live, duration_s])
 	var budget := float(stats.get("budget", 0))
 	var min_free := budget - float(demo._peak_tiles)
-	var relief_max := lerpf(FireGpuSolver.TILE_RELIEF_MAX, 1.0, clampf(min_free / (budget * FireGpuSolver.TILE_RELIEF_FRACTION), 0.0, 1.0))
-	print("YARD SWEEP relief min_free=%d max_relief_factor=%.2f" % [int(min_free), relief_max])
+	print("YARD SWEEP relief min_free=%d end_relief_factor=%.2f" % [int(min_free), float(stats.get("relief", 1.0))])
 	print("YARD SWEEP DONE")
 	quit(0)
 
@@ -11756,9 +11755,8 @@ func _cap_read(solver: FireGpuSolver, out: Dictionary, hot_k: float) -> void:
 	var scal2 := rd.texture_get_data(solver._tex["scal2" + suffix], 0).to_float32_array()
 	var scal := rd.texture_get_data(solver._tex["scal" + suffix], 0).to_float32_array()
 	var stats := solver.read_pool_stats()
-	var budget := float(stats["budget"])
-	var relief := lerpf(FireGpuSolver.TILE_RELIEF_MAX, 1.0, clampf(float(stats["free"]) / (budget * FireGpuSolver.TILE_RELIEF_FRACTION), 0.0, 1.0))
-	var floor_soot := solver.soot_floor(relief)
+	var relief := float(stats["relief"])
+	var floor_soot := solver.soot_floor()
 	var cells := pool.atlas_cells()
 	var tile := FireTilePool.TILE
 	var cell_m := solver.cell_size
@@ -11949,13 +11947,14 @@ func _run_explosion_cap() -> void:
 	quit(0)
 
 
-# explosion_spam <interval_s> <count> <override 0|1> [speed=,temp=,half=,scale=,soot= overrides]: scene 0, one throw per interval of game time at spread range points; override bypasses cooldown and in-flight cap. Stats every 0.5 s.
+# explosion_spam <interval_s> <count> <override 0|1> [speed=,temp=,half=,scale=,soot= overrides] [scene, default 0]: one throw per interval of game time at spread range points; override bypasses cooldown and in-flight cap. Stats every 0.5 s.
 func _run_explosion_spam() -> void:
 	var interval_s := float(_extra[0]) if _extra.size() > 0 else 0.3
 	var count := int(_extra[1]) if _extra.size() > 1 else 30
 	var override := _extra.size() > 2 and int(_extra[2]) == 1
+	var scene_index := int(_extra[4]) if _extra.size() > 4 else 0
 	var demo := await _settings_boot()
-	demo.set_scene(0)
+	demo.set_scene(scene_index)
 	for i in 60:
 		await process_frame
 	demo.set_capture_ui(false)
@@ -11983,7 +11982,7 @@ func _run_explosion_spam() -> void:
 	var center := ExplosionActions.aim_point(demo.camera, Vector2(root.size) * Vector2(0.5, 0.62), 20.0)
 	print("SPAM cfg interval=%.2f count=%d override=%d baseline_resident=%d budget=%d cell=%.2f pulse=%.2f max_blasts=%d center=%s time_scale=%.2f" % [
 		interval_s, count, int(override), baseline, int(base_stats.get("budget", 0)), solver.cell_size,
-		ExplosionScenery.base_charge(0).pulse_duration_s, FireGpuSolver.MAX_BLASTS, center, Engine.time_scale])
+		ExplosionScenery.base_charge(scene_index).pulse_duration_s, FireGpuSolver.MAX_BLASTS, center, Engine.time_scale])
 	var thrown := 0
 	var refused := 0
 	var det_box := [0]
@@ -12027,9 +12026,7 @@ func _run_explosion_spam() -> void:
 		var res := int(stats.get("resident", 0))
 		var free := int(stats.get("free", 0))
 		var exh := int(stats.get("exhausted", 0))
-		var budget := float(stats.get("budget", 1))
-		var soft := budget if solver.tile_budget <= 0 else minf(float(solver.tile_budget), budget)
-		var relief := lerpf(solver.blast_relief_max, 1.0, clampf(maxf(float(free) - (budget - soft), 0.0) / (soft * FireGpuSolver.TILE_RELIEF_FRACTION), 0.0, 1.0))
+		var relief := float(stats.get("relief", 1.0))
 		var used := 0
 		for s in system._slots:
 			if not s.is_empty():
@@ -12208,9 +12205,7 @@ func _run_explosion_samespot() -> void:
 				await _tile_audit(solver, origin, audit_state, audit_dir, "s%d_det%d_%dms" % [scene_index, det_times.size(), int(last_delay * 1000.0)] if want_image else "", now)
 		if now >= next_print_s:
 			var stats := solver.get_debug_pool_stats()
-			var budget := float(stats.get("budget", 1))
-			var soft := budget if solver.tile_budget <= 0 else minf(float(solver.tile_budget), budget)
-			var relief := lerpf(solver.blast_relief_max, 1.0, clampf(maxf(float(stats.get("free", 0)) - (budget - soft), 0.0) / (soft * FireGpuSolver.TILE_RELIEF_FRACTION), 0.0, 1.0))
+			var relief := float(stats.get("relief", 1.0))
 			print("SAMESPOT t=%.2f det=%d resident=%d cores=%d free=%d relief=%.2f exhausted=%d" % [now, det_times.size(), int(stats.get("resident", 0)), int(stats.get("cores", 0)), int(stats.get("free", 0)), relief, int(stats.get("exhausted", 0))])
 			next_print_s += 0.25
 	if audit_dir != "":
@@ -12286,9 +12281,7 @@ func _tile_audit(solver: FireGpuSolver, origin: Vector3, state: Dictionary, out_
 	var tile := FireTilePool.TILE
 	var amb := solver.ambient_temperature
 	var pool_stats := solver.get_debug_pool_stats()
-	var budget := float(pool_stats.get("budget", 1))
-	var soft := budget if solver.tile_budget <= 0 else minf(float(solver.tile_budget), budget)
-	var relief := lerpf(solver.blast_relief_max, 1.0, clampf(maxf(float(pool_stats.get("free", 0)) - (budget - soft), 0.0) / (soft * FireGpuSolver.TILE_RELIEF_FRACTION), 0.0, 1.0))
+	var relief := float(pool_stats.get("relief", 1.0))
 	var hot := [0, 0]
 	var soot := [0, 0]
 	var dirs := [Vector3i(1, 0, 0), Vector3i(-1, 0, 0), Vector3i(0, 1, 0), Vector3i(0, -1, 0), Vector3i(0, 0, 1), Vector3i(0, 0, -1)]

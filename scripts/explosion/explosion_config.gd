@@ -21,9 +21,9 @@ const VORTICITY_RAMP_S := 0.3
 @export_range(0.05, 20.0, 0.05) var keep_speed_mps := 0.5
 ## Resident tile capacity: 2048 or 4096 (the large atlas needs 16 KB of compute shared memory, else the solver falls back).
 @export_range(2048, 4096, 2048) var pool_slots := 2048
-## Tiles the keep bars may fill before they ramp up and new tiles are refused; 0 uses the whole pool. The rest is held back for new blast seeds.
+## Tiles the keep bars may fill before they rise and new tiles are refused; 0 uses the whole pool. The rest is held back for new blast seeds.
 @export_range(0, 4096, 1) var soft_budget_tiles := 0
-## Factor the keep bars reach when the soft budget is spent; under spam the thin smoke tail is released first. The shipped ramp tops out at 8.
+## Largest factor the keep bars rise to while the soft budget runs short; under spam the thin smoke tail is released first. The shipped ramp tops out at 8.
 @export_range(1.0, 1000.0, 1.0) var relief_max := FireGpuSolver.TILE_RELIEF_MAX
 ## Multiplies the cut-offs that keep a tile resident; above 1 the faint smoke tail is released sooner.
 @export_range(1.0, 1000.0, 0.5) var tile_keep_scale := 1.0

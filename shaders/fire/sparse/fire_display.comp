@@ -6,7 +6,8 @@
 shared uint visual_max_bits;
 shared float radiating[512];
 
-const float EDGE_FADE_CELLS = 4.0;
+// A whole tile: the keep bar can release smoke that is still visible, and a shorter fade shows the tile it was cut from.
+const float EDGE_FADE_CELLS = 8.0;
 
 void main() {
 	ivec3 c = cell_coord();
@@ -46,8 +47,8 @@ void main() {
 	// water alone would paint a permanent white cloud over a methane flame. The
 	// channel used to hold the fuel fraction, which no shader ever read.
 #ifdef FIRE_BLAST
-	float soot_floor = cfg.blast_soot.x * cfg.blast_soot.z * blast_pool_relief();
-	// Zero at the floor, so no tile cut shows, and whole from twice the floor: subtracting it would erase diluted smoke.
+	float soot_floor = cfg.blast_soot.x * cfg.blast_soot.z;
+	// Zero at the floor, so no tile released at the base bar shows a cut, and whole from twice the floor: subtracting it would erase diluted smoke.
 	float soot_visible = s2.y * smoothstep(soot_floor, 2.0 * soot_floor, s2.y);
 #else
 	float soot_visible = s2.y;

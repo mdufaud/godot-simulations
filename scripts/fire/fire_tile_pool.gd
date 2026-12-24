@@ -51,7 +51,9 @@ const C_PEAK := 4
 const C_KEEP := 5
 const C_ACTIVE := 6
 const C_NEW := 9
-const COUNTS_WORDS := 12
+const C_DOOMED := 12
+const C_RELIEF := 13
+const COUNTS_WORDS := 14
 ## Byte offsets of the two VkDispatchIndirectCommand triples inside the counts
 ## buffer, for [method RenderingDevice.compute_list_dispatch_indirect].
 const ACTIVE_ARGS_OFFSET := C_ACTIVE * 4
@@ -300,6 +302,7 @@ func bootstrap(vtis: PackedInt32Array, pin_lo := Vector3i(1, 1, 1),
 	var counts := PackedByteArray()
 	counts.resize(COUNTS_WORDS * 4)
 	counts.encode_u32(C_FREE * 4, _budget - n)
+	counts.encode_float(C_RELIEF * 4, 1.0)
 	# The y and z of both dispatch-indirect triples. Written once; nothing else
 	# ever touches these four words.
 	for word in [C_ACTIVE + 1, C_ACTIVE + 2, C_NEW + 1, C_NEW + 2]:
@@ -322,7 +325,7 @@ func bootstrap(vtis: PackedInt32Array, pin_lo := Vector3i(1, 1, 1),
 func reset_frame_counts(frame: int) -> void:
 	var zero := PackedByteArray()
 	zero.resize(4)
-	for word in [C_ACTIVE, C_REQUEST, C_NEW, C_KEEP]:
+	for word in [C_ACTIVE, C_REQUEST, C_NEW, C_KEEP, C_DOOMED]:
 		_rd.buffer_update(_buf["counts"], word * 4, 4, zero)
 	var f := PackedByteArray()
 	f.resize(4)
@@ -500,7 +503,7 @@ static func glsl_header(slots := NSLOTS) -> String:
 	])
 	var counters := {"C_FREE": C_FREE, "C_REQUEST": C_REQUEST, "C_FRAME": C_FRAME,
 		"C_EXHAUST": C_EXHAUST, "C_PEAK": C_PEAK, "C_KEEP": C_KEEP, "C_ACTIVE": C_ACTIVE,
-		"C_NEW": C_NEW}
+		"C_NEW": C_NEW, "C_DOOMED": C_DOOMED, "C_RELIEF": C_RELIEF}
 	for counter in counters:
 		defines.append("#define %s %du" % [counter, counters[counter]])
 	return "\n".join(defines) + "\n" + FileAccess.get_file_as_string(LAYOUT_HEADER) + "\n" \

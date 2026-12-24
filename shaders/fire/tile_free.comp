@@ -17,6 +17,11 @@ void main() {
 	// Unsigned subtraction is safe: wanted_frame is only ever set to the current
 	// or an earlier frame, so frame - wanted never wraps.
 	if (pc.frame - sm_wanted(slot) <= pc.hold_frames) {
+#ifdef FIRE_BLAST
+		if (sm_wanted(slot) != pc.frame) {
+			atomicAdd(counts[C_DOOMED], 1u);
+		}
+#endif
 		return;
 	}
 

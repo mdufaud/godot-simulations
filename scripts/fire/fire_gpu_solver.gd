@@ -121,8 +121,8 @@ const STAT_MASS_SCALE := 1e9
 ##   explosion  velocity clamp, blast count, curl-noise strength (0 = off), keep speed
 ##   blast_carry per slot: horizontal velocity [m/s] added once inside the source sphere, share of the O2 removed at its centre by the injection (0 = none)
 ##   blast_ring per slot: ring radius [m], ring half width [m], ring height [m], sphere lobe wavelength [m] (0 = 4 cells) or ring clump wavelength [m] (0 = a continuous band); a zero half width is a sphere
-##   blast_soot soot keep unit, decay rate [1/s], base keep threshold, reserved slots
-##   blast_relief relief slots, relief max (the tile pool's keep-bar ramp, for the soot floor and decay), pressed soot decay rate [1/s]
+##   blast_soot soot keep unit, decay rate [1/s], base keep threshold
+##   blast_relief relief max (the tile pool's largest keep-bar factor, for the soot decay), pressed soot decay rate [1/s]
 ##   turbulence curl-noise wavelength [m], band low [K], band high [K], evolution time [s]
 ##   turbulence2 curl-noise octave count (2 adds the lambda / 2 octave)
 ##   sensor     flame sensor sphere: pos.xyz, radius [m] (radius 0 = off)
@@ -411,7 +411,8 @@ const TILE_DILATE_RADIUS := 2
 ## TILE_RELIEF_MAX times its nominal value, so a pool that is running out spends
 ## what is left on the tiles with the strongest signal instead of on whichever
 ## ones asked first. A flame clears the raised bar by two orders of magnitude, so
-## what it drops is the cold smoke and entrained air at the margin.
+## what it drops is the cold smoke and entrained air at the margin. Under
+## FIRE_BLAST the factor is integrated by tile_compact instead of ramped.
 const TILE_RELIEF_FRACTION := 0.25
 const TILE_RELIEF_MAX := 8.0
 ## Virtual tiles inside this world-space box around the emitter are pinned
@@ -470,7 +471,7 @@ var blast_enabled := false
 ## under FIRE_BLAST (the shipped literals are 50 and 0.5).
 var blast_velocity_clamp_mps := 50.0
 var blast_keep_speed_mps := 0.5
-## Factor the keep bars reach at zero free tiles under FIRE_BLAST (the shipped ramp tops out at TILE_RELIEF_MAX).
+## Largest factor the keep bars rise to under FIRE_BLAST (the shipped ramp tops out at TILE_RELIEF_MAX).
 var blast_relief_max := TILE_RELIEF_MAX
 ## Soot concentration that keeps a tile resident, times tile_keep_scale; fire_display draws no soot below it.
 var blast_soot_keep := 1e-3
@@ -1658,12 +1659,12 @@ func _dilate_radius() -> int:
 	return clampi(ceili(travel_cells / float(FireTilePool.TILE)), 1, TILE_DILATE_RADIUS)
 
 
-## Soot concentration below which fire_display draws nothing, at pool relief factor [param relief] (1 with the pool not under pressure).
-func soot_floor(relief := 1.0) -> float:
-	return blast_soot_keep * TILE_ACTIVITY_THRESHOLD * tile_keep_scale * relief
+## Soot concentration below which fire_display draws nothing.
+func soot_floor() -> float:
+	return blast_soot_keep * TILE_ACTIVITY_THRESHOLD * tile_keep_scale
 
 
-## (relief slots, relief max, reserved slots) of the keep-bar ramp, for the pool passes and the soot floor alike.
+## (relief slots, relief max, reserved slots) of the keep bar, for the pool passes and the config alike.
 func _relief_params() -> Vector3:
 	var budget := _pool.budget() if tile_budget <= 0 else mini(tile_budget, _pool.budget())
 	return Vector3(float(budget) * TILE_RELIEF_FRACTION, blast_relief_max if blast_enabled else TILE_RELIEF_MAX, float(_pool.budget() - budget))
@@ -2061,9 +2062,9 @@ func _upload_config() -> void:
 		var relief := _relief_params()
 		_put_config(v, "blast_soot", [blast_soot_keep,
 			0.0 if blast_soot_half_life_s <= 0.0 else log(2.0) / blast_soot_half_life_s,
-			TILE_ACTIVITY_THRESHOLD * tile_keep_scale, relief.z])
-		_put_config(v, "blast_relief", [relief.x, relief.y,
-			0.0 if blast_pressed_soot_half_life_s <= 0.0 else log(2.0) / blast_pressed_soot_half_life_s])
+			TILE_ACTIVITY_THRESHOLD * tile_keep_scale, 0.0])
+		_put_config(v, "blast_relief", [relief.y,
+			0.0 if blast_pressed_soot_half_life_s <= 0.0 else log(2.0) / blast_pressed_soot_half_life_s, 0.0])
 		_put_config(v, "lid", [blast_lid_base_m, blast_lid_thickness_m, blast_lid_damping_per_s, 0.0])
 		_put_vec4s(v, "afterwind", _afterwind)
 		_blast_mutex.unlock()
@@ -2169,6 +2170,8 @@ func _pool_stats_from_counts(c: PackedInt32Array) -> Dictionary:
 		"allocated_this_frame": c[FireTilePool.C_NEW],
 		"exhausted": c[FireTilePool.C_EXHAUST],
 		"budget": _pool.budget(),
+		"relief": PackedInt32Array([c[FireTilePool.C_RELIEF]]).to_byte_array().decode_float(0),
+		"doomed": c[FireTilePool.C_DOOMED],
 	}
 
 
