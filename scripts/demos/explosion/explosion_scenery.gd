@@ -37,6 +37,9 @@ const NUKE_LIGHT_ENERGY_PER_M2 := 1.12e-4
 const NUKE_METRIC_SCALE := 10.0
 ## Fire light on the smoke of the kilometre scene: the gain per metre and the halving distance at metric scale 1.
 const NUKE_SMOKE_LIGHT_GAIN := 2.5
+## Peak emission of the volume; the nuclear exposure sits at the start temperature of the ball, which halves it there.
+const EMISSION_STRENGTH := 12.0
+const NUKE_EMISSION_STRENGTH := 24.0
 const NUKE_FIRE_LIGHT_CORE_M := 3.0
 const SUN_SHADOW_LENGTH_M := 8.0
 ## Taps at mid-step: a blue-noise offset prints a 1 px stipple into the sunlit smoke.
@@ -52,8 +55,8 @@ const FRAMING := [
 		pitch = -10.0, fov = 60.0, far = 300.0, zoom_speed = 1.0, move_speed = 15.0},
 	{target = Vector3(0.0, 2.2, 0.0), distance = 15.0, min_distance = 4.0, max_distance = 40.0,
 		pitch = -22.0, fov = 60.0, far = 300.0, zoom_speed = 1.0, move_speed = 15.0},
-	{target = Vector3(0.0, 568.0, 0.0), distance = 3700.0, min_distance = 1500.0, max_distance = 3800.0,
-		pitch = 8.5, fov = 19.5, far = 14000.0, zoom_speed = 150.0, move_speed = 1500.0},
+	{target = Vector3(0.0, 660.0, 0.0), distance = 3700.0, min_distance = 1500.0, max_distance = 3800.0,
+		pitch = 9.9, fov = 22.5, far = 14000.0, zoom_speed = 150.0, move_speed = 1500.0},
 ]
 
 var world_env: WorldEnvironment
@@ -232,7 +235,7 @@ static func scale_volume(presentation: FirePresentation, metric_scale: float, co
 	var coarse := metric_scale > 1.0
 	var values := {
 		max_distance = 80.0 * metric_scale, smoke_light_range = 8.0 * metric_scale,
-		noise_scale = 0.35 / metric_scale, emission_strength = 12.0,
+		noise_scale = 0.35 / metric_scale, emission_strength = NUKE_EMISSION_STRENGTH if metric_scale > NUKE_METRIC_SCALE else EMISSION_STRENGTH,
 		flame_absorption = 1.0 / metric_scale, smoke_absorption = config.soot_absorption_per_m,
 		steam_strength = 6.0 / metric_scale, steam_absorption = 4.0 / metric_scale,
 		march_step = 1.5 if coarse else 0.75, march_budget = 512 if coarse else 320,

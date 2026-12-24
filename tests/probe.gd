@@ -10967,8 +10967,9 @@ func _run_explosion_carry() -> void:
 	_finish("explosion_carry")
 
 
-const SMOKE_TIMES_S := [5.0, 15.0, 30.0, 60.0, 90.0, 120.0]
-const SMOKE_TARGET_S := [20.0, 30.0, 120.0]
+const SMOKE_TIMES_S := [5.0, 15.0, 30.0, 60.0, 90.0, 120.0, 180.0]
+## The nuclear cap is kept whole past 60 s, so its cloud takes three minutes to go.
+const SMOKE_TARGET_S := [20.0, 30.0, 180.0]
 const SMOKE_GONE_EPSILON := 5.0
 
 
@@ -11032,7 +11033,7 @@ func _run_explosion_smoke() -> void:
 	var sim_s := 0.0
 	var next := 0
 	var failed := false
-	while next < SMOKE_TIMES_S.size():
+	while next < SMOKE_TIMES_S.size() and SMOKE_TIMES_S[next] <= maxf(SMOKE_TARGET_S[scene_index], 120.0):
 		await process_frame
 		sim_s += demo.explosion.fixed_delta_s
 		if sim_s < SMOKE_TIMES_S[next]:
