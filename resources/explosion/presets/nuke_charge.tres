@@ -6,7 +6,7 @@
 [resource]
 script = ExtResource("1_charge")
 radius_m = 205.0
-temperature_k = 1800.0
+temperature_k = 2600.0
 fuel_fraction = 0.08
 soot_fraction = 1.0
 growth_ratio = 1.3

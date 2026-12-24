@@ -5,8 +5,8 @@ const RANGE_CONFIG := preload("res://resources/explosion/presets/range.tres")
 const FIREBALL_RANGE_CONFIG := preload("res://resources/explosion/presets/fireball_range.tres")
 const BARREL_CHARGE := preload("res://resources/explosion/presets/barrel_charge.tres")
 const FIREBALL_CHARGE := preload("res://resources/explosion/presets/fireball_charge.tres")
-const TEST_COUNT := 18
-const SMOKE_TARGET_S := [20.0, 30.0, 120.0]
+const TEST_COUNT := 21
+const SMOKE_TARGET_S := [20.0, 60.0, 180.0]
 const DILUTION_ALLOWANCE := 1.4
 ## Longest the smoke may stay over the floor with a free pool, dilution left out.
 const SMOKE_FREE_LIMIT_S := 90.0
@@ -34,8 +34,116 @@ func _initialize() -> void:
 	_test_chain_reach()
 	_test_nuke_front()
 	_test_refusal_rules()
+	_test_followed_source()
+	_test_trail_charge()
+	_test_muzzle_offset()
 	_check(_completed == TEST_COUNT, "only %d of %d test groups ran to their end" % [_completed, TEST_COUNT])
 	_finish("explosion_blast")
+
+
+func _test_followed_source() -> void:
+	var trail := ExplosionFireball.TRAIL_CHARGE.duplicate() as ExplosionCharge
+	_check(trail.validate() == "", "the trail charge validates")
+	for wake: float in [-0.1, 1.1]:
+		var bad := trail.duplicate() as ExplosionCharge
+		bad.wake_fraction = wake
+		_check(bad.validate() != "", "wake_fraction %.1f is refused" % wake)
+	var thrown := BARREL_CHARGE.duplicate() as ExplosionCharge
+	thrown.wake_fraction = 0.5
+	_check(thrown.validate() != "", "wake_fraction needs a continuous charge")
+	var ring := preload("res://resources/explosion/presets/front_ring_charge.tres").duplicate() as ExplosionCharge
+	ring.wake_fraction = 0.5
+	_check(ring.has_front_ring() and ring.validate() != "", "wake_fraction is refused on a front ring")
+	for share: float in [0.0, 1.1]:
+		var bad := trail.duplicate() as ExplosionCharge
+		bad.end_radius_share = share
+		_check(bad.validate() != "", "end_radius_share %.1f is refused" % share)
+
+	var system := ExplosionSystem.new()
+	system.config = FIREBALL_RANGE_CONFIG
+	system.solver = FireGpuSolver.new()
+	system._started = true
+	var nodes: Array[Node3D] = []
+	var accepted := 0
+	for i in FireGpuSolver.MAX_BLASTS:
+		var node := Node3D.new()
+		root.add_child(node)
+		nodes.append(node)
+		accepted += 1 if system.attach_source(trail, node) else 0
+	_check(accepted == FireGpuSolver.MAX_BLASTS - ExplosionSystem.SOURCE_RESERVED_SLOTS
+		and system._slots.count({}) == ExplosionSystem.SOURCE_RESERVED_SLOTS, "attach_source keeps the reserved slots free, accepted %d" % accepted)
+	system.detach_source(nodes[0])
+	nodes[1].queue_free()
+	system.advance(0.0)
+	_check(system._slots.count({}) == ExplosionSystem.SOURCE_RESERVED_SLOTS + 2, "a detached or queued node frees its slot")
+
+	system._started = false
+	system.reset()
+	system._started = true
+	var shrinking := trail.duplicate() as ExplosionCharge
+	shrinking.pulse_duration_s = 1.0
+	shrinking.end_radius_share = 0.4
+	_check(system.attach_source(shrinking, nodes[2]), "a source attaches after a reset")
+	nodes[2].global_position = Vector3(1.0, 0.0, 0.0)
+	system.advance(0.0)
+	_check(system.solver._blast_carry[0] == Vector4.ZERO and system.solver._blast_sweep[0] == Vector4(-1.0, 0.0, 0.0, 1.0),
+		"a paused frame has no wake and keeps the sweep start")
+	system.advance(0.5)
+	var carry: Vector4 = system.solver._blast_carry[0]
+	_check(is_equal_approx(carry.x, 2.0 * shrinking.wake_fraction), "the wake is wake_fraction of the node's velocity, got %.3f" % carry.x)
+	system.advance(0.25)
+	_check(system.solver._blast_sweep[0] == Vector4(0.0, 0.0, 0.0, 1.0), "the sweep restarts from the last simulated position")
+	_check(is_equal_approx(system.solver._blast[0].w, shrinking.radius_m * 0.7), "half way the radius has shrunk half way, got %.3f" % system.solver._blast[0].w)
+	system.advance(0.5)
+	_check(system._slots.count({}) == FireGpuSolver.MAX_BLASTS, "the slot frees when the pulse ends")
+	for node in nodes:
+		node.free()
+	system._started = false
+	system.free()
+	_completed += 1
+
+
+func _test_trail_charge() -> void:
+	var preset_m := ExplosionFireball.TRAIL_CHARGE.radius_m
+	var fine := preset_m / ExplosionFireball.TRAIL_MIN_CELLS * 0.5
+	_check(ExplosionFireball.trail_charge(fine) == ExplosionFireball.TRAIL_CHARGE, "fine cells keep the preset charge")
+	var coarse := preset_m / ExplosionFireball.TRAIL_MIN_CELLS * 2.0
+	_check(is_equal_approx(ExplosionFireball.trail_charge(coarse).radius_m, preset_m * 2.0), "coarse cells widen the source to the minimum cells")
+	_check(ExplosionFireball.TRAIL_CHARGE.radius_m == preset_m, "the shared preset is not written")
+	_completed += 1
+
+
+func _test_muzzle_offset() -> void:
+	var preset := preload("res://resources/explosion/presets/fireball_projectile.tres")
+	var camera := Camera3D.new()
+	root.add_child(camera)
+	camera.position = Vector3(0.0, 5.0, 10.0)
+	camera.rotation.x = -0.4
+	var container := Node3D.new()
+	root.add_child(container)
+	var launcher := ProjectileLauncher.new()
+	launcher.camera = camera
+	launcher.container = container
+	launcher.arm(preset)
+	var screen := root.get_visible_rect().size * Vector2(0.5, 0.9)
+	var origin := camera.project_ray_origin(screen)
+	var dir := camera.project_ray_normal(screen)
+	_check(dir.y < 0.0, "the test ray points at the ground")
+	var target := origin + dir * ((origin.y - preset.radius_m) / -dir.y)
+	launcher.fire(screen)
+	var ball := container.get_child(0) as RigidBody3D
+	_check(ball.position.is_equal_approx(origin + dir * 0.6), "a zero muzzle offset spawns 0.6 m along the ray")
+	_check(ball.linear_velocity.is_equal_approx((target - (origin + dir * 0.6)).normalized() * preset.speed_mps),
+		"a zero muzzle offset keeps the direction to the aimed point")
+	launcher.muzzle_offset_m = Vector3(0.6, -0.5, -1.0)
+	launcher.fire(screen)
+	var thrown := container.get_child(1) as RigidBody3D
+	var hand := camera.global_transform * launcher.muzzle_offset_m
+	_check(thrown.position.is_equal_approx(hand), "the muzzle offset moves the spawn in camera space")
+	_check(thrown.linear_velocity.is_equal_approx((target - hand).normalized() * preset.speed_mps), "the flight is re-aimed at the same point")
+	camera.free()
+	container.free()
+	_completed += 1
 
 
 func _test_impulse_law() -> void:

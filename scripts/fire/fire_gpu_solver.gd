@@ -121,6 +121,7 @@ const STAT_MASS_SCALE := 1e9
 ##   explosion  velocity clamp, blast count, curl-noise strength (0 = off), keep speed
 ##   blast_carry per slot: horizontal velocity [m/s] added once inside the source sphere, share of the O2 removed at its centre by the injection (0 = none)
 ##   blast_ring per slot: ring radius [m], ring half width [m], ring height [m], sphere lobe wavelength [m] (0 = 4 cells) or ring clump wavelength [m] (0 = a continuous band); a zero half width is a sphere
+##   blast_sweep per slot: position at the previous simulated frame minus the current one [m], 1 for a followed source (its blast_carry velocity is then the wake the flow is brought to) else 0
 ##   blast_soot soot keep unit, decay rate [1/s], base keep threshold
 ##   blast_relief relief max (the tile pool's largest keep-bar factor, for the soot decay), pressed soot decay rate [1/s]
 ##   turbulence curl-noise wavelength [m], band low [K], band high [K], evolution time [s]
@@ -142,7 +143,7 @@ const CONFIG_LAYOUT := [
 	["blast", MAX_BLASTS], ["blast_rate", MAX_BLASTS], ["explosion", 1],
 	["turbulence", 1], ["turbulence2", 1], ["blast_carry", MAX_BLASTS], ["blast_soot", 1],
 	["blast_relief", 1], ["lid", 1], ["afterwind", 2], ["blast_ring", MAX_BLASTS],
-	["sensor", 1], ["radiation_blast", 1],
+	["sensor", 1], ["radiation_blast", 1], ["blast_sweep", MAX_BLASTS],
 ]
 
 enum { EVENT_FUEL = 1, EVENT_IGNITE = 2, EVENT_WATER = 3, EVENT_SMOTHER = 4,
@@ -573,6 +574,7 @@ var _blast := PackedVector4Array()
 var _blast_rate := PackedVector4Array()
 var _blast_carry := PackedVector4Array()
 var _blast_ring := PackedVector4Array()
+var _blast_sweep := PackedVector4Array()
 var _afterwind := PackedVector4Array([Vector4.ZERO, Vector4.ZERO])
 var _blast_mutex := Mutex.new()
 var _stats := PackedInt64Array()
@@ -755,17 +757,20 @@ func set_wood_emitters(emitters: Array) -> void:
 ## Active detonation charges. [param blast] holds (centre xyz in push_event space,
 ## radius_m) and [param blast_rate] (divergence_per_s, temperature_k, fuel_fraction,
 ## soot_fraction); a zero divergence_per_s is inactive. [param blast_carry] holds
-## (velocity xyz, O2 share removed). The caller shapes the pulse
+## (velocity xyz, O2 share removed) and [param blast_sweep] (previous minus current
+## position, 1 for a source that follows a node). The caller shapes the pulse
 ## by updating the rate every frame. Only read when [member blast_enabled].
 ## Safe to call from the main thread.
 func set_blasts(blast: PackedVector4Array, blast_rate: PackedVector4Array,
-		blast_carry := PackedVector4Array(), blast_ring := PackedVector4Array()) -> void:
+		blast_carry := PackedVector4Array(), blast_ring := PackedVector4Array(),
+		blast_sweep := PackedVector4Array()) -> void:
 	var count := mini(mini(blast.size(), blast_rate.size()), MAX_BLASTS)
 	_blast_mutex.lock()
 	_blast = blast.slice(0, count)
 	_blast_rate = blast_rate.slice(0, count)
 	_blast_carry = blast_carry.slice(0, mini(blast_carry.size(), count))
 	_blast_ring = blast_ring.slice(0, mini(blast_ring.size(), count))
+	_blast_sweep = blast_sweep.slice(0, mini(blast_sweep.size(), count))
 	_blast_mutex.unlock()
 
 
@@ -2050,6 +2055,7 @@ func _upload_config() -> void:
 		_put_vec4s(v, "blast_rate", _blast_rate)
 		_put_vec4s(v, "blast_carry", _blast_carry)
 		_put_vec4s(v, "blast_ring", _blast_ring)
+		_put_vec4s(v, "blast_sweep", _blast_sweep)
 		var blast_count := _blast.size()
 		_blast_mutex.unlock()
 		_put_config(v, "explosion", [blast_velocity_clamp_mps, float(blast_count),

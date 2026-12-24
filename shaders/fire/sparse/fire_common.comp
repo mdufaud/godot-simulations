@@ -584,9 +584,23 @@ const float BLAST_LUMP_FLOOR = 0.3;
 const float BLAST_FINE_LUMP_SHARE = 0.4;
 const float BLAST_FINE_LUMP_WEIGHT = 0.35;
 
+// Followed source: distance to the segment it swept, lobes fixed in the world so they stay behind it.
+float blast_swept_falloff(vec3 p, int i) {
+	vec4 sweep = cfg.blast_sweep[i];
+	vec3 rel = p - cfg.blast[i].xyz;
+	float t = clamp(dot(rel, sweep.xyz) / max(dot(sweep.xyz, sweep.xyz), 1e-6), 0.0, 1.0);
+	float lobe_m = max(cfg.blast_ring[i].w, BLAST_WAVELENGTH_CELLS * params.cell.x);
+	float n = blast_noise(p / lobe_m + vec3(float(i) * 13.7, float(i) * 5.1, float(i) * 9.3));
+	float d = length(rel - sweep.xyz * t) * (1.0 + BLAST_ROUGHNESS * n);
+	return 1.0 - smoothstep(0.0, max(cfg.blast[i].w, 1e-6), d);
+}
+
 // Both the divergence source and the injection use this one function. The noise only
 // pushes the edge inward, so the sphere stays inside the tiles seeded around its radius.
 float blast_falloff(vec3 p, int i) {
+	if (cfg.blast_sweep[i].w > 0.5) {
+		return blast_swept_falloff(p, i);
+	}
 	vec3 centre = cfg.blast[i].xyz;
 	vec3 offset = centre * 0.173 + vec3(float(i) * 13.7, float(i) * 5.1, float(i) * 9.3);
 	vec4 ring = cfg.blast_ring[i];

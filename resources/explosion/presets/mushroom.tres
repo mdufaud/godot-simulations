@@ -26,5 +26,5 @@ pressed_soot_half_life_s = 8.0
 lid_base_m = 600.0
 lid_thickness_m = 170.0
 lid_damping_per_s = 1.0
-exposure_temperature_k = 2050.0
+exposure_temperature_k = 2600.0
 billow = ExtResource("2_billow")

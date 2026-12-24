@@ -1,8 +1,10 @@
 class_name ExplosionFireball extends RefCounted
 
 const FLAME_SHADER := preload("res://shaders/wildfire/flame.gdshader")
-const SPRITE_SHADER := preload("res://shaders/wildfire/fire_sprite.gdshader")
 const CORE_SHADER := preload("res://shaders/explosion/fireball_core.gdshader")
+## Gas source a thrown ball drags; its radius never drops under TRAIL_MIN_CELLS solver cells.
+const TRAIL_CHARGE := preload("res://resources/explosion/presets/fireball_trail.tres")
+const TRAIL_MIN_CELLS := 2.5
 ## Look radius; the collision sphere stays the preset's radius.
 const VISUAL_RADIUS_M := 0.3
 const LIGHT_COLOR := Color(1.0, 0.55, 0.2)
@@ -15,12 +17,9 @@ const SHEATH_COUNT := 10
 const SHEATH_SIZE_M := 0.4
 const TAIL_SPEED_MPS := Vector2(4.0, 7.0)
 const TAIL_DAMPING := 2.5
-const SMOKE_COUNT := 400
-const SMOKE_LIFETIME_S := 1.5
-const SMOKE_SIZE_M := 0.9
 const EMBER_COUNT := 24
 const EMBER_LIFETIME_S := 0.9
-const EMBER_SIZE_M := 0.07
+const EMBER_SIZE_M := 0.035
 const VISIBILITY_M := 30.0
 ## A ball that only touched the ground keeps rolling this long, so it can still reach a barrel.
 const GROUND_ROLL_WINDOW_S := 1.0
@@ -28,15 +27,13 @@ const TRAIL_LINGER_S := 0.25
 
 static var _noise: NoiseTexture2D
 static var _flame_material: ShaderMaterial
-static var _smoke_material: ShaderMaterial
-static var _grow: CurveTexture
 static var _shrink: CurveTexture
 static var _core_material: ShaderMaterial
 static var _ember_material: StandardMaterial3D
 
 
-## Dresses a freshly spawned projectile: a white-hot core, flame licks and a short smoke trail left in world space, and a light that travels with it.
-static func attach(ball: RigidBody3D, preset: ProjectilePreset) -> void:
+## Dresses a freshly spawned projectile: a white-hot core, embers and a light that travels with it, and a gas source in [param system] that follows it; flame sprites stand in when no source slot is free.
+static func attach(ball: RigidBody3D, preset: ProjectilePreset, system: ExplosionSystem) -> void:
 	var back := -(ball.get_meta("launch_velocity", Vector3.FORWARD) as Vector3).normalized()
 	for child in ball.get_children():
 		var core := child as MeshInstance3D
@@ -45,13 +42,15 @@ static func attach(ball: RigidBody3D, preset: ProjectilePreset) -> void:
 			sphere.radius = VISUAL_RADIUS_M
 			sphere.height = VISUAL_RADIUS_M * 2.0
 			sphere.material = _core()
-	var tail := _particles(_flame_process(back), FLAME_SIZE_M, _flames(), FLAME_COUNT, FLAME_LIFETIME_S)
-	tail.local_coords = true
-	ball.add_child(tail)
-	var sheath := _particles(_sheath_process(), SHEATH_SIZE_M, _flames(), SHEATH_COUNT, FLAME_LIFETIME_S)
-	sheath.local_coords = true
-	ball.add_child(sheath)
-	ball.add_child(_particles(_smoke_process(), SMOKE_SIZE_M, _smoke(), SMOKE_COUNT, SMOKE_LIFETIME_S))
+	if system.attach_source(trail_charge(system.config.cell_size_m), ball):
+		_hide_core(ball)
+	else:
+		var tail := _particles(_flame_process(back), FLAME_SIZE_M, _flames(), FLAME_COUNT, FLAME_LIFETIME_S)
+		tail.local_coords = true
+		ball.add_child(tail)
+		var sheath := _particles(_sheath_process(), SHEATH_SIZE_M, _flames(), SHEATH_COUNT, FLAME_LIFETIME_S)
+		sheath.local_coords = true
+		ball.add_child(sheath)
 	var embers := _particles(_ember_process(back), EMBER_SIZE_M, _embers(), EMBER_COUNT, EMBER_LIFETIME_S)
 	ball.add_child(embers)
 	var light := OmniLight3D.new()
@@ -59,13 +58,30 @@ static func attach(ball: RigidBody3D, preset: ProjectilePreset) -> void:
 	light.light_energy = LIGHT_ENERGY
 	light.omni_range = LIGHT_RANGE_M
 	ball.add_child(light)
-	ball.body_entered.connect(_burn_out.bind(ball, preset), CONNECT_ONE_SHOT)
+	ball.body_entered.connect(_burn_out.bind(ball, preset, system), CONNECT_ONE_SHOT)
 	if not preset.explodes:
 		ball.body_entered.connect(_despawn_on_barrel.bind(ball))
 
 
-## First contact: the flames and the light go out, the smoke and embers stay behind in the world, and a ball that does not explode despawns after the roll window.
-static func _burn_out(_other: Node, ball: RigidBody3D, preset: ProjectilePreset) -> void:
+## The burning gas is the ball: a mesh inside it reads as a disc.
+static func _hide_core(ball: RigidBody3D) -> void:
+	for child in ball.get_children():
+		if child is MeshInstance3D:
+			child.visible = false
+
+
+static func trail_charge(cell_size_m: float) -> ExplosionCharge:
+	var radius_m := TRAIL_MIN_CELLS * cell_size_m
+	if TRAIL_CHARGE.radius_m >= radius_m:
+		return TRAIL_CHARGE
+	var charge := TRAIL_CHARGE.duplicate() as ExplosionCharge
+	charge.radius_m = radius_m
+	return charge
+
+
+## First contact: the fire and the light go out, the embers stay behind in the world, and a ball that does not explode despawns after the roll window.
+static func _burn_out(_other: Node, ball: RigidBody3D, preset: ProjectilePreset, system: ExplosionSystem) -> void:
+	system.detach_source(ball)
 	var world := ball.get_parent()
 	for child in ball.get_children():
 		if child is OmniLight3D:
@@ -150,25 +166,6 @@ static func _sheath_process() -> ParticleProcessMaterial:
 	return process
 
 
-static func _smoke_process() -> ParticleProcessMaterial:
-	var process := ParticleProcessMaterial.new()
-	process.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
-	process.emission_sphere_radius = VISUAL_RADIUS_M * 0.5
-	process.direction = Vector3.UP
-	process.spread = 60.0
-	process.initial_velocity_min = 0.1
-	process.initial_velocity_max = 0.4
-	process.gravity = Vector3(0.0, 0.5, 0.0)
-	process.scale_min = 0.5
-	process.scale_max = 0.8
-	process.scale_curve = _grow_curve()
-	process.angle_min = -180.0
-	process.angle_max = 180.0
-	process.anim_offset_max = 1.0
-	process.color = Color(1.0, 1.0, 1.0, 0.7)
-	return process
-
-
 static func _ember_process(back: Vector3) -> ParticleProcessMaterial:
 	var process := ParticleProcessMaterial.new()
 	process.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE_SURFACE
@@ -200,7 +197,7 @@ static func _embers() -> StandardMaterial3D:
 		dot.gradient.set_color(0, Color(1.0, 0.7, 0.25, 1.0))
 		dot.gradient.set_color(1, Color(1.0, 0.3, 0.05, 0.0))
 		_ember_material.albedo_texture = dot
-		_ember_material.albedo_color = Color(2.0, 1.4, 0.6)
+		_ember_material.albedo_color = Color(1.8, 0.7, 0.15)
 	return _ember_material
 
 
@@ -215,24 +212,6 @@ static func _flames() -> ShaderMaterial:
 		_flame_material.set_shader_parameter("heat_bias", -0.2)
 		_flame_material.set_shader_parameter("opacity", 0.8)
 	return _flame_material
-
-
-static func _smoke() -> ShaderMaterial:
-	if _smoke_material == null:
-		_smoke_material = ShaderMaterial.new()
-		_smoke_material.shader = SPRITE_SHADER
-		_smoke_material.render_priority = -1
-		_smoke_material.set_shader_parameter("noise_tex", _noise_texture())
-		_smoke_material.set_shader_parameter("tint_young", Vector3(0.55, 0.52, 0.5))
-		_smoke_material.set_shader_parameter("tint_old", Vector3(0.3, 0.3, 0.3))
-		_smoke_material.set_shader_parameter("opacity", 0.7)
-		_smoke_material.set_shader_parameter("erosion", 0.45)
-		_smoke_material.set_shader_parameter("edge_softness", 0.5)
-		_smoke_material.set_shader_parameter("light_ceiling", 1.0)
-		_smoke_material.set_shader_parameter("flow_speed", 0.25)
-		_smoke_material.set_shader_parameter("fade_in", 0.25)
-		_smoke_material.set_shader_parameter("fade_out_start", 0.5)
-	return _smoke_material
 
 
 static func _noise_texture() -> NoiseTexture2D:
@@ -258,14 +237,3 @@ static func _shrink_curve() -> CurveTexture:
 		_shrink = CurveTexture.new()
 		_shrink.curve = curve
 	return _shrink
-
-
-static func _grow_curve() -> CurveTexture:
-	if _grow == null:
-		var curve := Curve.new()
-		curve.add_point(Vector2(0.0, 0.5))
-		curve.add_point(Vector2(0.4, 1.0))
-		curve.add_point(Vector2(1.0, 0.6))
-		_grow = CurveTexture.new()
-		_grow.curve = curve
-	return _grow

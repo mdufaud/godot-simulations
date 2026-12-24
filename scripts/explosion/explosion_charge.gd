@@ -23,6 +23,10 @@ class_name ExplosionCharge extends Resource
 @export_range(0.0, 1.0, 0.01) var carry_fraction := 0.0
 ## Re-injected every simulated frame of the pulse and never signalled: a dust or smoke source.
 @export var continuous := false
+## Followed source only (ExplosionSystem.attach_source): share of the node's velocity the gas inside the source is brought to.
+@export_range(0.0, 1.0, 0.01) var wake_fraction := 0.0
+## Followed source only: share of radius_m the source has shrunk to when its pulse ends, linear in age.
+@export_range(0.01, 1.0, 0.01) var end_radius_share := 1.0
 ## Depth of the centre below the ground when released as a companion: a flat disc, not a dome.
 @export_range(0.0, 100.0, 0.5) var sink_m := 0.0
 ## Released on the ground under the charge, one frame after it; it may carry a companion of its own.
@@ -123,6 +127,12 @@ func validate() -> String:
 		return "carry_fraction must be in [0, 1]"
 	if carry_fraction > 0.0 and continuous:
 		return "carry_fraction must be 0 for a continuous charge"
+	if wake_fraction < 0.0 or wake_fraction > 1.0:
+		return "wake_fraction must be in [0, 1]"
+	if wake_fraction > 0.0 and (not continuous or has_front_ring()):
+		return "wake_fraction needs a continuous charge without a front ring"
+	if end_radius_share <= 0.0 or end_radius_share > 1.0:
+		return "end_radius_share must be in (0, 1]"
 	if afterwind_mps < 0.0 or afterwind_radius_m < 0.0 or afterwind_height_m < 0.0 or afterwind_tau_s < 0.0:
 		return "afterwind values must not be negative"
 	if afterwind_mps > 0.0 and (afterwind_radius_m <= 0.0 or afterwind_height_m <= 0.0 or afterwind_tau_s <= 0.0):
