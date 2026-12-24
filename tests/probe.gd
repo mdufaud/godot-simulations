@@ -10968,8 +10968,8 @@ func _run_explosion_carry() -> void:
 
 
 const SMOKE_TIMES_S := [5.0, 15.0, 30.0, 60.0, 90.0, 120.0, 180.0]
-## The nuclear cap is kept whole past 60 s, so its cloud takes three minutes to go.
-const SMOKE_TARGET_S := [20.0, 30.0, 180.0]
+## Barrel smoke thins out instead of being cut, and the nuclear cap is kept whole past 60 s: both take longer to go.
+const SMOKE_TARGET_S := [20.0, 60.0, 180.0]
 const SMOKE_GONE_EPSILON := 5.0
 
 
@@ -11946,6 +11946,142 @@ func _run_explosion_cap() -> void:
 	print("EXPLOSION CAP cam end target=%s distance=%.1f pitch=%.1f fov=%.1f pos=%s" % [demo.orbit_cam.target, demo.orbit_cam.distance, demo.orbit_cam.pitch, demo.camera.fov, demo.camera.global_position])
 	print("EXPLOSION CAP DONE")
 	quit(0)
+
+
+const TRAIL_STEP_S := 0.1
+const TRAIL_FLIGHT_FRAMES := 6
+const TRAIL_SCREEN := Vector2(0.5, 0.35)
+const TRAIL_HOT_K := 500.0
+const TRAIL_BEHIND_M := Vector2(0.5, 4.0)
+const TRAIL_SAMPLE_M := 0.1
+const TRAIL_BALLS := 8
+
+
+func _trail_followed(system: ExplosionSystem) -> Array:
+	return system._slots.filter(func(slot: Dictionary) -> bool: return slot.has("node"))
+
+
+func _trail_dead(system: ExplosionSystem) -> int:
+	return _trail_followed(system).filter(func(slot: Dictionary) -> bool:
+		return not is_instance_valid(slot.node) or slot.node.is_queued_for_deletion()).size()
+
+
+func _trail_read(solver: FireGpuSolver, points: PackedVector3Array, out: Dictionary) -> void:
+	var rd: RenderingDevice = solver._rd
+	var pool: FireTilePool = solver._pool
+	var indir := rd.texture_get_data(pool._tex["indir"], 0).to_int32_array()
+	var scal := rd.texture_get_data(solver._tex["scal" + ("_a" if solver._parity == 0 else "_b")], 0).to_float32_array()
+	var cells := pool.atlas_cells()
+	var dims := solver.sim_dims()
+	var tile := FireTilePool.TILE
+	var half := Vector3(dims.x, 0.0, dims.z) * solver.cell_size * 0.5
+	var temps := PackedFloat32Array()
+	for p in points:
+		var c := Vector3i(((p + half) / solver.cell_size).floor())
+		var slot := indir[FireTilePool.vti_of(c / tile)]
+		var temp := solver.ambient_temperature
+		if slot >= 0:
+			var at := pool.atlas_origin(slot) + c % tile
+			temp = scal[((at.z * cells.y + at.y) * cells.x + at.x) * 4]
+		temps.append(temp)
+	out["temps"] = temps
+	out["done"] = true
+
+
+# explosion_trail: one throw moved by hand at fixed steps, gas temperature read along the flight line; then the slot reserve, pause, Clear smoke and Reset.
+func _run_explosion_trail() -> void:
+	var demo := await _settings_boot()
+	demo.set_scene(0)
+	for i in 30:
+		await process_frame
+	var system: ExplosionSystem = demo.explosion
+	var solver: FireGpuSolver = system.solver
+	var screen := Vector2(root.size) * TRAIL_SCREEN
+	solver.max_catchup_steps = ceili(TRAIL_STEP_S / solver.timestep)
+	system.fixed_delta_s = TRAIL_STEP_S
+	demo.launcher.fire(screen)
+	var ball: RigidBody3D = demo.projectile_root.get_child(0)
+	ball.freeze = true
+	var velocity: Vector3 = ball.get_meta("launch_velocity")
+	_check(_trail_followed(system).size() == 1, "explosion_trail: a thrown ball holds one source slot")
+	for i in TRAIL_FLIGHT_FRAMES:
+		await process_frame
+		ball.global_position += velocity * TRAIL_STEP_S
+	await process_frame
+	system.fixed_delta_s = 0.0
+	for i in 3:
+		await process_frame
+	var points := PackedVector3Array()
+	var behind := TRAIL_BEHIND_M.x
+	while behind <= TRAIL_BEHIND_M.y + 1e-3:
+		points.append(ball.global_position - velocity.normalized() * behind)
+		behind += TRAIL_SAMPLE_M
+	var out := {}
+	RenderingServer.call_on_render_thread(_trail_read.bind(solver, points, out))
+	await _fire_parity_wait(out, 60000)
+	var temps: PackedFloat32Array = out.get("temps", PackedFloat32Array())
+	var cold := 0
+	var lowest := INF
+	for temp in temps:
+		lowest = minf(lowest, temp)
+		cold += 1 if temp <= TRAIL_HOT_K else 0
+	print("EXPLOSION TRAIL ball=%s samples=%d cold=%d min_k=%.0f" % [ball.global_position, temps.size(), cold, lowest])
+	_check(temps.size() == points.size() and cold == 0,
+		"explosion_trail: every sample from %.1f to %.1f m behind the ball is above %.0f K (%d cold)" % [TRAIL_BEHIND_M.x, TRAIL_BEHIND_M.y, TRAIL_HOT_K, cold])
+
+	system.fixed_delta_s = -1.0
+	for i in TRAIL_BALLS - 1:
+		demo.launcher.fire(screen + Vector2(40.0 * (i - 3), 0.0))
+	await process_frame
+	await process_frame
+	var followed := _trail_followed(system).size()
+	var free_slots := system._slots.count({})
+	print("EXPLOSION TRAIL flying=%d followed=%d free=%d" % [demo.launcher.flying_count(), followed, free_slots])
+	_check(demo.launcher.flying_count() == TRAIL_BALLS and followed == FireGpuSolver.MAX_BLASTS - ExplosionSystem.SOURCE_RESERVED_SLOTS
+		and free_slots == ExplosionSystem.SOURCE_RESERVED_SLOTS, "explosion_trail: %d balls in flight never take the reserved slots" % TRAIL_BALLS)
+
+	demo.set_paused(true)
+	for i in 3:
+		await process_frame
+	var before: Array = _trail_followed(system).map(func(slot: Dictionary) -> Vector3: return slot.origin)
+	var simulated := solver.simulation_time
+	for slot: Dictionary in _trail_followed(system):
+		(slot.node as RigidBody3D).freeze = true
+		(slot.node as Node3D).global_position += Vector3(0.0, 1.0, 0.0)
+	for i in 5:
+		await process_frame
+	var after: Array = _trail_followed(system).map(func(slot: Dictionary) -> Vector3: return slot.origin)
+	print("EXPLOSION TRAIL paused events=%d simulated_s=%.4f" % [solver._events.size(), solver.simulation_time - simulated])
+	_check(solver._events.is_empty() and solver.simulation_time == simulated and before == after,
+		"explosion_trail: a paused frame injects nothing and keeps the sweep start")
+	demo.set_paused(false)
+
+	demo.reset_simulation()
+	await process_frame
+	demo.launcher.fire(screen)
+	demo.detonate_scene()
+	await process_frame
+	var with_fragments := _trail_followed(system).size()
+	demo.clear_smoke()
+	for i in 3:
+		await process_frame
+	print("EXPLOSION TRAIL clear followed_before=%d after=%d dead=%d fragments=%d" % [with_fragments,
+		_trail_followed(system).size(), _trail_dead(system), demo._fx.fragments.get_child_count()])
+	_check(with_fragments > 1 and _trail_followed(system).size() == 1 and _trail_dead(system) == 0 and demo._fx.fragments.get_child_count() == 0,
+		"explosion_trail: Clear smoke frees the fragment slots and leaves no slot of a dead node")
+
+	demo.launcher.fire(screen)
+	for i in 3:
+		await process_frame
+	var mid_flight := _trail_followed(system).size()
+	demo.reset_simulation()
+	var at_reset := FireGpuSolver.MAX_BLASTS - system._slots.count({})
+	for i in 3:
+		await process_frame
+	var active := FireGpuSolver.MAX_BLASTS - system._slots.count({})
+	print("EXPLOSION TRAIL reset followed_before=%d active_at_reset=%d active_after=%d" % [mid_flight, at_reset, active])
+	_check(mid_flight > 0 and at_reset == 0 and active == 0, "explosion_trail: Reset in mid flight leaves no active slot")
+	_finish("explosion_trail")
 
 
 # explosion_spam <interval_s> <count> <override 0|1> [speed=,temp=,half=,scale=,soot= overrides] [scene, default 0]: one throw per interval of game time at spread range points; override bypasses cooldown and in-flight cap. Stats every 0.5 s.
