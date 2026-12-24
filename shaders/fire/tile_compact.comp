@@ -8,6 +8,13 @@
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
+#ifdef FIRE_BLAST
+// Natural log of the relief factor's step per topology refresh at full error. It falls slower than it rises: a bar that
+// drops back within hold_frames takes the tiles it condemned back, and none is ever freed.
+const float RELIEF_RISE_PER_REFRESH = 0.4;
+const float RELIEF_FALL_PER_REFRESH = 0.05;
+#endif
+
 void main() {
 	uint slot = gl_GlobalInvocationID.x;
 
@@ -19,6 +26,12 @@ void main() {
 		uint succ = min(nreq, claimable_free());
 		counts[C_EXHAUST] += nreq - succ;
 		counts[C_FREE] = fstart - succ;
+#ifdef FIRE_BLAST
+		float available = float(claimable_free() + counts[C_DOOMED]);
+		float error = clamp(1.0 - available / max(pc.relief.x, 1.0), -1.0, 1.0);
+		float relief = uintBitsToFloat(counts[C_RELIEF]) * exp(error * (error > 0.0 ? RELIEF_RISE_PER_REFRESH : RELIEF_FALL_PER_REFRESH));
+		counts[C_RELIEF] = floatBitsToUint(clamp(relief, 1.0, pc.relief.y));
+#endif
 	}
 
 	if (slot >= NSLOTS) {

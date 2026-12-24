@@ -537,7 +537,7 @@ func _run_temperature_ab() -> void:
 		presentation.set_volume_parameter("temperature_filter_min_transmittance", _ab_trans)
 	var base := _out.get_basename()
 	var volume_rid := RID()
-	var volume_viewport: SubViewport = presentation.get("_volume_vp")
+	var volume_viewport: SubViewport = presentation.volume_viewport() if presentation.has_method("volume_viewport") else null
 	if volume_viewport != null:
 		volume_rid = volume_viewport.get_viewport_rid()
 		RenderingServer.viewport_set_measure_render_time(volume_rid, true)
@@ -655,7 +655,7 @@ func _run_variant_ab() -> void:
 	presentation.set_volume_parameter("scroll_speed", 0.0)
 	presentation.set_volume_parameter("animated_jitter", false)
 	var base := _out.get_basename()
-	var volume_viewport: SubViewport = presentation.get("_volume_vp")
+	var volume_viewport: SubViewport = presentation.volume_viewport() if presentation.has_method("volume_viewport") else null
 	var volume_rid := volume_viewport.get_viewport_rid() if volume_viewport != null else RID()
 	if volume_rid.is_valid():
 		RenderingServer.viewport_set_measure_render_time(volume_rid, true)

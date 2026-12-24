@@ -16,18 +16,29 @@ const PLAIN_SIZE_M := 60000.0
 const PLAIN_TILE_M := 333.0
 ## Depth fog starts here and reaches full strength at the camera far plane, hiding the plain's far edge.
 const FOG_BEGIN_M := 6000.0
+const PLAIN_COLORS: Array[Color] = [Color(0.3, 0.3, 0.2), Color(0.46, 0.43, 0.3)]
+const NIGHT_PLAIN_SIZE_M := 1200.0
+const NIGHT_PLAIN_TILE_M := 12.0
+const NIGHT_PLAIN_COLORS: Array[Color] = [Color(0.32, 0.3025, 0.275), Color(0.4, 0.3825, 0.345)]
+## Dirt grain mixed over the plain at its own tile size; the alpha is its share.
+const NIGHT_GRAIN_TILE_M := 1.3
+const NIGHT_GRAIN_COLORS: Array[Color] = [Color(0.22, 0.205, 0.185, 0.5), Color(0.5, 0.48, 0.435, 0.5)]
+## The volume proxy box is fogged by its far faces, so the night fog starts behind it.
+const NIGHT_FOG_BEGIN_M := 100.0
 ## Night smoke is lit by a faint ambient that scales with its albedo.
 const NIGHT_AMBIENT_GAIN := 0.387
-const SMOKE_ABSORPTION_PER_M := 4.5
 ## Scales the sun and the sky fill; the fill is a quarter of the sun's strength at most.
 const SUN_GAIN := 0.87
 const SKY_GAIN := 0.042
 const SUN_SHADOW_TAPS := 6
-## Light energy per watt radiated: the range scenes, and the kilometre scene above NUKE_METRIC_SCALE.
-const LIGHT_ENERGY_PER_W := 2.6e-7
-const NUKE_LIGHT_ENERGY_PER_W := 1.47e-11
+## Light energy per m^2 of visible emitting area (the solver's light_power): the range scenes, and the kilometre scene above NUKE_METRIC_SCALE.
+const LIGHT_ENERGY_PER_M2 := 0.80
+const NUKE_LIGHT_ENERGY_PER_M2 := 1.12e-4
 const NUKE_METRIC_SCALE := 10.0
-const SUN_SHADOW_LENGTH_M := 16.0
+## Fire light on the smoke of the kilometre scene: the gain per metre and the halving distance at metric scale 1.
+const NUKE_SMOKE_LIGHT_GAIN := 2.5
+const NUKE_FIRE_LIGHT_CORE_M := 3.0
+const SUN_SHADOW_LENGTH_M := 8.0
 ## Taps at mid-step: a blue-noise offset prints a 1 px stipple into the sunlit smoke.
 const SUN_JITTER_STRENGTH := 0.0
 const SUN_PHASE_G := 0.2
@@ -41,8 +52,8 @@ const FRAMING := [
 		pitch = -10.0, fov = 60.0, far = 300.0, zoom_speed = 1.0, move_speed = 15.0},
 	{target = Vector3(0.0, 2.2, 0.0), distance = 15.0, min_distance = 4.0, max_distance = 40.0,
 		pitch = -22.0, fov = 60.0, far = 300.0, zoom_speed = 1.0, move_speed = 15.0},
-	{target = Vector3(0.0, 529.0, 0.0), distance = 3700.0, min_distance = 1500.0, max_distance = 3800.0,
-		pitch = 7.9, fov = 19.5, far = 14000.0, zoom_speed = 150.0, move_speed = 1500.0},
+	{target = Vector3(0.0, 568.0, 0.0), distance = 3700.0, min_distance = 1500.0, max_distance = 3800.0,
+		pitch = 8.5, fov = 19.5, far = 14000.0, zoom_speed = 150.0, move_speed = 1500.0},
 ]
 
 var world_env: WorldEnvironment
@@ -93,12 +104,15 @@ func build(parent: Node3D, index: int, system: ExplosionSystem) -> void:
 	_root = Node3D.new()
 	parent.add_child(_root)
 	_set_daylight(index == ExplosionMenu.SCENE_MUSHROOM)
-	if index == ExplosionMenu.SCENE_BARRELS:
-		_build_barrels(system)
-	elif index == ExplosionMenu.SCENE_MUSHROOM:
-		_build_plain()
+	if index == ExplosionMenu.SCENE_MUSHROOM:
+		_build_plain(PLAIN_SIZE_M, PLAIN_TILE_M, PLAIN_COLORS)
 	else:
-		_build_posts()
+		var plain_mat := _build_plain(NIGHT_PLAIN_SIZE_M, NIGHT_PLAIN_TILE_M, NIGHT_PLAIN_COLORS)
+		_add_grain(plain_mat, NIGHT_PLAIN_SIZE_M)
+		if index == ExplosionMenu.SCENE_BARRELS:
+			_build_barrels(system)
+		else:
+			_build_posts()
 	_add_dust(system)
 
 
@@ -184,9 +198,11 @@ static func make_presentation(solver: FireGpuSolver, volume: MeshInstance3D, cam
 	presentation.camera = camera
 	presentation.fire_light = light
 	presentation.light_follows_radiation = true
-	presentation.light_energy_per_w = NUKE_LIGHT_ENERGY_PER_W if metric_scale > NUKE_METRIC_SCALE else LIGHT_ENERGY_PER_W
+	presentation.light_energy_per_power = NUKE_LIGHT_ENERGY_PER_M2 if metric_scale > NUKE_METRIC_SCALE else LIGHT_ENERGY_PER_M2
 	presentation.proxy_margin_m *= metric_scale
 	presentation.smoke_light_gain = 0.06 if metric_scale <= 1.0 else 0.0
+	if metric_scale > NUKE_METRIC_SCALE:
+		presentation.smoke_light_gain = NUKE_SMOKE_LIGHT_GAIN / metric_scale
 	return presentation
 
 
@@ -195,7 +211,7 @@ func smoke_lighting(albedo: Vector3) -> Dictionary:
 	if _index != ExplosionMenu.SCENE_MUSHROOM:
 		return {sun_rgb = Vector3.ZERO, sun_shadow_taps = 0,
 			smoke_ambient_rgb = albedo * NIGHT_AMBIENT_GAIN, smoke_albedo = albedo}
-	var per_m := SMOKE_ABSORPTION_PER_M / _metric_scale
+	var per_m := config_for(_index).soot_absorption_per_m
 	var sun_color := Vector3(sun.light_color.r, sun.light_color.g, sun.light_color.b)
 	var sky := world_env.environment.ambient_light_color
 	var sky_rgb := Vector3(sky.r, sky.g, sky.b) * world_env.environment.ambient_light_energy
@@ -217,15 +233,19 @@ static func scale_volume(presentation: FirePresentation, metric_scale: float, co
 	var values := {
 		max_distance = 80.0 * metric_scale, smoke_light_range = 8.0 * metric_scale,
 		noise_scale = 0.35 / metric_scale, emission_strength = 12.0,
-		flame_absorption = 1.0 / metric_scale, smoke_absorption = SMOKE_ABSORPTION_PER_M / metric_scale,
+		flame_absorption = 1.0 / metric_scale, smoke_absorption = config.soot_absorption_per_m,
 		steam_strength = 6.0 / metric_scale, steam_absorption = 4.0 / metric_scale,
 		march_step = 1.5 if coarse else 0.75, march_budget = 512 if coarse else 320,
 		external_scene_depth = false, scene_distance_tex = null,
 		noise_detail = 0.0, scroll_speed = 0.0,
-		glow_visible_from_k = config.glow_visible_from_k, glow_visible_full_k = config.glow_visible_full_k,
+		fire_light_core_m = NUKE_FIRE_LIGHT_CORE_M * metric_scale if metric_scale > NUKE_METRIC_SCALE else 2.0,
+		exposure_temperature_k = config.exposure_temperature_k,
 	}
 	for key: String in values:
 		presentation.set_volume_parameter(key, values[key])
+	if metric_scale > NUKE_METRIC_SCALE:
+		# The shadow tap towards the light samples the fireball's own soot and blacks out the dust around it.
+		presentation.set_volume_parameter("smoke_light_taps", 0)
 	presentation.apply_billow(config.billow, config.cell_size_m)
 
 
@@ -265,9 +285,9 @@ func _build_posts() -> void:
 
 func _set_daylight(day: bool) -> void:
 	if _night_env == null:
-		_night_env = world_env.environment
+		_night_env = _make_night_env(world_env.environment)
 		_night_sun = {color = sun.light_color, energy = sun.light_energy, basis = sun.basis}
-	ground.visible = not day
+	ground.visible = false
 	if not day:
 		world_env.environment = _night_env
 		sun.light_color = _night_sun.color
@@ -291,24 +311,61 @@ func _set_daylight(day: bool) -> void:
 	env.adjustment_enabled = true
 	env.adjustment_contrast = 1.1
 	env.adjustment_saturation = 1.4
-	env.fog_enabled = true
-	env.fog_mode = Environment.FOG_MODE_DEPTH
-	env.fog_depth_begin = FOG_BEGIN_M
-	env.fog_depth_end = FRAMING[ExplosionMenu.SCENE_MUSHROOM].far
-	env.fog_light_color = sky_material.sky_horizon_color
-	env.fog_sky_affect = 0.0
+	_add_horizon_fog(env, sky_material.sky_horizon_color, FOG_BEGIN_M, FRAMING[ExplosionMenu.SCENE_MUSHROOM].far)
 	world_env.environment = env
 	sun.light_color = Color(1.0, 0.95, 0.85)
 	sun.light_energy = 1.3
 	sun.basis = Basis.from_euler(Vector3(deg_to_rad(-SUN_ELEVATION_DEG), deg_to_rad(SUN_YAW_DEG), 0.0))
 
 
-func _build_plain() -> void:
+## A copy of the night environment with the plain's far edge fogged into the sky horizon.
+static func _make_night_env(source: Environment) -> Environment:
+	var env := source.duplicate() as Environment
+	env.sky = source.sky.duplicate() as Sky
+	var sky_material := source.sky.sky_material.duplicate() as ProceduralSkyMaterial
+	sky_material.ground_horizon_color = sky_material.sky_horizon_color
+	sky_material.ground_bottom_color = sky_material.sky_horizon_color
+	env.sky.sky_material = sky_material
+	_add_horizon_fog(env, sky_material.sky_horizon_color, NIGHT_FOG_BEGIN_M, FRAMING[ExplosionMenu.SCENE_BARRELS].far)
+	return env
+
+
+static func _add_horizon_fog(env: Environment, color: Color, begin_m: float, end_m: float) -> void:
+	env.fog_enabled = true
+	env.fog_mode = Environment.FOG_MODE_DEPTH
+	env.fog_depth_begin = begin_m
+	env.fog_depth_end = end_m
+	env.fog_light_color = color
+	env.fog_sky_affect = 0.0
+
+
+static func _add_grain(material: StandardMaterial3D, size_m: float) -> void:
+	var noise := FastNoiseLite.new()
+	noise.noise_type = FastNoiseLite.TYPE_VALUE
+	noise.frequency = 0.12
+	noise.fractal_octaves = 3
+	var ramp := Gradient.new()
+	ramp.colors = PackedColorArray(NIGHT_GRAIN_COLORS)
+	var texture := NoiseTexture2D.new()
+	texture.noise = noise
+	texture.color_ramp = ramp
+	texture.seamless = true
+	texture.width = 256
+	texture.height = 256
+	material.detail_enabled = true
+	material.detail_albedo = texture
+	material.detail_uv_layer = BaseMaterial3D.DETAIL_UV_2
+	material.uv2_triplanar = true
+	material.uv2_world_triplanar = true
+	material.uv2_scale = Vector3.ONE / NIGHT_GRAIN_TILE_M
+
+
+func _build_plain(size_m: float, tile_m: float, colors: Array[Color]) -> StandardMaterial3D:
 	var noise := FastNoiseLite.new()
 	noise.frequency = 0.04
 	noise.fractal_octaves = 4
 	var ramp := Gradient.new()
-	ramp.colors = PackedColorArray([Color(0.3, 0.3, 0.2), Color(0.46, 0.43, 0.3)])
+	ramp.colors = PackedColorArray(colors)
 	var texture := NoiseTexture2D.new()
 	texture.noise = noise
 	texture.color_ramp = ramp
@@ -317,12 +374,13 @@ func _build_plain() -> void:
 	texture.height = 512
 	var plain_mat := StandardMaterial3D.new()
 	plain_mat.albedo_texture = texture
-	plain_mat.uv1_scale = Vector3.ONE * (PLAIN_SIZE_M / PLAIN_TILE_M)
+	plain_mat.uv1_scale = Vector3.ONE * (size_m / tile_m)
 	plain_mat.roughness = 1.0
 	plain_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	var plain := MeshInstance3D.new()
 	var plane := PlaneMesh.new()
-	plane.size = Vector2.ONE * PLAIN_SIZE_M
+	plane.size = Vector2.ONE * size_m
 	plane.material = plain_mat
 	plain.mesh = plane
 	_root.add_child(plain)
+	return plain_mat

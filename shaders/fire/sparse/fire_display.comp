@@ -6,7 +6,8 @@
 shared uint visual_max_bits;
 shared float radiating[512];
 
-const float EDGE_FADE_CELLS = 4.0;
+// A whole tile: the keep bar can release smoke that is still visible, and a shorter fade shows the tile it was cut from.
+const float EDGE_FADE_CELLS = 8.0;
 
 void main() {
 	ivec3 c = cell_coord();
@@ -46,11 +47,9 @@ void main() {
 	// water alone would paint a permanent white cloud over a methane flame. The
 	// channel used to hold the fuel fraction, which no shader ever read.
 #ifdef FIRE_BLAST
-	uint free_slots = tile_counts[C_FREE];
-	float reserve = cfg.blast_soot.w;
-	float claimable = float(free_slots > uint(reserve) ? free_slots - uint(reserve) : 0u);
-	float soot_floor = cfg.blast_soot.x * cfg.blast_soot.z * pool_relief_scale(claimable, cfg.blast_relief.x, cfg.blast_relief.y);
-	float soot_visible = max(s2.y - soot_floor, 0.0);
+	float soot_floor = cfg.blast_soot.x * cfg.blast_soot.z;
+	// Zero at the floor, so no tile released at the base bar shows a cut, and whole from twice the floor: subtracting it would erase diluted smoke.
+	float soot_visible = s2.y * smoothstep(soot_floor, 2.0 * soot_floor, s2.y);
 #else
 	float soot_visible = s2.y;
 #endif
@@ -63,15 +62,31 @@ void main() {
 		max(s2.w / STEAM_GATE_RATIO, reaction));
 	atomicMax(visual_max_bits, floatBitsToUint(max(visual_signal, 0.0)));
 
-	// Radiated power of the cell by the law of fire_diffusion.comp, in units of a CO2 cell at the temperature
-	// clamp; FireGpuSolver.get_stats multiplies the constants back.
+	// The cell's share of the light. Without FIRE_BLAST, its radiated power by the law of fire_diffusion.comp, in units
+	// of a CO2 cell at the temperature clamp. Under FIRE_BLAST, what the camera sees of the gas, a max(1 - G/E, 0) D(T)
+	// with D the display law of fire_volume.gdshaderinc, in units of the reference absorption; at exposure 0 the net
+	// power a (4 sigma T^4 - G) that leaves the gas, in units of the reference absorption at the clamp.
+	// FireGpuSolver.get_stats multiplies the constants back.
 	float radiated = 0.0;
+#ifdef FIRE_BLAST
+	float exposure_k = cfg.radiation_blast.z;
+	if (!out_of_grid(c) && (exposure_k > 0.0 || s.x > DRAPER_POINT_K)) {
+		float escaping = (soot_absorption(s2) + gas_absorption(s, s2)) * max(black_body(s.x) - load_rad_g(c), 0.0);
+		if (exposure_k > 0.0) {
+			float x = exp(VISIBLE_BAND_K * (1.0 / exposure_k - 1.0 / max(s.x, 300.0)));
+			radiated = min(escaping / (cfg.radiation_blast.y * black_body(max(s.x, 300.0))) * (x / (1.0 + x)), 1.0);
+		} else {
+			radiated = min(escaping / (cfg.radiation_blast.y * black_body(cfg.thermo.w)), 1.0);
+		}
+	}
+#else
 	if (!out_of_grid(c) && s.x > DRAPER_POINT_K) {
 		float reference_density = cfg.thermo.z * cfg.molar.y / (R_GAS * cfg.thermo.w);
 		float hot = s.x / cfg.thermo.w;
 		float cold = t_amb / cfg.thermo.w;
 		radiated = min(gas_density(s, s2) / reference_density * (pow(hot, 4.0) - pow(cold, 4.0)), 1.0);
 	}
+#endif
 	radiating[gl_LocalInvocationIndex] = radiated;
 	barrier();
 	store_visual_activity(c, uintBitsToFloat(visual_max_bits));

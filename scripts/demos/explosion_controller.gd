@@ -1,8 +1,8 @@
 extends Node3D
 
 const FIREBALL_PROJECTILE := preload("res://resources/explosion/presets/fireball_projectile.tres")
-## Centre height of the mushroom charge in radii: an air burst, the fireball clears the ground.
-const BURST_HEIGHT := 1.5
+## Centre height of the mushroom charge in radii: below 1, the fireball sits on the ground with its foot in it.
+const BURST_HEIGHT := 0.6
 const CAPTURE_POINT := Vector3(0.0, 1.4, 0.0)
 
 @onready var fire_volume: MeshInstance3D = $FireVolume
@@ -117,7 +117,7 @@ func detonate_scene() -> void:
 	if scene_index == ExplosionMenu.SCENE_BARRELS:
 		_scenery.detonate_first()
 	elif scene_index == ExplosionMenu.SCENE_MUSHROOM:
-		explosion.detonate(_ground_zero(), _charge())
+		explosion.detonate_alone(_ground_zero(), _charge())
 	else:
 		var origin := ExplosionActions.aim_point(camera, get_viewport().get_visible_rect().size * 0.5,
 			ExplosionScenery.POST_RING_M)

@@ -40,7 +40,7 @@ void fragment() {
 	float soft = abs(dot(normalize(NORMAL), normalize(VIEW)));
 	float h = v_height;
 	float shape = smoothstep(0.0, 0.12, h) * (1.0 - smoothstep(0.0, 1.0, h + (billow - 0.5) * 0.6));
-	shape *= mix(0.75, 1.0, billow) * mix(0.5, 1.0, soft);
+	shape *= mix(0.75, 1.0, billow) * mix(0.5, 1.0, soft) * smoothstep(0.0, 0.6, soft);
 	ALBEDO = dust_color * (0.8 + 0.4 * billow) * WALL_WARMTH;
 	EMISSION = dust_color * (0.8 + 0.4 * billow) * self_glow;
 	ROUGHNESS = 1.0;

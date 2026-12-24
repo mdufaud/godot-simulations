@@ -12,6 +12,9 @@
 // absorbs; at eps = 1 the resulting cooling is ~820 K/s at 2000 K, which is the
 // right order for an optically thin flame.
 //
+// Under FIRE_BLAST the exchange is with the incident radiation G of the P-1 model (FDS Eq. 6.8),
+// dT = kappa (G - 4 sigma T^4) dt / (rho Cp), and the gas share of the absorption only cools.
+//
 // Reads *_src and writes *_dst because the Laplacian needs a neighbourhood: the
 // solver flips parity again after this stage.
 
@@ -103,10 +106,22 @@ void main() {
 
 	// Radiative exchange (Algorithm 1 line 20).
 	float t_amb = cfg.thermo.x;
+#ifdef FIRE_BLAST
+	vec4 rad = load_scal_fwd(c);
+	float incident = load_rad_g(c);
+	float excess = incident - rad.z;
+	float delta = rad.x * (excess - rad.w * max(excess, 0.0)) * dt / (gas_density(s, s2) * mixture_cp(s, s2));
+	float t_next = s.x + delta;
+	// The implicit factor overshoots the equilibrium when heating with beta above 5.
+	if (delta > 0.0) {
+		t_next = min(t_next, max(s.x, pow(incident / (4.0 * SIGMA_SB), 0.25)));
+	}
+#else
 	float t2 = s.x * s.x;
 	float amb2 = t_amb * t_amb;
 	float radiation = cfg.thermo.y * SIGMA_SB * (amb2 * amb2 - t2 * t2) / mixture_cp(s, s2);
 	float t_next = s.x + radiation * dt;
+#endif
 	float t_rad_clamped = clamp(t_next, t_amb, cfg.thermo.w);
 	if ((uint(cfg.diag.x) & 1u) != 0u && t_rad_clamped != t_next) {
 		atomicAdd(stats.data[STAT_DIAG + 1], 1u);

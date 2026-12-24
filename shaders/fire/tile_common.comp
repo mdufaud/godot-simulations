@@ -13,8 +13,9 @@
 // Pool geometry, the INACTIVE / RESERVED / SLOT_MAX sentinels and the counts[]
 // word indices C_* come from FireTilePool.glsl_header(), prepended to this file.
 //
-// counts[] words persistent across frames: C_FREE, C_EXHAUST, C_PEAK. Reset by
-// the CPU before each topology run: C_ACTIVE, C_REQUEST, C_NEW.
+// counts[] words persistent across frames: C_FREE, C_EXHAUST, C_PEAK, C_RELIEF
+// (float bits). Reset by the CPU before each topology run: C_ACTIVE, C_REQUEST,
+// C_NEW, C_DOOMED.
 //
 // The two counters the fire stages dispatch over are laid out so that each is
 // followed by two words holding 1, which makes the triple a ready-made
@@ -57,8 +58,8 @@ layout(push_constant, std430) uniform Push {
 	// plume rises, whatever the settings say.
 	vec4 wind;
 	// Pool-pressure relief. .x is the free-slot count below which the keep
-	// threshold starts rising, .y the factor it reaches at zero free slots, .z the
-	// free slots held back so a soft budget caps the resident set without a rebuild.
+	// threshold rises, .y the largest factor it reaches, .z the free slots held
+	// back so a soft budget caps the resident set without a rebuild.
 	vec4 relief;
 	ivec3 seed_lo;
 	int seed_active;
@@ -78,6 +79,10 @@ layout(push_constant, std430) uniform Push {
 //
 // Continuous rather than a cliff, so the pool settles at the occupancy where the
 // bar it implies matches the demand it admits, instead of oscillating around it.
+//
+// Under FIRE_BLAST the bar is not read off the free count: a release lags by
+// hold_frames, so a ramp keeps climbing over a cohort already on its way out.
+// tile_compact integrates C_RELIEF instead, counting that cohort as available.
 uint claimable_free() {
 	uint reserve = uint(pc.relief.z);
 	uint top = counts[C_FREE];
@@ -85,7 +90,11 @@ uint claimable_free() {
 }
 
 float keep_threshold() {
+#ifdef FIRE_BLAST
+	return pc.threshold * uintBitsToFloat(counts[C_RELIEF]);
+#else
 	return pc.threshold * pool_relief_scale(float(claimable_free()), pc.relief.x, pc.relief.y);
+#endif
 }
 
 bool tile_pinned(ivec3 vt) {

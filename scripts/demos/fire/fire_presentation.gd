@@ -33,9 +33,9 @@ var water: FireWater
 var fire_volume: MeshInstance3D
 var camera: Camera3D
 var fire_light: OmniLight3D
-## Light energy per watt the gas radiates, up to LIGHT_ENERGY_MAX; the default is the established campfire's.
-var light_energy_per_w := 3.2e-5
-## The light rides the barycentre of the radiated power instead of keeping the host's pose.
+## Light energy per unit of the solver's light_power, up to LIGHT_ENERGY_MAX; the default is the established campfire's (per watt).
+var light_energy_per_power := 3.2e-5
+## The light rides the barycentre of that power instead of keeping the host's pose.
 var light_follows_radiation := false
 var sparks: GPUParticles3D
 
@@ -139,8 +139,8 @@ func update_effects(stats: Dictionary, delta: float) -> void:
 		return
 
 	var light_blend := 1.0 - exp(-LIGHT_SMOOTH_RATE_PER_S * delta)
-	var power_w: float = stats["radiated_power_w"]
-	var energy_target := minf(power_w * light_energy_per_w, LIGHT_ENERGY_MAX)
+	var power: float = stats["light_power"]
+	var energy_target := minf(power * light_energy_per_power, LIGHT_ENERGY_MAX)
 	var temp_norm := clampf(
 		(stats["max_temperature"] - solver.ambient_temperature)
 			/ (solver.display_temperature - solver.ambient_temperature),
@@ -149,7 +149,7 @@ func update_effects(stats: Dictionary, delta: float) -> void:
 
 	_smooth_light_energy = lerpf(_smooth_light_energy, energy_target, light_blend)
 	_smooth_light_range = lerpf(_smooth_light_range, 8.0 + energy_target / LIGHT_ENERGY_MAX * 14.0, light_blend)
-	if light_follows_radiation and power_w > 0.0:
+	if light_follows_radiation and power > 0.0:
 		fire_light.global_position = fire_light.global_position.lerp(stats["radiated_center"], light_blend)
 
 	fire_light.light_energy = _smooth_light_energy
@@ -268,6 +268,11 @@ func set_volume_taa(on: bool) -> void:
 		_half_res.set_taa(on)
 
 
+## The half-resolution volume viewport, for GPU timing; null before the pass exists.
+func volume_viewport() -> SubViewport:
+	return _half_res.viewport() if _half_res != null else null
+
+
 func set_half_res(on: bool) -> void:
 	if _half_res == null:
 		return
@@ -366,6 +371,7 @@ func _setup_volume_material() -> void:
 	# needs them to turn the red channel back into kelvins.
 	volume_material.set_shader_parameter("ambient_temperature", solver.ambient_temperature)
 	volume_material.set_shader_parameter("display_temperature", solver.display_temperature)
+	volume_material.set_shader_parameter("visible_band_k", FireGpuSolver.VISIBLE_BAND_K)
 	# Matches the menu's "Smoke light taps" default (uniform defaults to 0).
 	volume_material.set_shader_parameter("smoke_light_taps", 1)
 	volume_material.set_shader_parameter("temperature_filter", temperature_filter)

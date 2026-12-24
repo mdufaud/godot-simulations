@@ -1,0 +1,62 @@
+// P-1 radiation (FIRE_BLAST only): div(gamma grad G) - kappa G = -kappa 4 sigma T^4.
+// Reads binding 40, writes binding 9; the solver swaps the two between passes. Block solve like
+// fire_pressure: a 10^3 halo cache relaxed red-black, without over-relaxation so every update stays a
+// convex combination and G stays between ambient and the hottest emission.
+// Faces take the harmonic mean of gamma. Beyond the resident set, the domain's sides and its top lies
+// ambient radiation; the floor passes no flux.
+
+const int RAD_CACHE_SIDE = 10;
+const int RAD_CACHE_SIZE = RAD_CACHE_SIDE * RAD_CACHE_SIDE * RAD_CACHE_SIDE;
+const int RAD_INNER_SWEEPS = 4;
+shared float g_cache[RAD_CACHE_SIZE];
+// Negative where no tile is resident.
+shared float gamma_cache[RAD_CACHE_SIZE];
+
+const int RAD_FACE[6] = int[](1, -1, RAD_CACHE_SIDE, -RAD_CACHE_SIDE,
+	RAD_CACHE_SIDE * RAD_CACHE_SIDE, -RAD_CACHE_SIDE * RAD_CACHE_SIDE);
+const int RAD_DOWN = 3;
+
+void main() {
+	ivec3 c = cell_coord();
+	ivec3 tile_origin = invocation_vt * 8;
+	for (uint i = gl_LocalInvocationIndex; i < uint(RAD_CACHE_SIZE);
+			i += gl_WorkGroupSize.x * gl_WorkGroupSize.y * gl_WorkGroupSize.z) {
+		ivec3 vc = tile_origin - ivec3(1) + ivec3(int(i) % RAD_CACHE_SIDE,
+			(int(i) / RAD_CACHE_SIDE) % RAD_CACHE_SIDE,
+			int(i) / (RAD_CACHE_SIDE * RAD_CACHE_SIDE));
+		ivec3 t = field_texel(vc);
+		g_cache[i] = load_rad_g(vc);
+		gamma_cache[i] = t.x < 0 ? -1.0 : imageLoad(scal_fwd, t).g;
+	}
+	barrier();
+
+	ivec3 p = ivec3(gl_LocalInvocationID) + ivec3(1);
+	int self = p.x + RAD_CACHE_SIDE * (p.y + RAD_CACHE_SIDE * p.z);
+	vec4 own = load_scal_fwd(c);
+	float weight[6];
+	float divisor = params.cell.x * params.cell.x * own.x;
+	float source = divisor * own.z;
+	for (int f = 0; f < 6; f++) {
+		float other = gamma_cache[self + RAD_FACE[f]];
+		weight[f] = other < 0.0 ? own.y : 2.0 * own.y * other / (own.y + other);
+		if (f == RAD_DOWN && c.y == 0) {
+			weight[f] = 0.0;
+		}
+		divisor += weight[f];
+	}
+
+	for (int sweep = 0; sweep < RAD_INNER_SWEEPS; sweep++) {
+		for (int colour = 0; colour < 2; colour++) {
+			if (((c.x + c.y + c.z) & 1) == colour) {
+				float sum = source;
+				for (int f = 0; f < 6; f++) {
+					sum += weight[f] * g_cache[self + RAD_FACE[f]];
+				}
+				g_cache[self] = sum / divisor;
+			}
+			barrier();
+		}
+	}
+
+	store_diverg(c, g_cache[self]);
+}

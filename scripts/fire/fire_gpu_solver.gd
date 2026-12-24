@@ -29,6 +29,10 @@ const REST_KEYS := ["rest1_a", "rest1_b", "rest2_a", "rest2_b", "rest1_out", "re
 ## reads them. Dispatched over the pool's new-tile list, not the
 ## active list, so it never appears in the substep loop.
 const CLEAR_STAGE := "clear"
+## P-1 radiation (FIRE_BLAST only): coefficients, then the incident radiation passes, ahead of diffusion.
+const RADIATION_STAGES: Array[String] = ["rad_coeff", "radiation"]
+## Even, so the incident radiation ends in its own texture.
+const RADIATION_PASSES := 4
 ## The coarse level of the pressure solve, one unknown per tile.
 ## restrict and prolong run one workgroup per tile like everything else; the solve
 ## between them is the one dispatch of the whole solver that is a single
@@ -81,14 +85,17 @@ const STATS_WORDS := STAT_DIAG + 16
 ## The flame-sensor word sits past STATS_WORDS: the parity probes hash the first
 ## STATS_WORDS words, which the sensor must not change for a solver that has none.
 const STAT_SENSOR := STATS_WORDS
-## Radiated power and its x, y, z moments, past STATS_WORDS for the same reason.
+## The light power and its x, y, z moments, past STATS_WORDS for the same reason.
 const STAT_POWER := STATS_WORDS + 1
 const STATS_BUFFER_WORDS := STATS_WORDS + 5
-## Fixed point of those words, per cell radiating as much as CO2 at the temperature clamp: 4096 full tiles stay under
+## Fixed point of those words, per cell radiating as much as CO2 at the temperature clamp (under FIRE_BLAST, per saturated
+## cell of the reference absorption): 4096 full tiles stay under
 ## 2^31 in the power word, in the signed x and z moments (cells off the domain centre) and in the y moment.
 const RADIATION_POWER_SCALE := 1024.0
 const RADIATION_SIDE_MOMENT_SCALE := 1.0
 const RADIATION_UP_MOMENT_SCALE := 2.0
+## ln Lv = a - VISIBLE_BAND_K / T: Planck against the CIE 1931 y-bar (Wyman 2013 fit), 900-2700 K within 13 %.
+const VISIBLE_BAND_K := 24232.0
 const STAT_SCALE := 1000.0
 const STAT_MASS_SCALE := 1e9
 ## std430 layout of fire_common.comp's Config buffer: [name, vec4 count] in order.
@@ -112,13 +119,14 @@ const STAT_MASS_SCALE := 1e9
 ##   torch2     direction * length, fuel rate
 ##   torch3     tip radius, temperature, speed, pilot fraction
 ##   explosion  velocity clamp, blast count, curl-noise strength (0 = off), keep speed
-##   blast_carry per slot: horizontal velocity [m/s] added once inside the source sphere
-##   blast_ring per slot: ring radius [m], ring half width [m], ring height [m], sphere lobe wavelength [m] (0 = 4 cells); a zero half width is a sphere
-##   blast_soot soot keep unit, decay rate [1/s], base keep threshold, reserved slots
-##   blast_relief relief slots, relief max (the tile pool's keep-bar ramp, for the soot floor)
+##   blast_carry per slot: horizontal velocity [m/s] added once inside the source sphere, share of the O2 removed at its centre by the injection (0 = none)
+##   blast_ring per slot: ring radius [m], ring half width [m], ring height [m], sphere lobe wavelength [m] (0 = 4 cells) or ring clump wavelength [m] (0 = a continuous band); a zero half width is a sphere
+##   blast_soot soot keep unit, decay rate [1/s], base keep threshold
+##   blast_relief relief max (the tile pool's largest keep-bar factor, for the soot decay), pressed soot decay rate [1/s]
 ##   turbulence curl-noise wavelength [m], band low [K], band high [K], evolution time [s]
 ##   turbulence2 curl-noise octave count (2 adds the lambda / 2 octave)
 ##   sensor     flame sensor sphere: pos.xyz, radius [m] (radius 0 = off)
+##   radiation_blast  soot absorption [1/m], absorption the light power words are normalised by [1/m], exposure temperature [K] (0 = T^4 power)
 ##   diag       flags (bit0 counters, bit1 Cp probe), probe T [K],
 ##              Eq. 27 evaporation Cp A/B (0 gas [shipped], 1 liquid),
 ##              droplet h model (0 constant [shipped], 1 Ranz-Marshall)
@@ -134,7 +142,7 @@ const CONFIG_LAYOUT := [
 	["blast", MAX_BLASTS], ["blast_rate", MAX_BLASTS], ["explosion", 1],
 	["turbulence", 1], ["turbulence2", 1], ["blast_carry", MAX_BLASTS], ["blast_soot", 1],
 	["blast_relief", 1], ["lid", 1], ["afterwind", 2], ["blast_ring", MAX_BLASTS],
-	["sensor", 1],
+	["sensor", 1], ["radiation_blast", 1],
 ]
 
 enum { EVENT_FUEL = 1, EVENT_IGNITE = 2, EVENT_WATER = 3, EVENT_SMOTHER = 4,
@@ -204,6 +212,7 @@ const ACTIVATION_ENERGY := 30.0 * 4184.0
 const R_GAS := 8.314 ## Fire-X nomenclature
 const SIGMA_SB := 5.67e-8 ## Stefan-Boltzmann [W/(m^2.K^4)]
 const DRAPER_POINT_K := 798.0 ## Visible glow starts here
+const GAS_ABSORPTION_PER_DENSITY := 0.25 ## Gas absorption over eps rho [m^2/kg]; a quarter gives back the optically thin loss eps sigma rho T^4
 const P_AMBIENT := 101325.0 ## Standard atmosphere
 
 # Molar masses [kg/mol] of the non-fuel species. Their specific heats are
@@ -402,7 +411,8 @@ const TILE_DILATE_RADIUS := 2
 ## TILE_RELIEF_MAX times its nominal value, so a pool that is running out spends
 ## what is left on the tiles with the strongest signal instead of on whichever
 ## ones asked first. A flame clears the raised bar by two orders of magnitude, so
-## what it drops is the cold smoke and entrained air at the margin.
+## what it drops is the cold smoke and entrained air at the margin. Under
+## FIRE_BLAST the factor is integrated by tile_compact instead of ramped.
 const TILE_RELIEF_FRACTION := 0.25
 const TILE_RELIEF_MAX := 8.0
 ## Virtual tiles inside this world-space box around the emitter are pinned
@@ -461,12 +471,18 @@ var blast_enabled := false
 ## under FIRE_BLAST (the shipped literals are 50 and 0.5).
 var blast_velocity_clamp_mps := 50.0
 var blast_keep_speed_mps := 0.5
-## Factor the keep bars reach at zero free tiles under FIRE_BLAST (the shipped ramp tops out at TILE_RELIEF_MAX).
+## Largest factor the keep bars rise to under FIRE_BLAST (the shipped ramp tops out at TILE_RELIEF_MAX).
 var blast_relief_max := TILE_RELIEF_MAX
 ## Soot concentration that keeps a tile resident, times tile_keep_scale; fire_display draws no soot below it.
 var blast_soot_keep := 1e-3
-## Half-life of the soot in cells cooler than 500 K under FIRE_BLAST; 0 keeps the soot.
+## Half-life of the soot in cells cooler than 500 K under FIRE_BLAST with a free tile pool; 0 keeps the soot.
 var blast_soot_half_life_s := 0.0
+## Same, once no tile slot is free.
+var blast_pressed_soot_half_life_s := 0.0
+## Absorption of soot at mass fraction 1 [1/m] in the P-1 radiation (FIRE_BLAST only).
+var blast_soot_absorption_per_m := 0.0
+## Above 0 the light power is what a camera exposed for this temperature sees of the gas; 0 = the net radiated watts.
+var blast_exposure_temperature_k := 0.0
 ## Upward-velocity damping layer (FIRE_BLAST only): world height the ramp starts at, its thickness, full rate [1/s]; 0 rate = off.
 var blast_lid_base_m := 0.0
 var blast_lid_thickness_m := 1.0
@@ -738,7 +754,8 @@ func set_wood_emitters(emitters: Array) -> void:
 
 ## Active detonation charges. [param blast] holds (centre xyz in push_event space,
 ## radius_m) and [param blast_rate] (divergence_per_s, temperature_k, fuel_fraction,
-## soot_fraction); a zero divergence_per_s is inactive. The caller shapes the pulse
+## soot_fraction); a zero divergence_per_s is inactive. [param blast_carry] holds
+## (velocity xyz, O2 share removed). The caller shapes the pulse
 ## by updating the rate every frame. Only read when [member blast_enabled].
 ## Safe to call from the main thread.
 func set_blasts(blast: PackedVector4Array, blast_rate: PackedVector4Array,
@@ -785,8 +802,19 @@ func clear_torch() -> void:
 	_torch_mutex.unlock()
 
 
-## Watts radiated by the gas above the Draper point, by the law of fire_diffusion.comp.
-func _radiated_power_w(s: PackedInt64Array) -> float:
+## Absorption a radiating cell is normalised by under FIRE_BLAST: full soot plus gas at 1 kg/m^3, above any gas past the Draper point.
+func _radiation_reference_absorption() -> float:
+	return maxf(blast_soot_absorption_per_m + GAS_ABSORPTION_PER_DENSITY * radiation_coefficient, 1e-6)
+
+
+## Watts radiated by the gas above the Draper point, by the law of fire_diffusion.comp; under FIRE_BLAST the net power
+## leaving it, or with an exposure temperature the visible emitting area in m^2 (absorption x visible share x volume).
+func _light_power(s: PackedInt64Array) -> float:
+	if blast_enabled:
+		var area_m2 := float(s[STAT_POWER]) / RADIATION_POWER_SCALE * _radiation_reference_absorption() * pow(cell_size, 3.0)
+		if blast_exposure_temperature_k > 0.0:
+			return area_m2
+		return area_m2 * 4.0 * SIGMA_SB * pow(temperature_clamp, 4.0)
 	var reference_density := P_AMBIENT * M_CO2 / (R_GAS * temperature_clamp)
 	return float(s[STAT_POWER]) / RADIATION_POWER_SCALE * radiation_coefficient * SIGMA_SB \
 		* reference_density * pow(temperature_clamp, 4.0) * pow(cell_size, 3.0)
@@ -824,7 +852,7 @@ func get_stats() -> Dictionary:
 		"wood_temperatures": wood_temps,
 		"sensor_temperature": float(s[STAT_SENSOR]),
 		"max_temperature": float(s[STAT_MAX_T]),
-		"radiated_power_w": _radiated_power_w(s),
+		"light_power": _light_power(s),
 		"radiated_center": _radiated_center(s),
 		"total_reaction": float(s[STAT_REACTION_SUM]) / STAT_SCALE,
 		"max_reaction": float(s[STAT_REACTION_MAX]) / STAT_SCALE,
@@ -1043,6 +1071,8 @@ func init_render() -> void:
 	_stages = STAGES.duplicate()
 	_stages.append(CLEAR_STAGE)
 	_stages.append_array(COARSE_STAGES)
+	if blast_enabled:
+		_stages.append_array(RADIATION_STAGES)
 
 	var common := FileAccess.get_file_as_string(SHADER_DIR + "fire_common.comp")
 	for stage in _stages:
@@ -1277,6 +1307,10 @@ func _create_textures() -> void:
 	_tex["display_prev"] = _rd.texture_create(
 		_make_format(_display_format, usage, dims),
 		RDTextureView.new(), [])
+	if blast_enabled:
+		_tex["rad_g"] = _rd.texture_create(
+			_make_format(RenderingDevice.DATA_FORMAT_R32_SFLOAT, usage, dims),
+			RDTextureView.new(), [])
 	if _rest_built:
 		for key in REST_KEYS:
 			_tex[key] = _rd.texture_create(
@@ -1359,6 +1393,9 @@ func clear_fields() -> void:
 		_rd.texture_clear(_tex[key], air, 0, 1, 0, 1)
 	for key in _zeroed_keys():
 		_rd.texture_clear(_tex[key], Color(0, 0, 0, 0), 0, 1, 0, 1)
+	if blast_enabled:
+		var incident := 4.0 * SIGMA_SB * pow(ambient_temperature, 4.0)
+		_rd.texture_clear(_tex["rad_g"], Color(incident, 0.0, 0.0, 0.0), 0, 1, 0, 1)
 	_parity = 0
 	_simulation_step = 0
 	_rest_steps = 0
@@ -1422,6 +1459,8 @@ func _build_uniform_sets() -> void:
 	}
 	fields[27] = "activity"
 	fields[29] = "visual_activity"
+	if blast_enabled:
+		fields[40] = "rad_g"
 	if _rest_built:
 		for i in REST_KEYS.size():
 			fields[34 + i] = REST_KEYS[i]
@@ -1431,6 +1470,11 @@ func _build_uniform_sets() -> void:
 
 	var pressure_flipped := fields.duplicate()
 	_swap_binding(pressure_flipped, 7, 8)
+
+	# The radiation passes ping-pong the incident radiation with the divergence, free until fire_divergence.
+	var radiation_flipped := fields.duplicate()
+	if blast_enabled:
+		_swap_binding(radiation_flipped, 9, 40)
 
 	# The indirection volume and the tile lists are the same for every stage and
 	# every variant: only the fields ping-pong.
@@ -1444,6 +1488,8 @@ func _build_uniform_sets() -> void:
 	for stage in _stages:
 		var variants := [fields, pressure_flipped] if stage == "pressure" \
 			else [fields, fields_flipped]
+		if stage == "radiation":
+			variants = [fields, radiation_flipped]
 		if _rest_built and stage == "display":
 			# Variant = field parity + 2 * rest parity: the rest pair flips every substep
 			# while the field parity returns to its start after the two flips of one.
@@ -1511,6 +1557,7 @@ func step_render(step_count: int, liquid_active := false) -> void:
 	if not _topology_prepared:
 		prepare_topology_render()
 	_topology_prepared = false
+	_clear_stats_render()
 
 	var cl := _rd.compute_list_begin()
 
@@ -1612,12 +1659,12 @@ func _dilate_radius() -> int:
 	return clampi(ceili(travel_cells / float(FireTilePool.TILE)), 1, TILE_DILATE_RADIUS)
 
 
-## Soot concentration below which fire_display draws nothing, at pool relief factor [param relief] (1 with the pool not under pressure).
-func soot_floor(relief := 1.0) -> float:
-	return blast_soot_keep * TILE_ACTIVITY_THRESHOLD * tile_keep_scale * relief
+## Soot concentration below which fire_display draws nothing.
+func soot_floor() -> float:
+	return blast_soot_keep * TILE_ACTIVITY_THRESHOLD * tile_keep_scale
 
 
-## (relief slots, relief max, reserved slots) of the keep-bar ramp, for the pool passes and the soot floor alike.
+## (relief slots, relief max, reserved slots) of the keep bar, for the pool passes and the config alike.
 func _relief_params() -> Vector3:
 	var budget := _pool.budget() if tile_budget <= 0 else mini(tile_budget, _pool.budget())
 	return Vector3(float(budget) * TILE_RELIEF_FRACTION, blast_relief_max if blast_enabled else TILE_RELIEF_MAX, float(_pool.budget() - budget))
@@ -1645,6 +1692,14 @@ func _seed_blasts(half: Vector3, tile_size: float) -> void:
 		_pool.clear_blast_seed()
 	else:
 		_pool.set_blast_seed(half / tile_size, 1.0 / tile_size, BLAST_SEED_MARGIN_TILES, lo, hi)
+
+
+## fire_advect resets the stats from its first tile, so without any resident tile the last glow would stay in them.
+## The resident bounds are left alone: the display box shrinks from its last extent.
+func _clear_stats_render() -> void:
+	var after_bounds := STAT_BOUNDS + 6
+	_rd.buffer_clear(_stats_buf, 0, STAT_BOUNDS * 4)
+	_rd.buffer_clear(_stats_buf, after_bounds * 4, (STATS_BUFFER_WORDS - after_bounds) * 4)
 
 
 func _substep(cl: int, liquid_active: bool) -> void:
@@ -1685,6 +1740,8 @@ func _substep(cl: int, liquid_active: bool) -> void:
 	# same work with one launch and one barrier fewer. strain always runs (writes
 	# ~0 when Cs = 0) so a live Cs change never leaves stale nu_t behind.
 	_dispatch(cl, "comb_strain", p, pc)
+	if blast_enabled:
+		_dispatch_radiation(cl, p, pc)
 	# 20. Diffusion + thermal radiation. A stencil, and it swaps parity.
 	_dispatch(cl, "diffusion", p, pc)
 	p = 1 - p
@@ -1729,6 +1786,13 @@ func _substep(cl: int, liquid_active: bool) -> void:
 
 	_parity = p
 	_simulation_step += 1
+
+
+## Absorption coefficients of the current scalars, then the incident radiation (NON-PAPER P-1, Nielsen 2019).
+func _dispatch_radiation(cl: int, p: int, pc: PackedByteArray) -> void:
+	_dispatch(cl, "rad_coeff", p, pc)
+	for i in RADIATION_PASSES:
+		_dispatch(cl, "radiation", i & 1, pc, i == 0)
 
 
 ## Display push constant with the rest state, empty when the lattices are off. Switching
@@ -1902,6 +1966,8 @@ static func glsl_defines() -> String:
 		"#define STAT_MASS_SCALE %s" % glsl_float(STAT_MASS_SCALE),
 		"#define R_GAS %s" % glsl_float(R_GAS),
 		"#define SIGMA_SB %s" % glsl_float(SIGMA_SB),
+		"#define VISIBLE_BAND_K %s" % glsl_float(VISIBLE_BAND_K),
+		"#define GAS_ABSORPTION_PER_DENSITY %s" % glsl_float(GAS_ABSORPTION_PER_DENSITY),
 	])
 	var stats := {"STAT_MAX_T": STAT_MAX_T, "STAT_REACTION_SUM": STAT_REACTION_SUM,
 		"STAT_REACTION_MAX": STAT_REACTION_MAX, "STAT_FUEL_SUM": STAT_FUEL_SUM,
@@ -1996,11 +2062,14 @@ func _upload_config() -> void:
 		var relief := _relief_params()
 		_put_config(v, "blast_soot", [blast_soot_keep,
 			0.0 if blast_soot_half_life_s <= 0.0 else log(2.0) / blast_soot_half_life_s,
-			TILE_ACTIVITY_THRESHOLD * tile_keep_scale, relief.z])
-		_put_config(v, "blast_relief", [relief.x, relief.y])
+			TILE_ACTIVITY_THRESHOLD * tile_keep_scale, 0.0])
+		_put_config(v, "blast_relief", [relief.y,
+			0.0 if blast_pressed_soot_half_life_s <= 0.0 else log(2.0) / blast_pressed_soot_half_life_s, 0.0])
 		_put_config(v, "lid", [blast_lid_base_m, blast_lid_thickness_m, blast_lid_damping_per_s, 0.0])
 		_put_vec4s(v, "afterwind", _afterwind)
 		_blast_mutex.unlock()
+		_put_config(v, "radiation_blast", [blast_soot_absorption_per_m, _radiation_reference_absorption(),
+			blast_exposure_temperature_k, 0.0])
 
 	_put_config(v, "sensor", [flame_sensor_position.x, flame_sensor_position.y,
 		flame_sensor_position.z, flame_sensor_radius_m])
@@ -2101,6 +2170,8 @@ func _pool_stats_from_counts(c: PackedInt32Array) -> Dictionary:
 		"allocated_this_frame": c[FireTilePool.C_NEW],
 		"exhausted": c[FireTilePool.C_EXHAUST],
 		"budget": _pool.budget(),
+		"relief": PackedInt32Array([c[FireTilePool.C_RELIEF]]).to_byte_array().decode_float(0),
+		"doomed": c[FireTilePool.C_DOOMED],
 	}
 
 

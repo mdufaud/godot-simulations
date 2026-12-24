@@ -79,6 +79,11 @@ layout(rgba16f, set = 0, binding = 38) uniform restrict image3D rest1_out;
 layout(rgba16f, set = 0, binding = 39) uniform restrict image3D rest2_out;
 #endif
 
+#ifdef FIRE_BLAST
+// Incident radiation G [W/m^2] of the P-1 model (fire_radiation), warm started across substeps.
+layout(r32f, set = 0, binding = 40) uniform restrict image3D rad_g;
+#endif
+
 layout(std430, set = 0, binding = 11) restrict buffer Stats {
 	uint data[];
 }
@@ -375,7 +380,7 @@ ivec3 cell_coord() {
 // which under wind is DRIFTING at the profile, not still. Returning 0 here was the
 // bug that made every downwind tile edge read a half-wind velocity jump and mark
 // itself active — the resident set then marched across the whole map on the wind
-// alone and exhausted the pool (measured: full by frame 60). Only the src velocity
+// alone and exhausted the pool (measured: full by frame 60). Only a velocity
 // component normal to the face carries the drift; v is vertical so its ambient is
 // always 0, and the scratch/pressure fields keep the plain zero-on-miss loader.
 #define DEF_LOAD1_VEL(p_fn, p_img, p_comp) \
@@ -427,19 +432,37 @@ DEF_LOAD1_VEL(load_u_src, u_src, x)
 DEF_STORE1(store_u_src, u_src)
 DEF_LOAD1(load_u_fwd, u_fwd)
 DEF_STORE1(store_u_fwd, u_fwd)
+DEF_LOAD1_VEL(load_u_dst, u_dst, x)
 DEF_STORE1(store_u_dst, u_dst)
 DEF_LOAD1_VEL(load_v_src, v_src, y)
 DEF_STORE1(store_v_src, v_src)
 DEF_LOAD1(load_v_fwd, v_fwd)
 DEF_STORE1(store_v_fwd, v_fwd)
+DEF_LOAD1_VEL(load_v_dst, v_dst, y)
 DEF_STORE1(store_v_dst, v_dst)
 DEF_LOAD1_VEL(load_w_src, w_src, z)
 DEF_STORE1(store_w_src, w_src)
 DEF_LOAD1(load_w_fwd, w_fwd)
 DEF_STORE1(store_w_fwd, w_fwd)
+DEF_LOAD1_VEL(load_w_dst, w_dst, z)
 DEF_STORE1(store_w_dst, w_dst)
 
 DEF_STORE1(store_activity, activity_tex)
+
+#ifdef FIRE_BLAST
+// 4 sigma T^4: the emission term, and the incident radiation in equilibrium with T.
+float black_body(float t) {
+	float t2 = t * t;
+	return 4.0 * SIGMA_SB * t2 * t2;
+}
+
+// A miss reads ambient radiation, not 0: the resident set's surface is an open boundary.
+float load_rad_g(ivec3 c) {
+	ivec3 t_ = field_texel(c);
+	return (t_.x < 0) ? black_body(cfg.thermo.x) : imageLoad(rad_g, t_).r;
+}
+DEF_STORE1(store_rad_g, rad_g)
+#endif
 
 ivec3 grid_max() {
 	return params.dims.xyz - ivec3(1);
@@ -554,9 +577,12 @@ float blast_curl_noise_fine(vec3 x, float t, int axis, float wavelength_m, float
 
 const float BLAST_WAVELENGTH_CELLS = 4.0;
 const float BLAST_ROUGHNESS = 0.35;
-// Front ring dust: billow size in cells and the dimmest lump.
+// Front ring dust without a lump wavelength of its own: billow size in cells and the dimmest lump.
 const float BLAST_LUMP_CELLS = 10.0;
 const float BLAST_LUMP_FLOOR = 0.3;
+// Second size of the clumps, as a share of their wavelength, and its weight.
+const float BLAST_FINE_LUMP_SHARE = 0.4;
+const float BLAST_FINE_LUMP_WEIGHT = 0.35;
 
 // Both the divergence source and the injection use this one function. The noise only
 // pushes the edge inward, so the sphere stays inside the tiles seeded around its radius.
@@ -569,9 +595,21 @@ float blast_falloff(vec3 p, int i) {
 		float rough = 1.0 + BLAST_ROUGHNESS * n;
 		float line = distance(p.xz, centre.xz) - ring.x;
 		float up = max(p.y - centre.y, 0.0) * rough;
-		float lump = blast_noise((p - centre) / (BLAST_LUMP_CELLS * params.cell.x) + offset + vec3(3.1, 1.7, 5.3));
-		float front = (1.0 - smoothstep(0.0, ring.y, abs(line) * rough)) * mix(BLAST_LUMP_FLOOR, 1.0, lump);
-		return front * (1.0 - smoothstep(0.0, max(ring.z, 1e-6), up));
+		float lump_m = ring.w > 0.0 ? ring.w : BLAST_LUMP_CELLS * params.cell.x;
+		float lump = blast_noise((p - centre) / lump_m + offset + vec3(3.1, 1.7, 5.3));
+		float density = mix(BLAST_LUMP_FLOOR, 1.0, lump);
+		float height = ring.z;
+		if (ring.w > 0.0) {
+			// Separate clumps of unequal height, two sizes, carried up with the top of the band: thrown dust boils up instead of
+			// standing in pillars.
+			vec3 q = p - centre - vec3(0.0, ring.z, 0.0);
+			lump = mix(blast_noise(q / lump_m + offset + vec3(3.1, 1.7, 5.3)),
+				blast_noise(q / (BLAST_FINE_LUMP_SHARE * lump_m) + offset.zxy + vec3(7.7, 2.9, 0.4)), BLAST_FINE_LUMP_WEIGHT);
+			density = smoothstep(0.25, 0.6, lump);
+			height *= mix(BLAST_LUMP_FLOOR, 1.0, smoothstep(0.3, 0.75, lump));
+		}
+		float front = (1.0 - smoothstep(0.0, ring.y, abs(line) * rough)) * density;
+		return front * (1.0 - smoothstep(0.0, max(height, 1e-6), up));
 	}
 	float lobe_m = max(ring.w, BLAST_WAVELENGTH_CELLS * params.cell.x);
 	float n = blast_noise((p - centre) / lobe_m + offset);
@@ -594,6 +632,8 @@ float blast_source(ivec3 c) {
 // Margin around an active source sphere, as a share of its radius, inside which the
 // confinement and the curl noise stay off: they carve terraces into a fresh fireball.
 const float BLAST_GATE_MARGIN_SHARE = 0.5;
+// Expansion [1/s] under which a source is slow dust, with no fresh fireball to protect.
+const float BLAST_GATE_MIN_EXPANSION = 0.01;
 
 // 0 inside an active source (a sphere, or the disc a front ring sweeps), 1 away from
 // every one: the older column between and around chained shots keeps its confinement
@@ -608,7 +648,7 @@ float blast_gate(vec3 p) {
 			float beyond = smoothstep(reach, reach * (1.0 + BLAST_GATE_MARGIN_SHARE), length(offset.xz));
 			float above = smoothstep(ring.z, ring.z * (1.0 + BLAST_GATE_MARGIN_SHARE), max(offset.y, 0.0));
 			gate = min(gate, max(beyond, above));
-		} else if (cfg.blast_rate[i].x != 0.0) {
+		} else if (abs(cfg.blast_rate[i].x) > BLAST_GATE_MIN_EXPANSION) {
 			gate = min(gate, smoothstep(reach, reach * (1.0 + BLAST_GATE_MARGIN_SHARE), length(offset)));
 		}
 	}
@@ -758,6 +798,13 @@ void load_velocity_cache() {}
 #define VEL_W(p_c) load_w_src(p_c)
 #endif
 
+#ifdef FIRE_BLAST
+// Factor the tile pool's keep bars are raised by now, from 1 to cfg.blast_relief.x.
+float blast_pool_relief() {
+	return uintBitsToFloat(tile_counts[C_RELIEF]);
+}
+#endif
+
 // Velocity reconstructed at a cell centre: the mean of the two opposing faces.
 vec3 vel_at_cell(ivec3 c) {
 	return vec3(
@@ -895,6 +942,17 @@ float mixture_cp(vec4 s, vec4 s2) {
 			+ nitrogen_fraction(s, s2) * cp_n2(t) / cfg.molar.w,
 		1.0);
 }
+
+#ifdef FIRE_BLAST
+// Absorption [1/m] of the soot and of the gas (NON-PAPER: eps rho GAS_ABSORPTION_PER_DENSITY).
+float soot_absorption(vec4 s2) {
+	return cfg.radiation_blast.x * clamp(s2.y, 0.0, 1.0);
+}
+
+float gas_absorption(vec4 s, vec4 s2) {
+	return GAS_ABSORPTION_PER_DENSITY * cfg.thermo.y * gas_density(s, s2);
+}
+#endif
 
 // Scalar variant of SAMPLE_TRI for the face textures. They each have their own
 // extent, so the clamp bound is passed in rather than taken from grid_max().

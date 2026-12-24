@@ -233,8 +233,13 @@ void main() {
 		float f = blast_falloff(cell_to_world(c), i);
 		s.x = max(s.x, mix(t_amb, cfg.blast_rate[i].y, f));
 		if (fract(amount) < 0.5 * BLAST_REPAINT_FLAG) {
+			s.z *= 1.0 - cfg.blast_carry[i].w * f;
 			add_fuel(s, s2, cfg.blast_rate[i].z * f);
 			s2.y = clamp(s2.y + cfg.blast_rate[i].w * f, 0.0, 1.0);
+		}
+		// Seeds G, or the first substep cools a fresh sooty core before radiation is trapped in it.
+		if (f > 0.0) {
+			store_rad_g(c, max(load_rad_g(c), min(s2.y, 1.0) * black_body(s.x)));
 		}
 	}
 #endif

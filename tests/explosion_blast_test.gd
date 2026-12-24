@@ -8,6 +8,8 @@ const FIREBALL_CHARGE := preload("res://resources/explosion/presets/fireball_cha
 const TEST_COUNT := 18
 const SMOKE_TARGET_S := [20.0, 30.0, 120.0]
 const DILUTION_ALLOWANCE := 1.4
+## Longest the smoke may stay over the floor with a free pool, dilution left out.
+const SMOKE_FREE_LIMIT_S := 90.0
 
 var _completed := 0
 
@@ -168,13 +170,20 @@ func _test_validation() -> void:
 	config.turbulence_wavelength_m = config.cell_size_m
 	_check(config.validate() == "", "a disabled disturbance skips its wavelength check")
 	_test_billow_config()
-	_test_glow_window()
+	_test_exposure()
 	var charge := BARREL_CHARGE.duplicate() as ExplosionCharge
 	charge.radius_m = 0.0
 	_check(charge.validate() != "", "zero radius is refused")
 	charge = BARREL_CHARGE.duplicate() as ExplosionCharge
 	charge.fuel_fraction = 1.5
 	_check(charge.validate() != "", "fuel fraction above 1 is refused")
+	for oxidizer: float in [-0.1, 1.1]:
+		charge = BARREL_CHARGE.duplicate() as ExplosionCharge
+		charge.oxidizer_fraction = oxidizer
+		_check(charge.validate() != "", "oxidizer fraction %.1f is refused" % oxidizer)
+	var dust := preload("res://resources/explosion/presets/dust_charge.tres").duplicate() as ExplosionCharge
+	dust.oxidizer_fraction = 0.5
+	_check(dust.continuous and dust.validate() != "", "a continuous charge refuses to strip its O2 every frame")
 	charge = BARREL_CHARGE.duplicate() as ExplosionCharge
 	charge.pulse_duration_s = 0.0
 	_check(charge.validate() != "", "zero pulse duration is refused")
@@ -189,7 +198,7 @@ func _test_validation() -> void:
 
 
 func _test_billow_config() -> void:
-	for path in ["res://resources/explosion/presets/billow_explosion.tres", "res://resources/fire/billow_campfire.tres"]:
+	for path in ["res://resources/explosion/presets/billow_explosion.tres", "res://resources/explosion/presets/billow_mushroom.tres", "res://resources/fire/billow_campfire.tres"]:
 		var preset := load(path) as FireBillowConfig
 		_check(preset != null and preset.validate() == "", "%s validates" % path)
 	var billow := FireBillowConfig.new()
@@ -353,6 +362,12 @@ func _test_companion_chain() -> void:
 	_check(system.pending_count() == 1 and _slot_runs(system, mid) and not _slot_runs(system, leaf), "a companion's companion follows one frame later")
 	system.advance(0.0)
 	_check(system.pending_count() == 0 and _slot_runs(system, leaf), "the whole chain runs")
+	var refused := parent.duplicate() as ExplosionCharge
+	refused.radius_m = 0.0
+	system.detonate_alone(Vector3.ZERO, refused)
+	_check(system.pending_count() == 0 and _slot_runs(system, leaf), "a refused charge does not wipe what runs")
+	system.detonate_alone(Vector3.ZERO, parent)
+	_check(system.pending_count() == 1 and not _slot_runs(system, mid) and not _slot_runs(system, leaf), "a lone detonation drops the pulses of the previous one")
 	system.reset()
 	system.detonate(Vector3.ZERO, parent)
 	system.advance(0.0)
@@ -518,6 +533,8 @@ func _test_barrel_routing() -> void:
 	var scenery := ExplosionScenery.new()
 	var env_node := WorldEnvironment.new()
 	env_node.environment = Environment.new()
+	env_node.environment.sky = Sky.new()
+	env_node.environment.sky.sky_material = ProceduralSkyMaterial.new()
 	scenery.bind(env_node, DirectionalLight3D.new(), Node3D.new())
 	var parent := Node3D.new()
 	root.add_child(parent)
@@ -640,17 +657,20 @@ func _test_presets() -> void:
 	_completed += 1
 
 
-func _test_glow_window() -> void:
+func _test_exposure() -> void:
 	for config: ExplosionConfig in [RANGE_CONFIG, FIREBALL_RANGE_CONFIG, ExplosionScenery.MUSHROOM_CONFIG]:
-		_check(config.validate() == "", "preset glow window validates")
+		_check(config.validate() == "" and config.exposure_temperature_k > 0.0, "preset exposure validates")
 	var config := RANGE_CONFIG.duplicate() as ExplosionConfig
-	config.glow_visible_full_k = config.glow_visible_from_k
-	_check(config.validate() != "", "a glow window with full <= from is refused")
-	config.glow_visible_from_k = 0.0
-	config.glow_visible_full_k = 0.0
-	_check(config.validate() == "", "0/0 disables the glow window")
-	config.glow_visible_full_k = 1200.0
-	_check(config.validate() == "", "a window starting at 0 K is accepted")
+	config.exposure_temperature_k = 100.0
+	_check(config.validate() != "", "an exposure temperature under 500 K is refused")
+	config.exposure_temperature_k = 0.0
+	_check(config.validate() != "", "no exposure temperature is refused")
+	config = RANGE_CONFIG.duplicate() as ExplosionConfig
+	config.soot_absorption_per_m = 0.0
+	_check(config.validate() != "", "soot that absorbs nothing is refused")
+	config.soot_absorption_per_m = RANGE_CONFIG.soot_absorption_per_m
+	config.radiation_coefficient = -0.1
+	_check(config.validate() != "", "a negative gas emissivity is refused")
 
 
 func _test_charge_scale() -> void:
@@ -862,7 +882,8 @@ func _test_kernel_upload() -> void:
 	carried.detonate(Vector3.ZERO, charge, throw)
 	carried.detonate(Vector3(30.0, 0.0, 0.0), charge, throw)
 	carried.advance(1.0 / 60.0)
-	_check(carried.solver._blast_carry[0] == Vector4.ZERO, "a growing charge's centre moves, so the flow gets no carry impulse")
+	var carry: Vector4 = carried.solver._blast_carry[0]
+	_check(Vector3(carry.x, carry.y, carry.z) == Vector3.ZERO, "a growing charge's centre moves, so the flow gets no carry impulse")
 	carried.advance(1.0 / 60.0)
 	carried.advance(1.0 / 60.0)
 	var amounts: Array[float] = []
@@ -870,6 +891,19 @@ func _test_kernel_upload() -> void:
 		amounts.append(event.amount)
 	_check(amounts.has(0.5) and amounts.has(1.5), "a carried growing charge repaints its slot at slot + 0.5")
 	carried.free()
+	var breathless := ExplosionSystem.new()
+	breathless.config = FIREBALL_RANGE_CONFIG
+	breathless.solver = FireGpuSolver.new()
+	var starved := charge.duplicate() as ExplosionCharge
+	starved.oxidizer_fraction = 0.25
+	breathless.detonate(Vector3.ZERO, starved)
+	var airy := charge.duplicate() as ExplosionCharge
+	airy.oxidizer_fraction = 1.0
+	breathless.detonate(Vector3(30.0, 0.0, 0.0), airy)
+	breathless.advance(1.0 / 60.0)
+	breathless.advance(1.0 / 60.0)
+	_check(breathless.solver._blast_carry[0].w == 0.75 and breathless.solver._blast_carry[1].w == 0.0, "the slot uploads the share of O2 the injection removes, none at oxidizer_fraction 1")
+	breathless.free()
 	var bad := FIREBALL_CHARGE.duplicate() as ExplosionCharge
 	bad.continuous = false
 	bad.divergence_per_s = 10.0
@@ -912,12 +946,19 @@ func _test_carry_and_smoke() -> void:
 		var config := ExplosionScenery.config_for(scene)
 		var soot := ExplosionScenery.base_charge(scene).soot_fraction
 		var floor_soot := config.soot_keep_fraction * FireGpuSolver.TILE_ACTIVITY_THRESHOLD * config.tile_keep_scale
-		var decay_s := config.soot_half_life_s * log(soot / floor_soot) / log(2.0)
+		var decay_s := config.pressed_soot_half_life_s * log(soot / floor_soot) / log(2.0)
 		_check(config.validate() == "" and decay_s <= SMOKE_TARGET_S[scene] * DILUTION_ALLOWANCE,
-			"scene %d: the soot half-life takes %.1f s to bring %.2f of soot to the floor %.4f, target %.0f s (x%.1f for dilution)" % [scene, decay_s, soot, floor_soot, SMOKE_TARGET_S[scene], DILUTION_ALLOWANCE])
+			"scene %d: the pressed soot half-life takes %.1f s to bring %.2f of soot to the floor %.4f, target %.0f s (x%.1f for dilution)" % [scene, decay_s, soot, floor_soot, SMOKE_TARGET_S[scene], DILUTION_ALLOWANCE])
+		var free_decay_s := decay_s * config.soot_half_life_s / config.pressed_soot_half_life_s
+		_check(free_decay_s <= SMOKE_FREE_LIMIT_S, "scene %d: with a free pool the soot takes %.1f s to reach the floor, limit %.0f s" % [scene, free_decay_s, SMOKE_FREE_LIMIT_S])
 	var bad := RANGE_CONFIG.duplicate() as ExplosionConfig
 	bad.soot_half_life_s = 0.0
 	_check(bad.validate() != "", "a zero soot half-life is refused")
+	bad = RANGE_CONFIG.duplicate() as ExplosionConfig
+	bad.pressed_soot_half_life_s = 0.0
+	_check(bad.validate() != "", "a zero pressed soot half-life is refused")
+	bad.pressed_soot_half_life_s = bad.soot_half_life_s + 1.0
+	_check(bad.validate() != "", "a pressed soot half-life above the free one is refused")
 	_completed += 1
 
 
@@ -1007,7 +1048,7 @@ func _test_nuke_front() -> void:
 	system.advance(0.0)
 	system.advance(0.0)
 	var slot := 1
-	_check(system.solver._blast_ring[slot] == Vector4(nuke.final_radius_m(), dust.front_ring_width_m, dust.front_ring_height_m, 0.0), "the companion's ring row starts at the fireball radius")
+	_check(system.solver._blast_ring[slot] == Vector4(nuke.final_radius_m(), dust.front_ring_width_m, config.cell_size_m, dust.front_ring_lump_share * dust.front_ring_height_m), "the companion's ring row starts at the fireball radius, one cell high")
 	_check(system.solver._blast_ring[0] == Vector4(0.0, 0.0, 0.0, system.config.lobe_radius_share * nuke.final_radius_m()), "the nuke itself uploads no ring, only its lobe wavelength")
 	system.advance(0.1)
 	system.advance(0.1)
@@ -1021,7 +1062,10 @@ func _test_nuke_front() -> void:
 	system.advance(1.0)
 	system.advance(1.0)
 	system.advance(0.0)
-	_check(system.solver._blast_rate[slot].x == 0.0 and system.solver._blast_ring[slot].x == dust.radius_m, "the ring stops dusting once it reaches its cap")
+	_check(system.solver._blast_rate[slot].x > 0.0 and system.solver._blast_ring[slot].x == dust.radius_m and system.solver._blast_ring[slot].z < dust.front_ring_height_m, "at its cap the ring keeps dusting while the dust still climbs")
+	system.advance((dust.front_ring_height_m - config.cell_size_m) / dust.front_ring_lift_mps - 2.22 + 0.005)
+	system.advance(0.0)
+	_check(system.solver._blast_rate[slot].x == 0.0 and system.solver._blast_ring[slot].z == dust.front_ring_height_m, "the ring stops dusting once it stands at full height")
 	var early: Vector4 = system.solver._blast_rate[2]
 	_check(early.w > 0.0 and early.w < 0.5 * dome.soot_fraction and early.y > system.solver.ambient_temperature and early.y < dome.temperature_k, "the dome's soot and heat are part way up their onset ramp")
 	system.advance(dome.onset_s)
@@ -1055,7 +1099,7 @@ func _test_refusal_rules() -> void:
 	var at_limit := ExplosionActions.scaled_charge(nuke, limit * 0.999)
 	var past_limit := ExplosionActions.scaled_charge(nuke, limit * 1.05)
 	_check(limit > 0.0 and limit < INF and system.refusal(at_limit) == "" and system.refusal(past_limit) != "", "max_charge_scale is the largest scale refusal still accepts")
-	system.blast_force_scale = 0.85
+	system.blast_force_scale = 0.2
 	var slow_limit := system.max_charge_scale(nuke)
 	_check(slow_limit < limit and system.refusal(ExplosionActions.scaled_charge(nuke, slow_limit * 0.999)) == "" and system.refusal(ExplosionActions.scaled_charge(nuke, slow_limit * 1.05)) != "", "a slower front lowers the largest accepted scale")
 	system.blast_force_scale = 1.0

@@ -23,6 +23,9 @@ void main() {
 	store_scal_src(c, air);
 	store_scal_dst(c, air);
 	store_scal_fwd(c, vec4(0.0));
+#ifdef FIRE_BLAST
+	store_rad_g(c, black_body(cfg.thermo.x));
+#endif
 	store_scal2_src(c, vec4(0.0));
 	store_scal2_dst(c, vec4(0.0));
 	store_scal2_fwd(c, vec4(0.0));

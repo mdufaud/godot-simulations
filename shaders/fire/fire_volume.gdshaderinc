@@ -31,6 +31,8 @@ uniform float water_absorption_scale = 0.25;
 // included, so the volumetric smoke flickers with the OmniLight3D.
 uniform vec3 fire_light_pos = vec3(0.0, 2.5, 0.0);
 uniform vec3 fire_light_rgb = vec3(0.0);
+// Distance at which the fire light on smoke has halved.
+uniform float fire_light_core_m = 2.0;
 // 0 taps keeps the flat unshaded smoke; 1/2 add volume taps between the sample
 // and the light for self-shadowing.
 uniform int smoke_light_taps : hint_range(0, 2) = 0;
@@ -59,6 +61,11 @@ uniform float emission_strength : hint_range(0.5, 24.0) = 8.0;
 // full from glow_visible_full_k. Both 0 = no fade. Cold soot stops glowing near 800 K (Draper point).
 uniform float glow_visible_from_k = 0.0;
 uniform float glow_visible_full_k = 0.0;
+// Above 0 the camera sees the visible band instead of T^4: half of emission_strength at this temperature, saturating at it.
+// The glow window above is then ignored.
+uniform float exposure_temperature_k = 0.0;
+// Temperature scale of the visible-band law, pushed by the host from FireGpuSolver.VISIBLE_BAND_K.
+uniform float visible_band_k = 0.0;
 // Absorption of the hot gas per metre at full flame temperature (soot has smoke_absorption).
 uniform float flame_absorption : hint_range(0.0, 10.0) = 2.5;
 uniform float smoke_absorption : hint_range(0.0, 20.0) = 9.0;
@@ -126,8 +133,13 @@ vec3 blackbody_chroma(float T_kelvin) {
 }
 
 // Kirchhoff: radiance emitted by a unit of absorption. Chromaticity from Planck, luminance
-// (T / T_display)^4 (Stefan-Boltzmann) times the linear peak value emission_strength.
+// (T / T_display)^4 (Stefan-Boltzmann) times the linear peak value emission_strength, unless exposure_temperature_k is set.
 vec3 blackbody_radiance(float T_kelvin) {
+	if (exposure_temperature_k > 0.0) {
+		// ln Lv = a - visible_band_k / T: Planck against the CIE 1931 y-bar (Wyman 2013 fit), 900-2700 K within 13 %.
+		float x = exp(visible_band_k * (1.0 / exposure_temperature_k - 1.0 / max(T_kelvin, 300.0)));
+		return blackbody_chroma(T_kelvin) * (emission_strength * x / (1.0 + x));
+	}
 	float ratio = T_kelvin / display_temperature;
 	float r2 = ratio * ratio;
 	float visible = glow_visible_full_k > glow_visible_from_k
@@ -413,7 +425,7 @@ void accumulate(vec4 s, vec3 p, vec3 world_p, float height, float ds, float time
 				occl = exp(-smoke_absorption * (light_tap_a.g + light_tap_b.g)
 					* light_dist * 0.5);
 			}
-			emit += smoke_scatter * fire_light_rgb * occl / (1.0 + r2 * 0.25);
+			emit += smoke_scatter * fire_light_rgb * occl / (1.0 + r2 / (fire_light_core_m * fire_light_core_m));
 		}
 		if (smoke_scatter > 1e-4 && sun_rgb.r + sun_rgb.g + sun_rgb.b > 1e-5) {
 			emit += smoke_scatter * smoke_albedo * sun_rgb * (sun_occl * sun_phase);

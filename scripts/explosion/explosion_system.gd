@@ -23,6 +23,8 @@ var fixed_delta_s := -1.0
 var turbulence_strength := 0.0
 ## Multiplies the shock speed handed to rigid bodies by [signal blast]; read when a charge is released.
 var blast_force_scale := 1.0
+## Captures only: returns the charge released in place of the one passed to [method detonate].
+var charge_filter := Callable()
 
 const AFTERWIND_RAMP_IN_S := 1.5
 const AFTERWIND_CORE_M := 40.0
@@ -68,7 +70,10 @@ func start() -> void:
 	solver.blast_turbulence_octaves = config.turbulence_octaves()
 	solver.blast_rest_period_s = config.billow.reset_s if config.billow.rest_active() else 0.0
 	solver.radiation_coefficient = config.radiation_coefficient
+	solver.blast_soot_absorption_per_m = config.soot_absorption_per_m
+	solver.blast_exposure_temperature_k = config.exposure_temperature_k
 	solver.blast_soot_half_life_s = config.soot_half_life_s
+	solver.blast_pressed_soot_half_life_s = config.pressed_soot_half_life_s
 	solver.blast_soot_keep = config.soot_keep_fraction
 	solver.blast_lid_base_m = config.lid_base_m
 	solver.blast_lid_thickness_m = config.lid_thickness_m
@@ -257,11 +262,20 @@ func max_charge_scale(charge: ExplosionCharge) -> float:
 
 
 func detonate(origin: Vector3, charge: ExplosionCharge, carry_velocity := Vector3.ZERO) -> void:
+	if charge_filter.is_valid():
+		charge = charge_filter.call(charge)
 	var error := refusal(charge)
 	if error != "":
 		push_error("Explosion charge refused: %s" % error)
 		return
 	_pending.append({origin = origin, charge = charge, carry_velocity = carry_velocity})
+
+
+## Detonates on a clean map: the gas, pulses and dust of the previous one go first. For a charge whose cloud fills the tile pool on its own.
+func detonate_alone(origin: Vector3, charge: ExplosionCharge) -> void:
+	if refusal(charge) == "":
+		reset()
+	detonate(origin, charge)
 
 
 func reset() -> void:
@@ -382,16 +396,20 @@ func _upload_blasts(sim_dt: float) -> void:
 		if charge.has_front_ring():
 			var front: Vector2 = _slots[i].front
 			var ring_m := front_ring_radius_m(charge, front, age)
-			ring[i] = Vector4(ring_m, charge.front_ring_width_m, charge.front_ring_height_m, 0.0)
+			# Dust stands no higher than it has been thrown, so the band keeps dusting until it is full.
+			var height_m := minf(charge.front_ring_height_m, charge.front_ring_lift_mps * age + config.cell_size_m)
+			ring[i] = Vector4(ring_m, charge.front_ring_width_m, height_m, charge.front_ring_lump_share * charge.front_ring_height_m)
 			radius_m = ring_m + charge.front_ring_width_m
-			if age < front_ring_duration_s(charge, front):
+			var riding := age < front_ring_duration_s(charge, front)
+			if riding or height_m < charge.front_ring_height_m:
 				ring_reach_m = front_ring_reach_m(charge, front, age)
 				soot_fraction *= minf(sim_dt / FRONT_RING_REFERENCE_DT_S, 1.0)
-				impulse = Vector3(0.0, charge.front_ring_lift_mps * minf(front.x * sim_dt / charge.front_ring_width_m, 1.0), 0.0)
+				if riding:
+					impulse = Vector3(0.0, charge.front_ring_lift_mps * minf(front.x * sim_dt / charge.front_ring_width_m, 1.0), 0.0)
 			else:
 				source_rate = 0.0
 		table[i] = Vector4(origin.x, origin.y, origin.z, radius_m)
-		carry[i] = Vector4(impulse.x, impulse.y, impulse.z, 0.0)
+		carry[i] = Vector4(impulse.x, impulse.y, impulse.z, 1.0 - charge.oxidizer_fraction)
 		var temperature_k := charge.temperature_k
 		if charge.onset_s > 0.0:
 			var onset := pow(clampf(age / charge.onset_s, 0.0, 1.0), 3.0)

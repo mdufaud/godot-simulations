@@ -1,0 +1,31 @@
+// P-1 radiation, coefficients of one substep (FIRE_BLAST only):
+// scal_fwd = (kappa, gamma, 4 sigma T^4, gas share of the absorption), free until the next advection.
+//   kappa  absorption reduced by the implicit factor 1 / (1 + beta) of the temperature update
+//   gamma  diffusivity of G with the Levermore-Pomraning flux limiter, as in Castro
+// The absorption floor of one optical depth per 1000 cells is for gamma and R only: on kappa it would heat clean air.
+
+void main() {
+	ivec3 c = cell_coord();
+	if (out_of_grid(c)) {
+		return;
+	}
+	vec4 s = load_scal_src(c);
+	vec4 s2 = load_scal2_src(c);
+	float h = params.cell.x;
+	float rho = gas_density(s, s2);
+	float a_gas = gas_absorption(s, s2);
+	float a = soot_absorption(s2) + a_gas;
+	float a_floored = max(a, 1e-3 / h);
+	float beta = 16.0 * a * SIGMA_SB * s.x * s.x * s.x * params.cell.y / (rho * mixture_cp(s, s2));
+
+	float g = load_rad_g(c);
+	// No flux through the floor.
+	float g_below = c.y > 0 ? load_rad_g(c - ivec3(0, 1, 0)) : g;
+	vec3 grad = vec3(load_rad_g(c + ivec3(1, 0, 0)) - load_rad_g(c - ivec3(1, 0, 0)),
+		load_rad_g(c + ivec3(0, 1, 0)) - g_below,
+		load_rad_g(c + ivec3(0, 0, 1)) - load_rad_g(c - ivec3(0, 0, 1))) / (2.0 * h);
+	float r = length(grad) / (a_floored * max(g, 1.0));
+	float gamma = (2.0 + r) / ((6.0 + 3.0 * r + r * r) * a_floored);
+
+	store_scal_fwd(c, vec4(a / (1.0 + beta), gamma, black_body(s.x), a > 0.0 ? a_gas / a : 1.0));
+}

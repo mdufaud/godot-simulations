@@ -21,21 +21,25 @@ const VORTICITY_RAMP_S := 0.3
 @export_range(0.05, 20.0, 0.05) var keep_speed_mps := 0.5
 ## Resident tile capacity: 2048 or 4096 (the large atlas needs 16 KB of compute shared memory, else the solver falls back).
 @export_range(2048, 4096, 2048) var pool_slots := 2048
-## Tiles the keep bars may fill before they ramp up and new tiles are refused; 0 uses the whole pool. The rest is held back for new blast seeds.
+## Tiles the keep bars may fill before they rise and new tiles are refused; 0 uses the whole pool. The rest is held back for new blast seeds.
 @export_range(0, 4096, 1) var soft_budget_tiles := 0
-## Factor the keep bars reach when the soft budget is spent; under spam the thin smoke tail is released first. The shipped ramp tops out at 8.
+## Largest factor the keep bars rise to while the soft budget runs short; under spam the thin smoke tail is released first. The shipped ramp tops out at 8.
 @export_range(1.0, 1000.0, 1.0) var relief_max := FireGpuSolver.TILE_RELIEF_MAX
 ## Multiplies the cut-offs that keep a tile resident; above 1 the faint smoke tail is released sooner.
 @export_range(1.0, 1000.0, 0.5) var tile_keep_scale := 1.0
 ## Dimensionless confinement applied outside the source spheres of running pulses only; inside them it is off, at 8 it carves terraces into the fireball.
 @export_range(0.0, 50.0, 0.1) var vorticity_strength := 0.0
-## Fire-X Tab. 3 radiative loss; higher cools the fireball into smoke sooner.
-@export_range(0.0, 6.0, 0.1) var radiation_coefficient := 1.0
+## Emissivity factor of the gas absorption eps rho / 4 of the P-1 radiation: 1 / metric scale, so coarse cells keep their optical depth.
+@export_range(0.0, 1.0, 0.001) var radiation_coefficient := 1.0
+## Absorption of soot at mass fraction 1, per real metre; the renderer and the radiation model both read it.
+@export_range(0.001, 20.0, 0.001) var soot_absorption_per_m := 4.5
 ## Soot mass fraction that keeps a tile resident, times tile_keep_scale; the render draws no soot below that bar.
 @export_range(0.00001, 0.01, 0.00001) var soot_keep_fraction := 0.001
-## Half-life of the soot in cells cooler than 500 K; the smoke thins out in proportion and the render draws none below the tile keep bar.
+## Half-life of the soot in cells cooler than 500 K with a free tile pool; the smoke thins out in proportion and the render draws none below the tile keep bar.
 @export_range(0.5, 300.0, 0.5) var soot_half_life_s := 5.0
-## Curl-noise disturbance, scaled by |u - wind|^2 / wavelength: dimensionless, 0 disables it. Acts outside the source spheres of running pulses, ramped in after a reset.
+## Half-life once no tile slot is free; the decay rate blends between the two as the pool fills.
+@export_range(0.5, 300.0, 0.5) var pressed_soot_half_life_s := 5.0
+## Curl-noise disturbance, scaled by |u - wind|^2 / wavelength up to the buoyant acceleration of flame gas: dimensionless, 0 disables it. Acts outside the source spheres of running pulses, slow dust sources excepted, ramped in after a reset.
 @export_range(0.0, 2.0, 0.01) var turbulence_strength := 0.0
 @export_range(0.1, 50.0, 0.05) var turbulence_wavelength_m := 1.0
 ## Window of face temperature the disturbance acts in: zero at both edges, peak in the middle.
@@ -45,10 +49,8 @@ const VORTICITY_RAMP_S := 0.3
 @export_range(0.0, 2.0, 0.05) var lobe_radius_share := 0.0
 ## Time the noise pattern takes to drift one wavelength.
 @export_range(0.05, 10.0, 0.05) var turbulence_evolution_s := 0.5
-## Emission temperature window of the render: no glow below the first, full glow from the second; both 0 = off.
-## Soot stops glowing near 800 K (Draper point), so the cold smoke skin is drawn dark instead of red-brown.
-@export_range(0.0, 4000.0, 10.0) var glow_visible_from_k := 800.0
-@export_range(0.0, 4000.0, 10.0) var glow_visible_full_k := 1200.0
+## Temperature the camera renders at half its saturation, the emission following the visible band of the blackbody.
+@export_range(500.0, 4000.0, 10.0) var exposure_temperature_k := 1700.0
 ## Upward-velocity damping layer standing in for the tropopause: damping ramps from 0 at lid_base_m to lid_damping_per_s at lid_base_m + lid_thickness_m (world height); 0 disables it.
 @export_range(0.0, 5000.0, 1.0) var lid_base_m := 0.0
 @export_range(1.0, 2000.0, 1.0) var lid_thickness_m := 80.0
@@ -93,14 +95,17 @@ func validate() -> String:
 		return "soot_keep_fraction must be positive"
 	if soot_half_life_s <= 0.0:
 		return "soot_half_life_s must be positive"
+	if pressed_soot_half_life_s <= 0.0 or pressed_soot_half_life_s > soot_half_life_s:
+		return "pressed_soot_half_life_s must be positive and at most soot_half_life_s"
 	if billow == null:
 		return "billow is required"
 	var billow_error := billow.validate()
 	if billow_error != "":
 		return "billow: " + billow_error
-	if glow_visible_from_k > 0.0 or glow_visible_full_k > 0.0:
-		if glow_visible_full_k <= glow_visible_from_k:
-			return "glow_visible_full_k must exceed glow_visible_from_k, both 0 disables the fade"
+	if exposure_temperature_k < 500.0:
+		return "exposure_temperature_k must be at least 500"
+	if soot_absorption_per_m <= 0.0 or radiation_coefficient < 0.0:
+		return "soot_absorption_per_m must be positive and radiation_coefficient not negative"
 	if turbulence_strength > 0.0:
 		var cells := turbulence_wavelength_m / cell_size_m
 		if cells < TURBULENCE_MIN_CELLS:
