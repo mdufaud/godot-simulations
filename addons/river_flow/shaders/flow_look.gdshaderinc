@@ -29,7 +29,6 @@ const float EDGE_FADE_M = 2.0;
 varying vec3 world_position;
 varying vec3 world_normal;
 varying vec3 glint_normal;
-varying float bend_light;
 // 1 where the water is a falling sheet, lit from either side.
 varying float thin_light;
 
@@ -45,10 +44,10 @@ vec4 field_at(vec2 point) {
 
 // Bumps of the field, breathing. The crest of a fall reads it too, so both edges move together.
 float surface_offset(vec2 point, float time) {
-	float breath = textureLod(pattern, point * 0.35 + vec2(time * 0.11, -time * 0.17), 0.0).r - 0.5;
+	float breath = textureLod(pattern, point * 0.35 + vec2(time * 0.11, -time * 0.17), 3.0).r - 0.5;
 	float bump = field_at(point).a;
 	// Where a fall lands the water heaves, quick and high.
-	float heave = textureLod(pattern, point * 0.3 + vec2(-time * 0.23, time * 0.19), 0.0).r - 0.5;
+	float heave = textureLod(pattern, point * 0.15 + vec2(-time * 0.13, time * 0.11), 3.0).r - 0.5;
 	return bump * (1.0 + 0.35 * breath + 1.8 * heave * smoothstep(0.06, 0.15, bump));
 }
 
@@ -116,7 +115,7 @@ float domain_fade() {
 }
 
 // Ripple tilt bends the ray through the water; the bed shows through the thickness, the sky and the banks mirror.
-void water_body(vec3 view_pos, vec3 normal, vec2 tilt, vec2 screen_uv, float depth_m, float time, vec3 eye,
+void water_body(vec3 view_pos, vec3 normal, vec2 tilt, vec2 screen_uv, float depth_m, float blur, float time, vec3 eye,
 		mat4 view_matrix, mat4 projection, mat4 inverse_projection, float mirror_max, out vec3 lit, out vec3 through, out float thickness) {
 	float surface_depth = -view_pos.z;
 	float scene_depth = linear_depth(screen_uv, inverse_projection);
@@ -130,12 +129,12 @@ void water_body(vec3 view_pos, vec3 normal, vec2 tilt, vec2 screen_uv, float dep
 	if (linear_depth(refracted, inverse_projection) < surface_depth) {
 		refracted = screen_uv;
 	}
-	vec3 behind = textureLod(screen_texture, refracted, clamp(path * 1.2 + 0.7, 0.0, 2.5)).rgb;
+	vec3 behind = textureLod(screen_texture, refracted, mix(clamp(path * 1.2 + 0.7, 0.0, 2.5), 5.0, blur)).rgb;
 	// Caustics on the shallow bed.
 	vec2 bed = eye.xz + (world_position.xz - eye.xz) * scene_depth / surface_depth;
 	float web = 1.0 - abs(texture(pattern, bed * 0.22 + time * vec2(0.021, 0.013)).r
 			- texture(pattern, bed * 0.19 - time * vec2(0.017, 0.019)).r) * 3.5;
-	behind *= 1.0 + pow(max(web, 0.0), 4.0) * 0.5 * smoothstep(0.02, 0.15, thickness) * (1.0 - smoothstep(0.2, 1.0, depth_m));
+	behind *= 1.0 + pow(max(web, 0.0), 4.0) * 0.5 * (1.0 - blur) * smoothstep(0.02, 0.15, thickness) * (1.0 - smoothstep(0.2, 1.0, depth_m));
 	// The added length tints calm shallows instead of leaving them white.
 	vec3 transmittance = exp(-absorption * (max(path, depth_m * 0.6) + 0.08));
 	vec3 scatter = mix(shore_color, shallow_color, smoothstep(0.08, 0.55, depth_m));
@@ -180,6 +179,5 @@ void light() {
 	DIFFUSE_LIGHT += clamp((facing + 0.25) / 1.25, 0.0, 1.0) * sun;
 	vec3 half_way = normalize(VIEW + LIGHT);
 	float sparkle = smoothstep(0.35, 0.8, pow(clamp(dot(glint_normal, half_way), 0.0, 1.0), 1400.0));
-	float bend = bend_light * (0.1 + 0.9 * pow(clamp(dot(NORMAL, half_way), 0.0, 1.0), 40.0));
-	SPECULAR_LIGHT += sun * (sparkle * 2.2 + bend * 0.25);
+	SPECULAR_LIGHT += sun * sparkle * 2.2;
 }

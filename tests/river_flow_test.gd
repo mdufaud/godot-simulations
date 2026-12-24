@@ -9,6 +9,8 @@ const Sheet := preload("res://addons/river_flow/flow_sheet.gd")
 const Bake := preload("res://addons/river_flow/flow_bake.gd")
 const Reach := preload("res://addons/river_flow/flow_reach.gd")
 const RiverFlow := preload("res://addons/river_flow/river_flow.gd")
+# Level a dry point may carry over its bed.
+const PAINTED_M := 0.301
 const WALL_LIMIT_MS := 30000
 const PRESETS := ["calm", "natural_flow", "rapids", "high_water"]
 const ANGLES := [20.0, 35.0, 50.0, 70.0, 90.0]
@@ -50,7 +52,7 @@ func _scene(scenes: RefCounted, index: int, label: String) -> void:
 	if index == Scenes.WATERFALL:
 		scenery._host = host
 		scenery._build_fall_rocks()
-	var rocks: PackedVector4Array = scenery.field.obstacles
+	var rocks: Array[PackedVector3Array] = scenery.field.obstacles
 	for preset: String in PRESETS:
 		_pour(layout, preset, bed)
 		var falls := Sheet.falls(layout.reaches, grid.sheets, bed, before, rocks)
@@ -101,9 +103,21 @@ func _node(scenes: RefCounted) -> void:
 	var river: Object = scenery.field.rivers[0]
 	var at: Vector2 = river.line_point(river.lips_m[1] + 1.0, 0.0)
 	var rocks: int = water.rocks.size()
-	water.add_rock(Vector4(at.x, at.y, 0.6, scenery.terrain_height(at) + 0.7))
+	var hull := PackedVector3Array()
+	for corner in 8:
+		hull.append(Vector3(at.x, scenery.terrain_height(at), at.y) + AABB(Vector3(-0.6, -0.5, -0.6), Vector3(1.2, 1.2, 1.2)).get_endpoint(corner))
+	var before: PackedFloat32Array = water._to.field.data
+	water.add_rock(hull)
 	_check(await _settled(water), "node: never settled after a rock")
 	_check(water.rocks.size() == rocks + 1, "node: the rock is missing")
+	var parted: PackedFloat32Array = water._to.field.data
+	_check(parted != before, "node: the water ignores a rock standing in it")
+	var perched := PackedVector3Array()
+	for point in hull:
+		perched.append(point + Vector3(0.0, 6.0, 0.0))
+	water.add_rock(perched)
+	_check(await _settled(water), "node: never settled after a perched rock")
+	_check(water._to.field.data == parted, "node: a rock above the water parts it")
 	water.retarget(natural)
 	var deadline := Time.get_ticks_msec() + WALL_LIMIT_MS
 	while water._thread == null and Time.get_ticks_msec() < deadline:
@@ -187,7 +201,7 @@ func _painted(layout: RefCounted, grid: RefCounted, falls: Array, bed: Callable)
 	var count := 0
 	for id in high.levels.size():
 		if high.levels[id] > Bake.DRY and not wet.has(id) \
-				and bed.call(grid.point_of(id)) < high.levels[id] - Bake.BANK_SLACK_M - 0.001:
+				and bed.call(grid.point_of(id)) < high.levels[id] - PAINTED_M:
 			count += 1
 	return count
 
@@ -245,7 +259,7 @@ func _check_edge(plate: Array, fall: Dictionary, label: String) -> int:
 		wrong += int(wanted[pair] != 1)
 	_check(wrong == 0, "%s: %d lip edges without exactly one sheet edge" % [label, wrong])
 	var drawn := ArrayMesh.new()
-	drawn.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, plate)
+	drawn.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, plate, [], {}, Grid.PLATE_FORMAT)
 	var source := drawn.surface_get_arrays(0)
 	var apart := 0
 	for c in columns.size():
@@ -255,6 +269,8 @@ func _check_edge(plate: Array, fall: Dictionary, label: String) -> int:
 			var values: PackedFloat32Array = sheet[channel]
 			var at := c * Sheet.ROWS * 4
 			apart += int(Vector3(values[at], values[at + 1], values[at + 2]) != Vector3.ZERO)
+		for part: int in [2, 3]:
+			apart += int(sheet[Mesh.ARRAY_CUSTOM3][c * Sheet.ROWS * 4 + part] != source[Mesh.ARRAY_CUSTOM3][columns[c] * 4 + part])
 	_check(apart == 0, "%s: %d row 0 attributes differ from the plate's" % [label, apart])
 	return wanted.size()
 

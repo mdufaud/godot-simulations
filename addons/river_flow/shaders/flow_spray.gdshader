@@ -46,7 +46,7 @@ void fragment() {
 	vec4 scene = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, texture(depth_texture, SCREEN_UV).r, 1.0);
 	alpha *= clamp((VERTEX.z - scene.z / scene.w) / softness, 0.0, 1.0);
 	// Soft against the water too, and gone near the camera.
-	alpha *= smoothstep(-0.02, 0.1, (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).y - water);
+	alpha *= smoothstep(0.02, 0.35, (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).y - water);
 	alpha *= smoothstep(kind < 0.5 ? 1.0 : 3.0, kind < 0.5 ? 3.0 : 7.0, -VERTEX.z);
 	// Lit like a horizontal foam patch turned a little to the eye, so it never outshines the foam.
 	NORMAL = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz + VIEW * 0.6);

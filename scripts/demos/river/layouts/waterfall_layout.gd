@@ -15,7 +15,8 @@ func _init(terrain: Waterfall) -> void:
 	var foot: float = crest - terrain.run_m()
 	var lower := Reach.new()
 	lower.coords = coords
-	lower.inside = func(point: Vector2) -> bool: return absf(point.x) < half + BANK_M and point.y < crest - 0.2
+	# Into the cliff, or a sheer one passes for the end of the ground and the pool fades out against it.
+	lower.inside = func(point: Vector2) -> bool: return absf(point.x) < half + BANK_M and point.y < crest + 0.4
 	lower.unit_velocity = func(point: Vector2) -> Vector2:
 		var jet := smoothstep(foot - 5.0, foot, point.y) * (1.0 - smoothstep(foot, foot + 0.6, point.y))
 		return Vector2(0.0, -(0.6 + 3.0 * sin(angle) * jet))

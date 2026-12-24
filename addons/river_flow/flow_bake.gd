@@ -3,11 +3,14 @@ extends RefCounted
 
 const Reach := preload("flow_reach.gd")
 const Grid := preload("flow_grid.gd")
+const Rock := preload("flow_rock.gd")
 # A level no ground reaches.
 const DRY := -1000.0
 # A dry point under a level by more than this is not a bank of that water.
-const BANK_SLACK_M := 0.02
+const BANK_SLACK_M := 0.3
 const BANK_CELLS := 12
+# Fall of the level per point going up a bank, so its mark is gone before it stops being carried.
+const BANK_FALL_M := 0.045
 const FOAM_DECAY_S := 0.9
 const FOAM_STEP_S := 0.12
 const FOAM_STEPS := 50
@@ -28,6 +31,8 @@ var levels := PackedFloat32Array()
 var _grid: RefCounted
 var _velocity := PackedVector2Array()
 var _source := PackedFloat32Array()
+# Where falling water strikes it is white whatever the discharge.
+var _struck := PackedFloat32Array()
 var _offset := PackedFloat32Array()
 var _surface := PackedFloat32Array()
 var _past := PackedFloat32Array()
@@ -36,9 +41,9 @@ var _coords := PackedVector2Array()
 var _uneven := FastNoiseLite.new()
 
 
-## `landings` is [landing line, direction, boil height, owner id of the water struck]; rocks are (x, z, radius, top); `flowing` are the points of the
-## falling water.
-func bake(grid: RefCounted, reaches: Array, rocks: PackedVector4Array, landings: Array, foam_gain: float,
+## `landings` is [landing line, direction, boil height, owner id of the water struck]; `rocks` are
+## hulls as flow_rock.gd takes them; `flowing` are the points of the falling water.
+func bake(grid: RefCounted, reaches: Array, rocks: Array[PackedVector3Array], landings: Array, foam_gain: float,
 		flowing: PackedVector3Array) -> void:
 	_grid = grid
 	_uneven.frequency = 0.7
@@ -98,6 +103,7 @@ func _claim(reaches: Array) -> void:
 	owner.resize(count)
 	_velocity.resize(count)
 	_source.resize(count)
+	_struck.resize(count)
 	_offset.resize(count)
 	_surface.resize(count)
 	_past.resize(count)
@@ -144,34 +150,62 @@ func _around(bounds: Rect2) -> Array[int]:
 	return out
 
 
-# Emerged, a rock parts the current, raises a bow and a wake and foams; just under water it humps the surface.
-func _part(rock: Vector4) -> void:
-	var centre := Vector2(rock.x, rock.y)
-	var radius := rock.z
+# Emerged, a rock parts the current, raises a bow and a wake and foams along its waterline; just under water it humps
+# the surface.
+func _part(rock: PackedVector3Array) -> void:
+	var ball := Rock.ball(rock)
+	var centre := Vector2(ball.x, ball.y)
 	var flow := Vector2.ZERO
-	for id in _around(Rect2(centre, Vector2.ZERO).grow(radius + 0.4)):
+	var level := DRY
+	var nearest := INF
+	var ground := Rect2(centre, Vector2.ZERO)
+	for point in rock:
+		ground = ground.expand(Vector2(point.x, point.z))
+	for id in _around(ground.grow(0.4)):
 		if _velocity[id].length() > flow.length():
 			flow = _velocity[id]
+		var from_centre := centre.distance_to(_grid.point_of(id))
+		if from_centre < nearest:
+			nearest = from_centre
+			level = _surface[id]
+	var line := Rock.outline(rock, level)
+	if level == DRY or line.is_empty():
+		return
 	var speed := minf(flow.length(), 1.5)
 	var direction := flow.normalized()
-	for id in _around(Rect2(centre, Vector2.ZERO).grow(radius * 4.0 + 0.7)):
-		var offset: Vector2 = _grid.point_of(id) - centre
-		var distance := maxf(offset.length(), 0.01)
-		var sunk := _surface[id] - rock.w
-		var emerged := 1.0 - smoothstep(0.02, 0.25, sunk)
-		var along := offset.dot(direction)
-		var fade := smoothstep(0.1, 0.8, -_past[id])
-		var bow := 0.10 * exp(-pow((distance - radius - 0.15) / 0.35, 2.0)) * smoothstep(-0.2, 1.0, -along / distance)
-		var arm := absf(offset.cross(direction)) - radius * 0.8 - maxf(along, 0.0) * 0.45
-		var wake := 0.05 * exp(-pow(arm / 0.35, 2.0) - maxf(along, 0.0) / (1.5 * radius)) \
-				* smoothstep(-0.2, radius, along) * (1.0 - smoothstep(radius * 2.0, radius * 3.0, along))
-		var pillow := 0.06 * exp(-maxf(sunk, 0.0) / 0.35 - pow(distance / (radius + 0.2), 2.0)) * smoothstep(0.0, 0.1, sunk)
-		_offset[id] += speed * fade * ((bow + wake) * emerged + pillow)
-		var normal := offset / distance
+	var side := direction.orthogonal()
+	var bounds := Rect2(line[0].dot(direction), line[0].dot(side), 0.0, 0.0)
+	for point in line:
+		bounds = bounds.expand(Vector2(point.dot(direction), point.dot(side)))
+	var middle := bounds.get_center()
+	var half := maxf(bounds.size.y * 0.5, 0.1)
+	for id in _around(Rect2(centre, Vector2.ZERO).grow(ball.z * 4.0 + 0.7)):
+		var at: Vector2 = _grid.point_of(id)
+		var along := at.dot(direction) - middle.x
+		var across := absf(at.dot(side) - middle.y)
+		var out := Vector3(0.0, 0.0, INF)
+		if at.distance_to(centre) < ball.z * 2.5 + 0.8:
+			out = Rock.away(at, line)
+		var normal := Vector2(out.x, out.y)
 		var facing := -normal.dot(direction)
-		var rim := exp(-pow((distance - radius * 0.8) / 0.2, 2.0))
+		var sunk := _surface[id] - ball.w
+		var emerged := 1.0 - smoothstep(0.02, 0.25, sunk)
+		var fade := smoothstep(0.1, 0.8, -_past[id])
+		var bow := 0.10 * exp(-pow((out.z - 0.1) / 0.35, 2.0)) * smoothstep(-0.2, 1.0, facing)
+		var arm := across - half * 0.8 - maxf(along, 0.0) * 0.45
+		var wake := 0.05 * exp(-pow(arm / 0.35, 2.0) - maxf(along, 0.0) / (1.5 * half)) \
+				* smoothstep(-0.2, half, along) * (1.0 - smoothstep(half * 2.0, half * 3.0, along))
+		var pillow := 0.06 * exp(-maxf(sunk, 0.0) / 0.35 - pow(maxf(out.z, 0.0) / 0.4, 2.0)) * smoothstep(0.0, 0.1, sunk)
+		_offset[id] += speed * fade * ((bow + wake) * emerged + pillow)
+		var rim := exp(-pow(out.z / 0.2, 2.0))
 		_source[id] = maxf(_source[id], rim * clampf(facing * 0.9 + 0.2, 0.0, 0.6) * clampf(speed - 0.15, 0.0, 1.0) * emerged)
-		var parted := (1.0 - smoothstep(radius, radius * 2.2, distance)) * emerged
+		# Fast water breaks behind what stands in it: thick against it, then torn between the two seams of its wake.
+		var behind := maxf(along / half, 0.0)
+		var beside := across / half / (1.0 + 0.15 * behind)
+		var lee := smoothstep(-0.3, 0.5, along / half) * exp(-behind / 2.6) * (1.0 - smoothstep(0.85, 1.45, beside)) \
+				* (0.62 + 0.38 * exp(-pow((beside - 1.0) / 0.25, 2.0)))
+		_source[id] = maxf(_source[id], lee * clampf((speed - 0.6) / 0.9, 0.0, 1.0) * (1.0 - smoothstep(0.05, 0.5, sunk)))
+		var parted := (1.0 - smoothstep(0.0, half * 1.2, out.z)) * emerged
 		_velocity[id] -= normal * minf(_velocity[id].dot(normal), 0.0) * parted
 
 
@@ -188,14 +222,31 @@ func _land(line: PackedVector2Array, direction: Vector2, boil_m: float, struck: 
 		if owner[id] != struck:
 			continue
 		var point: Vector2 = _grid.point_of(id)
-		var distance := INF
+		var nearest := Vector2.INF
 		for k in coarse.size() - 1:
-			distance = minf(distance, point.distance_to(Geometry2D.get_closest_point_to_segment(point, coarse[k], coarse[k + 1])))
+			var on := Geometry2D.get_closest_point_to_segment(point, coarse[k], coarse[k + 1])
+			if point.distance_squared_to(on) < point.distance_squared_to(nearest):
+				nearest = on
+		var distance := point.distance_to(nearest)
 		var ragged := 1.0 + 0.45 * sin(point.x * 6.1 + point.y * 2.7) * sin(point.y * 5.3 - point.x * 1.9)
 		_source[id] = maxf(_source[id], 1.0 - smoothstep(0.25, 1.1 * ragged, distance))
+		# Shut in between the fall and the rock behind it, the water is white all over.
+		var shut_in := (point - nearest).dot(direction) < 0.0
+		_struck[id] = maxf(_struck[id], 1.0 - smoothstep(0.2, 2.0 if shut_in else 0.7 * ragged, distance))
 		_offset[id] = maxf(_offset[id], boil_m * ragged * (1.0 - smoothstep(0.1, 1.2, distance)))
 		var ahead := smoothstep(-0.3, 0.5, (point - line[line.size() / 2]).dot(direction))
 		_velocity[id] += direction * JET_M_S * exp(-distance / JET_REACH_M) * ahead
+
+
+# The bumps without their corners: the lattice is coarser than the light that falls on them.
+func _smooth_offset(x: int, y: int) -> float:
+	var width: int = _grid.size.x
+	var i := y * width + x
+	if x == 0 or y == 0 or x == width - 1 or y == _grid.size.y - 1:
+		return _offset[i]
+	var beside := _offset[i - 1] + _offset[i + 1] + _offset[i - width] + _offset[i + width]
+	var corners := _offset[i - width - 1] + _offset[i - width + 1] + _offset[i + width - 1] + _offset[i + width + 1]
+	return (4.0 * _offset[i] + 2.0 * beside + corners) / 16.0
 
 
 # Foam drifts down from its sources; steep water adds standing waves below a clear tongue, white on their backs.
@@ -228,8 +279,8 @@ func _carry(y: int, foam_gain: float) -> PackedFloat32Array:
 			# On the slope the waves alone decide; what drifts down shows once past it.
 			foam = lerpf(foam, steep * (0.22 + 0.6 * smoothstep(-0.2, 0.9, -cos(phase))),
 					smoothstep(STEEP_SLOPE.x, STEEP_SLOPE.y, _steep[i]))
-		row[x * 4 + 2] = clampf(foam * foam_gain, 0.0, 1.0)
-		row[x * 4 + 3] = _offset[i] + wave
+		row[x * 4 + 2] = clampf(maxf(foam * foam_gain, _struck[i]), 0.0, 1.0)
+		row[x * 4 + 3] = _smooth_offset(x, y) + wave
 	return row
 
 
@@ -249,9 +300,9 @@ func _spread_to_banks() -> void:
 				var back := i - step
 				if back >= 0 and back < levels.size() and away[back] + 1 < away[i] and _grid.bed_at(i) >= levels[back] - BANK_SLACK_M:
 					away[i] = away[back] + 1
-					levels[i] = levels[back]
+					levels[i] = levels[back] - BANK_FALL_M
 				back = i - step * width
 				if back >= 0 and back < levels.size() and away[back] + 1 < away[i] and _grid.bed_at(i) >= levels[back] - BANK_SLACK_M:
 					away[i] = away[back] + 1
-					levels[i] = levels[back]
+					levels[i] = levels[back] - BANK_FALL_M
 			i += step

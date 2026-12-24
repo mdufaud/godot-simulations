@@ -1,6 +1,6 @@
 extends Node3D
 # Steady river water: no solver, the motion is in the shaders. Everything heavy runs on a thread.
-# The host fills reaches (ordered downstream first), rocks (x, z, radius, top), bed, domain, micro_normal and
+# The host fills reaches (ordered downstream first), rocks (hulls, see flow_rock.gd), bed, domain, micro_normal and
 # `configure`, then calls start(). retarget() pours a new discharge in over FILL_S.
 
 signal built
@@ -24,7 +24,7 @@ const SheetShader := preload("shaders/flow_sheet.gdshader")
 const FILL_S := 2.0
 
 var reaches: Array = []
-var rocks := PackedVector4Array()
+var rocks: Array[PackedVector3Array] = []
 var bed: Callable
 var domain := Rect2()
 var micro_normal: Texture2D
@@ -49,7 +49,7 @@ var _progress := 1.0
 var _from := {}
 var _to := {}
 var _wanted: Variant = null
-var _new_rocks: Array[Vector4] = []
+var _new_rocks: Array[PackedVector3Array] = []
 
 
 ## `shape_values` floods the plates and should be the highest water the host expects.
@@ -85,7 +85,7 @@ func retarget(values: Variant) -> void:
 	_wanted = values
 
 
-func add_rock(rock: Vector4) -> void:
+func add_rock(rock: PackedVector3Array) -> void:
 	_new_rocks.append(rock)
 
 
@@ -162,7 +162,7 @@ func _job(values: Variant, shape_values: Variant, dropped: Array, before: Array)
 		var now := Time.get_ticks_usec()
 		phases[phase] = (now - clock[0]) / 1000.0
 		clock[0] = now
-	for rock: Vector4 in dropped:
+	for rock: PackedVector3Array in dropped:
 		rocks.append(rock)
 	var flood := shape_values != null
 	var high := Bake.new()
@@ -174,7 +174,7 @@ func _job(values: Variant, shape_values: Variant, dropped: Array, before: Array)
 		var shown := PackedVector3Array()
 		for reach in reaches:
 			shown.append(reach.state())
-		var wet := _flowing(Sheet.falls(reaches, _grid.sheets, bed, [], PackedVector4Array()))
+		var wet := _flowing(Sheet.falls(reaches, _grid.sheets, bed, [], []))
 		marking = WorkerThreadPool.add_task(high.mark.bind(_grid, reaches, shown, wet))
 	_solve(values)
 	if _grid.outgrown(reaches):

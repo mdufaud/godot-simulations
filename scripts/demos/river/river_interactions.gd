@@ -46,7 +46,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _physics_process(delta: float) -> void:
-	for rock: Vector4 in scenery.settle_rocks(delta):
+	for rock: PackedVector3Array in scenery.settle_rocks(delta):
 		water.add_rock(rock)
 	if _drop_at == Vector2.INF:
 		return

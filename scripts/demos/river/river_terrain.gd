@@ -4,8 +4,8 @@ extends RefCounted
 var domain_m := Vector2(72.0, 160.0)
 var origin_m := Vector2.ZERO
 var surface_slope := 0.0
-## Rocks standing in the water: x, z, radius, top.
-var obstacles := PackedVector4Array()
+## Rocks standing in the water, as the points of their hulls in the world.
+var obstacles: Array[PackedVector3Array] = []
 
 
 func sample_bed(_point: Vector2) -> float:

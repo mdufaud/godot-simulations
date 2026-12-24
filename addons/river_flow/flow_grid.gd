@@ -5,10 +5,14 @@ extends RefCounted
 const Reach := preload("flow_reach.gd")
 const CELL_M := 0.2
 const SHORE_CELLS := 3
+# Seen from above, the water below a lip starts where the one above it stops: near the lip a reach reads the field from
+# this far upstream, clear of the other water's cells.
+const READ_BACK_M := CELL_M * 1.6
 const PAST_LIP_M := CELL_M * 1.5
 # Where a pool stops only because its host ground ends, it fades out over this length.
 const CUT_FADE_CELLS := 12
 const TONGUE_STEP_M := 0.2
+const PLATE_FORMAT := Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM3_SHIFT
 const NEIGHBOURS: Array[Vector2i] = [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]
 
 var origin := Vector2.ZERO
@@ -148,7 +152,7 @@ func _sample(reach: RefCounted, bed: Callable, id: int, sheet: Dictionary) -> in
 	sheet.grade.append(height)
 	sheet.slope.append(slope)
 	sheet.unit.append(unit)
-	sheet.coords.append(reach.coords.call(point))
+	sheet.coords.append(reach.coords.call(point - unit.normalized() * maxf(past, 0.0) if not reach.lips.is_empty() else point))
 	return sheet.ids.size() - 1
 
 
@@ -171,7 +175,7 @@ func _cut_shares(sheet: Dictionary, local: Dictionary, cut: Array[int]) -> Packe
 
 
 # Vertex: xz on the lattice (on the lip if past it), y = grade. UV: metres past the lip, bed height.
-# UV2: metres across, along. COLOR: channel weight, share cut off.
+# UV2: metres across, along. COLOR: channel weight, share cut off. CUSTOM3 zw: where it reads the field.
 func _plate(reach: RefCounted, sheet: Dictionary, cut: PackedFloat32Array) -> ArrayMesh:
 	var count: int = sheet.ids.size()
 	var vertices := PackedVector3Array()
@@ -179,6 +183,7 @@ func _plate(reach: RefCounted, sheet: Dictionary, cut: PackedFloat32Array) -> Ar
 	var uvs := PackedVector2Array()
 	var uv2s := PackedVector2Array()
 	var colors := PackedColorArray()
+	var reads := PackedFloat32Array()
 	var indices := PackedInt32Array()
 	var box := AABB()
 	for i in count:
@@ -193,6 +198,10 @@ func _plate(reach: RefCounted, sheet: Dictionary, cut: PackedFloat32Array) -> Ar
 		uvs.append(Vector2(minf(past, 0.0), sheet.bed[i]))
 		uv2s.append(Vector2(at.y, at.x))
 		colors.append(Color(at.z, cut[i], 0.0))
+		var read := point
+		if past > -READ_BACK_M and not reach.lips.is_empty():
+			read -= reach.channel_direction(point) * (READ_BACK_M + minf(past, 0.0))
+		reads.append_array(PackedFloat32Array([0.0, 0.0, read.x, read.y]))
 		var tall := Vector3(point.x, maxf(sheet.bed[i], reach.level_m + sheet.grade[i]), point.y)
 		box = AABB(tall, Vector3.ZERO) if i == 0 else box.expand(tall)
 		box = box.expand(Vector3(point.x, sheet.grade[i] + reach.lip_level_m - 0.5, point.y))
@@ -213,8 +222,9 @@ func _plate(reach: RefCounted, sheet: Dictionary, cut: PackedFloat32Array) -> Ar
 	arrays[Mesh.ARRAY_TEX_UV] = uvs
 	arrays[Mesh.ARRAY_TEX_UV2] = uv2s
 	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_CUSTOM3] = reads
 	arrays[Mesh.ARRAY_INDEX] = indices
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, PLATE_FORMAT)
 	sheet.arrays = arrays
 	mesh.custom_aabb = box.grow(1.0)
 	return mesh

@@ -376,8 +376,7 @@ func _build_rocks() -> void:
 		var base := _bed(point) - 0.22
 		var radius := rock.z * 0.85
 		var height := rock.z * 1.35
-		_add_rock(point, radius, base, height)
-		field.obstacles.append(Vector4(point.x, point.y, radius, base + height))
+		field.obstacles.append(_hull(_add_rock(point, radius, base, height)))
 	for i in 20:
 		var z := _rng.randf_range(-field.domain_m.y * 0.5 + 2.0, field.domain_m.y * 0.5 - 2.0)
 		var side := -1.0 if i % 2 == 0 else 1.0
@@ -430,8 +429,7 @@ func _build_fall_rocks() -> void:
 
 # A boulder the water meets.
 func _add_water_rock(point: Vector2, radius: float, base: float, height: float) -> void:
-	_add_rock(point, radius, base, height, BOULDER_PATHS)
-	field.obstacles.append(Vector4(point.x, point.y, radius, base + height))
+	field.obstacles.append(_hull(_add_rock(point, radius, base, height, BOULDER_PATHS)))
 
 
 func _build_torrent_rocks() -> void:
@@ -503,9 +501,9 @@ func _build_cascade_rocks() -> void:
 func _add_stream_rock(point: Vector2, radius: float, emergence_m: float) -> void:
 	var base := _footprint_floor(point, radius) - 0.2
 	var top := field.sample_height(point, 0.06) + emergence_m
-	_add_rock(point, radius, base, top - base, BOULDER_PATHS)
+	var rock := _add_rock(point, radius, base, top - base, BOULDER_PATHS)
 	if emergence_m > 0.0:
-		field.obstacles.append(Vector4(point.x, point.y, radius, top))
+		field.obstacles.append(_hull(rock))
 
 
 func _footprint_floor(point: Vector2, radius: float) -> float:
@@ -524,14 +522,8 @@ func add_dropped_rock(hit: Vector3, normal: Vector3) -> void:
 	var meshes: Array[MeshInstance3D] = []
 	_collect_meshes(rock, meshes)
 	rock.position -= rock.transform * _rock_bounds(meshes).get_center()
-	var points := PackedVector3Array()
-	for mesh in meshes:
-		if not _hull_points.has(mesh.mesh):
-			_hull_points[mesh.mesh] = (mesh.mesh.create_convex_shape(true, true) as ConvexPolygonShape3D).points
-		for point: Vector3 in _hull_points[mesh.mesh]:
-			points.append(rock.transform * (mesh.transform * point))
 	var hull := ConvexPolygonShape3D.new()
-	hull.points = points
+	hull.points = _hull(rock)
 	var shape := CollisionShape3D.new()
 	shape.shape = hull
 	var body := RigidBody3D.new()
@@ -548,9 +540,22 @@ func add_dropped_rock(hit: Vector3, normal: Vector3) -> void:
 	_falling[body] = 0.0
 
 
-## Rocks that came to rest this tick, as (x, z, radius, top).
-func settle_rocks(delta: float) -> Array[Vector4]:
-	var settled: Array[Vector4] = []
+# Points of the convex hull of a rock, where its parent stands.
+func _hull(rock: Node3D) -> PackedVector3Array:
+	var meshes: Array[MeshInstance3D] = []
+	_collect_meshes(rock, meshes)
+	var points := PackedVector3Array()
+	for mesh in meshes:
+		if not _hull_points.has(mesh.mesh):
+			_hull_points[mesh.mesh] = (mesh.mesh.create_convex_shape(true, true) as ConvexPolygonShape3D).points
+		for point: Vector3 in _hull_points[mesh.mesh]:
+			points.append(rock.transform * (mesh.transform * point))
+	return points
+
+
+## Hulls of the rocks that came to rest this tick.
+func settle_rocks(delta: float) -> Array[PackedVector3Array]:
+	var settled: Array[PackedVector3Array] = []
 	for body: RigidBody3D in _falling.keys():
 		_falling[body] += delta
 		if not body.sleeping and _falling[body] < SETTLE_TIMEOUT_S:
@@ -562,14 +567,8 @@ func settle_rocks(delta: float) -> Array[Vector4]:
 		_host.add_child(rock)
 		rock.global_transform = pose
 		body.queue_free()
-		var bounds := AABB()
-		var first := true
-		for mesh in _anchor_rock(rock):
-			var box := mesh.global_transform * mesh.get_aabb()
-			bounds = box if first else bounds.merge(box)
-			first = false
-		var centre := bounds.get_center()
-		settled.append(Vector4(centre.x, centre.z, (bounds.size.x + bounds.size.z) * 0.25, bounds.end.y))
+		_anchor_rock(rock)
+		settled.append(_hull(rock))
 	return settled
 
 
@@ -577,11 +576,12 @@ func falling_rocks() -> int:
 	return _falling.size()
 
 
-func _add_rock(point: Vector2, radius: float, base: float, height: float, paths: Array = ROCK_PATHS, tilt_rad := 0.0) -> Array[MeshInstance3D]:
+func _add_rock(point: Vector2, radius: float, base: float, height: float, paths: Array = ROCK_PATHS, tilt_rad := 0.0) -> Node3D:
 	var rock := _make_rock(radius, height, paths, tilt_rad)
 	rock.position += Vector3(point.x, base, point.y)
 	_host.add_child(rock)
-	return _anchor_rock(rock)
+	_anchor_rock(rock)
+	return rock
 
 
 func _make_rock(radius: float, height: float, paths: Array, tilt_rad: float) -> Node3D:
@@ -614,7 +614,7 @@ func _make_rock(radius: float, height: float, paths: Array, tilt_rad: float) -> 
 	return rock
 
 
-func _anchor_rock(rock: Node3D) -> Array[MeshInstance3D]:
+func _anchor_rock(rock: Node3D) -> void:
 	var meshes: Array[MeshInstance3D] = []
 	_collect_meshes(rock, meshes)
 	for mesh in meshes:
@@ -625,7 +625,6 @@ func _anchor_rock(rock: Node3D) -> Array[MeshInstance3D]:
 		shape.shape = _collision_shapes[mesh.mesh]
 		mesh.add_child(body)
 		body.add_child(shape)
-	return meshes
 
 
 func _rock_bounds(meshes: Array[MeshInstance3D]) -> AABB:

@@ -3,6 +3,7 @@ extends RefCounted
 # slide of the water from there until it is under the water below. flow_surface.gdshaderinc moves row 0 as the plate.
 
 const Grid := preload("flow_grid.gd")
+const Rock := preload("flow_rock.gd")
 const ROWS := 48
 const STEP_M := 0.05
 const LENGTH_M := 40.0
@@ -26,8 +27,11 @@ const TRAIL_M := 1.2
 
 # `before` holds the falls of the last build, whose columns the new ones slide from.
 static func falls(reaches: Array, sheets: Array[Dictionary], bed: Callable, before: Array,
-		rocks: PackedVector4Array) -> Array:
+		rocks: Array[PackedVector3Array]) -> Array:
 	var out := []
+	var balls := PackedVector4Array()
+	for rock in rocks:
+		balls.append(Rock.ball(rock))
 	for r in reaches.size():
 		if not is_instance_valid(reaches[r].downstream) or sheets[r].mesh.get_surface_count() == 0:
 			continue
@@ -35,7 +39,7 @@ static func falls(reaches: Array, sheets: Array[Dictionary], bed: Callable, befo
 		for fall: Dictionary in before:
 			if fall.reach == r:
 				last = fall
-		var fall := _fall(reaches[r], sheets[r], bed, last, rocks)
+		var fall := _fall(reaches[r], sheets[r], bed, last, balls)
 		if not fall.is_empty():
 			fall.reach = r
 			out.append(fall)
@@ -269,7 +273,7 @@ static func _landing(columns: Array, edges: Array[Vector2i], column_of: Dictiona
 
 # Row 0 carries the plate vertex's own attributes; so does every row below it. CUSTOM0 and 1: offset from row 0 and
 # thickness, after and before. CUSTOM2: flight normal, how much a rock breaks it. CUSTOM3: height over the
-# water below, metres of path.
+# water below, metres of path, then where the plate vertex reads the field.
 static func _mesh(plate: Array, lip: PackedInt32Array, columns: Array, edges: Array[Vector2i], column_of: Dictionary,
 		ids: PackedInt32Array, last: Dictionary, lip_level: float) -> ArrayMesh:
 	var previous := {}
@@ -283,6 +287,7 @@ static func _mesh(plate: Array, lip: PackedInt32Array, columns: Array, edges: Ar
 	var colors := PackedColorArray()
 	var custom: Array[PackedFloat32Array] = [PackedFloat32Array(), PackedFloat32Array(), PackedFloat32Array(), PackedFloat32Array()]
 	var indices := PackedInt32Array()
+	var reads: PackedFloat32Array = plate[Mesh.ARRAY_CUSTOM3]
 	var raised := Vector3(0.0, lip_level, 0.0)
 	var box := AABB(plate[Mesh.ARRAY_VERTEX][lip[0]] + raised, Vector3.ZERO)
 	for c in lip.size():
@@ -305,7 +310,7 @@ static func _mesh(plate: Array, lip: PackedInt32Array, columns: Array, edges: Ar
 			custom[1].append_array(PackedFloat32Array([before.x, before.y, before.z,
 					thickness if from < 0 else last.thickness[from + row]]))
 			custom[2].append_array(PackedFloat32Array([normal.x, normal.y, normal.z, column.struck[row]]))
-			custom[3].append_array(PackedFloat32Array([extra.x, extra.y, 0.0, 0.0]))
+			custom[3].append_array(PackedFloat32Array([extra.x, extra.y, reads[source * 4 + 2], reads[source * 4 + 3]]))
 			box = box.expand(start + raised + after).expand(start + raised + before)
 	# The plate's triangle has its edge one way, so the quad continuing it takes it the other: one winding for both.
 	for edge in edges:

@@ -13,7 +13,7 @@ class Flow extends RefCounted:
 
 var flow := Flow.new()
 var reaches: Array = []
-var rocks := PackedVector4Array()
+var rocks: Array[PackedVector3Array] = []
 var domain := Rect2()
 
 

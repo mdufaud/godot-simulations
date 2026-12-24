@@ -2,6 +2,7 @@ extends "river_layout.gd"
 # The two terraced rivers and the pool they meet in.
 
 const Cascade := preload("res://scripts/demos/river/river_cascade_landscape.gd")
+const COLUMN_M := 6.0
 
 var _cascade: Cascade
 
@@ -22,12 +23,22 @@ func _init(cascade: Cascade) -> void:
 	for river in cascade.rivers:
 		for island in river.islands:
 			var centre: Vector2 = river.line_point(island.x, island.y)
-			rocks.append(Vector4(centre.x, centre.y, island.z, cascade.sample_bed(centre)))
+			rocks.append(_column(centre, island.z, cascade.sample_bed(centre)))
 		for k in river.lips_m.size():
 			for s in river.spurs_m[k].size():
 				var spur: Vector2 = river.spur_centre_m(k, s)
 				var centre: Vector2 = river.line_point(spur.x - river.spur_shapes[k][s].x * 0.6, spur.y)
-				rocks.append(Vector4(centre.x, centre.y, river.spur_shapes[k][s].y, cascade.sample_bed(centre)))
+				rocks.append(_column(centre, river.spur_shapes[k][s].y, cascade.sample_bed(centre)))
+
+
+# Ground standing in the current, as the hull of a round column.
+func _column(centre: Vector2, radius: float, top: float) -> PackedVector3Array:
+	var hull := PackedVector3Array()
+	for k in 12:
+		var edge := centre + Vector2.from_angle(TAU * k / 12.0) * radius
+		hull.append(Vector3(edge.x, top, edge.y))
+		hull.append(Vector3(edge.x, top - COLUMN_M, edge.y))
+	return hull
 
 
 # Q per river is the preset's inflow: channel width x (channel depth + level offset) x speed.
