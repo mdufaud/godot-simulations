@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="Fractal3DPreset" format=3]
+
+[ext_resource type="Script" path="res://scripts/fractal_3d/fractal_3d_preset.gd" id="1_preset"]
+
+[resource]
+script = ExtResource("1_preset")
+display_name = "Tunnels"
+fractal_type = 1
+iterations = 6
+max_steps = 320
+max_distance_m = 60.0
+palette = 4
+camera_position_m = Vector3(0, 0, 0)

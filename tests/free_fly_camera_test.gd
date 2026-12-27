@@ -3,7 +3,6 @@ extends "res://tests/test_case.gd"
 ## seconds of full forward thrust from every preset, along two look directions.
 
 const FractalDEScript := preload("res://scripts/fractal_3d/fractal_de.gd")
-const Controller := preload("res://scripts/demos/fractal_3d_controller.gd")
 
 const DT := 1.0 / 60.0
 const FRAMES := 600
@@ -34,21 +33,13 @@ func _run() -> void:
 	Input.action_press("move_forward")
 	var lurches := 0
 	var frames := 0
-	for fractal_type: int in Controller.PRESETS:
-		for preset: Dictionary in Controller.PRESETS[fractal_type]:
-			_params = Controller.BASE_PARAMS.duplicate(true)
-			for key in preset:
-				_params[key] = preset[key]
-			_params["fractal_type"] = fractal_type
-			_params["mbox_rotation"] = FractalDEScript.amazing_rotation(_params["mbox_rot_x_deg"],
-				_params["mbox_rot_y_deg"], _params["mbox_rot_z_deg"])
-			var base := Vector2(float(preset.get("yaw", 0.0)), float(preset.get("pitch", 0.0)))
-			var oriented := preset.has("yaw") or preset.has("pitch")
-			for offset in (VIEW_OFFSETS if oriented else AXIS_OFFSETS):
-				var look := base + offset
-				var result := _fly(str(preset["name"]), preset["cam"], look)
-				lurches += result.x
-				frames += result.y
+	for preset in Fractal3DPresets.ALL:
+		_params = preset.params()
+		var base := Vector2(preset.camera_yaw_deg, preset.camera_pitch_deg)
+		for offset in (AXIS_OFFSETS if base == Vector2.ZERO else VIEW_OFFSETS):
+			var result := _fly(preset.display_name, preset.camera_position_m, base + offset)
+			lurches += result.x
+			frames += result.y
 	Input.action_release("move_forward")
 	var ratio := float(lurches) / float(maxi(frames, 1))
 	print("FLIGHT lurch frames %d / %d (%.2f%%)" % [lurches, frames, 100.0 * ratio])

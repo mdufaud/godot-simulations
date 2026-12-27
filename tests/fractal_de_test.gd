@@ -1,7 +1,7 @@
 extends "res://tests/test_case.gd"
 
 const FractalDEScript := preload("res://scripts/fractal_3d/fractal_de.gd")
-const Controller := preload("res://scripts/demos/fractal_3d_controller.gd")
+const AMAZING := Fractal3DPreset.Type.AMAZING_SURFACE
 
 
 func _initialize() -> void:
@@ -110,14 +110,8 @@ func _test_mandelbox_scale_floor() -> void:
 const OFF_PLANE_MIN := 500
 
 
-func _amazing_params(preset: Dictionary) -> Dictionary:
-	var params: Dictionary = Controller.BASE_PARAMS.duplicate(true)
-	for key in preset:
-		params[key] = preset[key]
-	params["fractal_type"] = 4
-	params["mbox_rotation"] = FractalDEScript.amazing_rotation(params["mbox_rot_x_deg"],
-		params["mbox_rot_y_deg"], params["mbox_rot_z_deg"])
-	return params
+func _amazing_presets() -> Array[Fractal3DPreset]:
+	return Fractal3DPresets.of_type(AMAZING)
 
 
 # Grid points off the y = 0 plane that lie on the set (distance under 2 cm). With no rotation, or
@@ -136,12 +130,12 @@ func _off_plane_surface_points(params: Dictionary) -> int:
 
 
 func _test_amazing_presets_leave_the_plane() -> void:
-	for preset: Dictionary in Controller.PRESETS[4]:
-		var points := _off_plane_surface_points(_amazing_params(preset))
-		print("AMAZING %s: %d surface points off the plane" % [preset["name"], points])
+	for preset in _amazing_presets():
+		var points := _off_plane_surface_points(preset.params())
+		print("AMAZING %s: %d surface points off the plane" % [preset.display_name, points])
 		_check(points >= OFF_PLANE_MIN, "Amazing Surface preset %s is a sheet or dust: %d surface points off y = 0" % [
-			preset["name"], points])
-	var sheet := _amazing_params(Controller.PRESETS[4][0])
+			preset.display_name, points])
+	var sheet := _amazing_presets()[0].params()
 	for rotation_deg: Vector3 in [Vector3(0.0, 0.0, 0.0), Vector3(0.0, 40.0, 0.0)]:
 		sheet["mbox_rotation"] = FractalDEScript.amazing_rotation(rotation_deg.x, rotation_deg.y, rotation_deg.z)
 		_check(_off_plane_surface_points(sheet) == 0,
@@ -149,10 +143,10 @@ func _test_amazing_presets_leave_the_plane() -> void:
 
 
 func _test_amazing_distance_is_continuous() -> void:
-	var preset: Dictionary = Controller.PRESETS[4][0]
-	var dir := Basis.from_euler(Vector3(deg_to_rad(preset["pitch"]), deg_to_rad(preset["yaw"]), 0.0)) * Vector3.FORWARD
-	var start: Vector3 = preset["cam"]
-	var params := _amazing_params(preset)
+	var preset := _amazing_presets()[0]
+	var dir := Basis.from_euler(Vector3(deg_to_rad(preset.camera_pitch_deg), deg_to_rad(preset.camera_yaw_deg), 0.0)) * Vector3.FORWARD
+	var start := preset.camera_position_m
+	var params := preset.params()
 	var step := 1e-4
 	var worst := 0.0
 	var previous := -1.0
@@ -166,7 +160,7 @@ func _test_amazing_distance_is_continuous() -> void:
 
 
 func _test_amazing_scale_floor() -> void:
-	var params := _amazing_params(Controller.PRESETS[4][0])
+	var params := _amazing_presets()[0].params()
 	var point := Vector3(0.4, -0.3, 0.9)
 	params["mbox_scale"] = 0.2
 	var low: float = FractalDEScript.evaluate(point, params)
@@ -184,7 +178,7 @@ func _test_amazing_scale_ceiling() -> void:
 	_check(FractalDEScript.mbox_clamp_scale(3.0, true) == FractalDEScript.AMAZING_MAX_SCALE, "Amazing scale ceiling, positive")
 	_check(FractalDEScript.mbox_clamp_scale(-3.0, true) == -FractalDEScript.AMAZING_MAX_SCALE, "Amazing scale ceiling, negative")
 	_check(FractalDEScript.mbox_clamp_scale(3.0) == 3.0, "Mandelbox scale has no ceiling")
-	var params := _amazing_params(Controller.PRESETS[4][0])
+	var params := _amazing_presets()[0].params()
 	var point := Vector3(0.4, -0.3, 0.9)
 	params["mbox_scale"] = 3.0
 	var high: float = FractalDEScript.evaluate(point, params)
@@ -194,35 +188,35 @@ func _test_amazing_scale_ceiling() -> void:
 
 
 func _test_amazing_range_is_solid() -> void:
-	for preset: Dictionary in Controller.PRESETS[4]:
+	for preset in _amazing_presets():
 		for scale in [FractalDEScript.AMAZING_MIN_SCALE, FractalDEScript.AMAZING_MAX_SCALE]:
-			var params := _amazing_params(preset)
+			var params := preset.params()
 			params["mbox_scale"] = scale
 			var points := _off_plane_surface_points(params)
-			print("AMAZING %s at scale %.2f: %d surface points off the plane" % [preset["name"], scale, points])
+			print("AMAZING %s at scale %.2f: %d surface points off the plane" % [preset.display_name, scale, points])
 			_check(points >= OFF_PLANE_MIN, "Amazing Surface preset %s at scale %.2f is dust: %d surface points off y = 0" % [
-				preset["name"], scale, points])
+				preset.display_name, scale, points])
 
 
 # The escape blend must keep the estimate continuous at both ends of the scale range.
 func _test_amazing_continuous_across_the_scale_range() -> void:
-	for preset: Dictionary in Controller.PRESETS[4]:
+	for preset in _amazing_presets():
 		for scale in [FractalDEScript.AMAZING_MIN_SCALE, FractalDEScript.AMAZING_MAX_SCALE]:
-			var params := _amazing_params(preset)
+			var params := preset.params()
 			params["mbox_scale"] = scale
 			var worst := 0.0
 			for yaw_offset in [0.0, -6.0, 6.0]:
-				var dir := Basis.from_euler(Vector3(deg_to_rad(preset["pitch"] - 4.0),
-					deg_to_rad(preset["yaw"] + yaw_offset), 0.0)) * Vector3.FORWARD
+				var dir := Basis.from_euler(Vector3(deg_to_rad(preset.camera_pitch_deg - 4.0),
+					deg_to_rad(preset.camera_yaw_deg + yaw_offset), 0.0)) * Vector3.FORWARD
 				var previous := -1.0
 				for i in 40000:
-					var value: float = FractalDEScript.evaluate(preset["cam"] + dir * (0.5 + i * 1e-4), params)
+					var value: float = FractalDEScript.evaluate(preset.camera_position_m + dir * (0.5 + i * 1e-4), params)
 					if previous >= 0.0 and value < 0.5 and previous < 0.5:
 						worst = maxf(worst, absf(value - previous) / 1e-4)
 					previous = value
-			print("AMAZING %s at scale %.2f: worst slope %.2f" % [preset["name"], scale, worst])
+			print("AMAZING %s at scale %.2f: worst slope %.2f" % [preset.display_name, scale, worst])
 			_check(worst < 4.0, "Amazing Surface %s estimate is continuous at scale %.2f (worst slope %.2f)" % [
-				preset["name"], scale, worst])
+				preset.display_name, scale, worst])
 
 
 func _test_presets_run_their_exact_values() -> void:
@@ -230,17 +224,18 @@ func _test_presets_run_their_exact_values() -> void:
 	root.add_child(demo)
 	await process_frame
 	for visit in 2:
-		for fractal_type: int in Controller.PRESETS:
+		for fractal_type: int in Fractal3DPreset.Type.values():
 			demo.set_capture_scene(fractal_type)
-			var presets: Array = Controller.PRESETS[fractal_type]
+			var presets := Fractal3DPresets.of_type(fractal_type)
 			for index in presets.size():
+				var preset := presets[index]
 				demo.apply_preset(index)
-				for key: String in presets[index]:
-					if not demo._params.has(key):
-						continue
-					var expected := float(presets[index][key])
-					_check(float(demo._params[key]) == expected,
-						"%s visit %d runs %s = %s, not %s" % [presets[index]["name"], visit, key,
-							demo._params[key], expected])
+				var expected := preset.params()
+				for key: String in expected:
+					_check(demo.params[key] == expected[key], "%s visit %d runs %s = %s, not %s" % [
+						preset.display_name, visit, key, demo.params[key], expected[key]])
+				_check(demo.quality.iterations == preset.iterations and demo.quality.steps == preset.max_steps,
+					"%s visit %d starts at %d iterations and %d steps" % [preset.display_name, visit,
+						demo.quality.iterations, demo.quality.steps])
 	demo.queue_free()
 	await process_frame

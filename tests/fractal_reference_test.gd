@@ -2,7 +2,6 @@ extends "res://tests/test_case.gd"
 ## The camera-relative form of the 3D distance estimators (FractalReference,
 ## the CPU mirror of the shader) against the absolute float64 one (FractalDE).
 
-const Controller := preload("res://scripts/demos/fractal_3d_controller.gd")
 const CASES := 400
 
 
@@ -384,16 +383,11 @@ func _test_amazing_near_surface() -> void:
 	var reference := FractalReference.new()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 20261121
-	var preset: Dictionary = Controller.PRESETS[4][0]
-	var params: Dictionary = Controller.BASE_PARAMS.duplicate(true)
-	for key in preset:
-		params[key] = preset[key]
-	params.fractal_type = 4
+	var preset := Fractal3DPresets.of_type(Fractal3DPreset.Type.AMAZING_SURFACE)[0]
+	var params := preset.params()
 	params.detail_iterations = 52
-	params.mbox_rotation = FractalDE.amazing_rotation(params.mbox_rot_x_deg, params.mbox_rot_y_deg,
-		params.mbox_rot_z_deg)
-	var dir := Basis.from_euler(Vector3(deg_to_rad(preset["pitch"]), deg_to_rad(preset["yaw"]), 0.0)) * Vector3.FORWARD
-	var start: Vector3 = preset["cam"]
+	var dir := Basis.from_euler(Vector3(deg_to_rad(preset.camera_pitch_deg), deg_to_rad(preset.camera_yaw_deg), 0.0)) * Vector3.FORWARD
+	var start := preset.camera_position_m
 	var along := 0.0
 	var found := false
 	for i in 12000:

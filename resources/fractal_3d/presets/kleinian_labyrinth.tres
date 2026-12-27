@@ -1,0 +1,17 @@
+[gd_resource type="Resource" script_class="Fractal3DPreset" format=3]
+
+[ext_resource type="Script" path="res://scripts/fractal_3d/fractal_3d_preset.gd" id="1_preset"]
+
+[resource]
+script = ExtResource("1_preset")
+display_name = "Labyrinth"
+fractal_type = 2
+iterations = 32
+max_steps = 1000
+max_distance_m = 30.0
+palette = 1
+klein_r = 1.95859103011179
+klein_i = 0.0112785606117658
+klein_box_x = 1.0
+klein_box_z = 1.0
+camera_position_m = Vector3(0.5, 1.0, 0.5)

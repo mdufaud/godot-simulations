@@ -57,17 +57,16 @@ func push_reference(reference: FractalReference, lod_floor: float) -> void:
 	material.set_shader_parameter("lod_floor", lod_floor)
 
 
-func apply_quality(viewport: Viewport, viewport_guard: ViewportGuard, scale: float,
-		steps: int, iterations: int, profile: Dictionary, adaptive: bool, fov: float) -> void:
+func push_quality(viewport: Viewport, viewport_guard: ViewportGuard, quality: FractalAdaptiveQuality,
+		fov: float) -> void:
 	if material == null:
 		return
-	material.set_shader_parameter("iterations", iterations)
-	material.set_shader_parameter("max_steps", steps)
-	material.set_shader_parameter("ao_samples", int(profile["ao_samples"]) if adaptive else 5)
-	material.set_shader_parameter("pixel_tolerance",
-		float(profile["pixel_tolerance"]) if adaptive else 0.08)
-	viewport_guard.set_render_scale(Viewport.SCALING_3D_MODE_FSR, scale)
-	var internal_height := maxf(viewport.get_visible_rect().size.y * scale, 1.0)
+	material.set_shader_parameter("iterations", quality.iterations)
+	material.set_shader_parameter("max_steps", quality.steps)
+	material.set_shader_parameter("ao_samples", quality.ao_samples())
+	material.set_shader_parameter("pixel_tolerance", quality.pixel_tolerance())
+	viewport_guard.set_render_scale(Viewport.SCALING_3D_MODE_FSR, quality.scale)
+	var internal_height := maxf(viewport.get_visible_rect().size.y * quality.scale, 1.0)
 	var pixel_angle := 2.0 * tan(deg_to_rad(fov) * 0.5) / internal_height
 	material.set_shader_parameter("pixel_angle", pixel_angle)
 

@@ -282,6 +282,26 @@ func set_precise_pose(x: float, y: float, z: float, new_yaw: float, new_pitch: f
 	_update_transform()
 
 
+## Puts the camera [param distance] short of the surface the view centre reaches
+## within [param reach]. Returns false when there is none.
+func approach_surface(distance: float, reach: float) -> bool:
+	var direction := Basis.from_euler(Vector3(deg_to_rad(pitch), deg_to_rad(yaw), 0.0)) * Vector3.FORWARD
+	var origin := precise_position.duplicate()
+	var t := 0.0
+	for i in 20000:
+		var free: float = de_query.call(origin[0] + direction.x * t, origin[1] + direction.y * t,
+			origin[2] + direction.z * t)
+		if free < 0.02 * distance:
+			t -= distance
+			set_precise_pose(origin[0] + direction.x * t, origin[1] + direction.y * t,
+				origin[2] + direction.z * t, yaw, pitch)
+			return true
+		t += 0.5 * free
+		if t > reach:
+			break
+	return false
+
+
 func set_enabled(enabled: bool) -> void:
 	set_process(enabled)
 	set_process_input(enabled)

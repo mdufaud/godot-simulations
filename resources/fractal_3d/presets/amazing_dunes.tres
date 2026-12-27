@@ -1,0 +1,19 @@
+[gd_resource type="Resource" script_class="Fractal3DPreset" format=3]
+
+[ext_resource type="Script" path="res://scripts/fractal_3d/fractal_3d_preset.gd" id="1_preset"]
+
+[resource]
+script = ExtResource("1_preset")
+display_name = "Dunes"
+fractal_type = 4
+iterations = 32
+max_steps = 500
+max_distance_m = 60.0
+palette = 4
+mbox_scale = 1.1
+mbox_fold_limit = 1.0
+mbox_min_radius = 0.7
+mbox_rotation_deg = Vector3(-25.0, 0.0, 25.0)
+camera_position_m = Vector3(-0.5, 1.2, 3.5)
+camera_yaw_deg = 0.0
+camera_pitch_deg = -12.0

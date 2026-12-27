@@ -100,6 +100,7 @@ declare -a SUITES=(
 	"ocean_island|gpu|-|-s res://tests/ocean_island_test.gd"
 	"ocean_water_contract|gpu|600|-s res://tests/ocean_water_contract_test.gd"
 	"scene_cycle|gpu|-|-s res://tests/scene_cycle_test.gd"
+	"fractal_shader_parity|gpu|-|-s res://tests/fractal_shader_parity_test.gd"
 	"cloth_gpu|gpu|-|-s res://tests/cloth_gpu_test.gd"
 	"smoke_gpu|gpu|-|-s res://tests/smoke_gpu_test.gd"
 	"softbody_gpu|gpu|-|-s res://tests/softbody_gpu_test.gd"
