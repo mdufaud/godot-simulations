@@ -53,7 +53,7 @@ Launched from the main menu (`scenes/main_menu.tscn`).
 | Fluid Simulation | 65K-particle GPU PBF/SPH fluid + screen-space surfacing |
 | Mixwell 2D Mixing | Mixwell (SIGGRAPH 2026) randomized-displacement-field fluid brushes + progressive path-traced preview |
 | 2D Fractal Explorer | 10 fractal types, deep-zoom perturbation, progressive refinement |
-| 3D Fractal Explorer | 7 distance-estimated fractals, sphere tracing |
+| 3D Fractal Explorer | 5 distance-estimated fractals, sphere tracing |
 | Tornado Simulation | Analytic wind field + volumetric raymarch + rigid-body debris |
 | Water & Stone | Multi-material heightfield: sediment transport, rainfall, snow, erosion and uplift; dig/pour/smooth/water/pack brushes, throwable balls |
 | Cloth in the Wind | GPU vertex block descent cloth with AVBD inextensible edges and its own CPU gust wind (the tornado coupling is conceptual) |

@@ -97,6 +97,13 @@ const float AMAZING_LOD_CUT = 100.0;
 // A Mandelbox point that never escaped is on the set: its distance is this
 // share of the pixel footprint (lod), which is under the hit tolerance.
 const float MBOX_SURFACE_FRACTION = 0.02;
+// Feature size from which float32 places an absolute Mandelbox point well enough:
+// the offset form costs up to twice as much and only pays under it.
+const float MBOX_ABSOLUTE_LOD = 5e-5;
+// Share of the distance estimate marched per step. The Apollonian and Amazing Surface
+// estimates are short enough to exceed it; Kleinian spheres get holes from 1.0.
+const float MARCH_STEP = 0.75;
+const float MARCH_STEP_LONG = 1.5;
 // Normal sample offset, in pixels.
 const float AMAZING_NORMAL_PIXELS = 2.0;
 // Bisections from the last point outside the set to the one that hit it.
@@ -303,7 +310,7 @@ float de_mandelbox(vec3 d, float lod, bool track_trap, int exact, out vec4 trap)
 	vec3 z = p;
 	vec3 d0_add = amazing ? d0.zyx : d0;
 	vec3 p_add = amazing ? p.zyx : p;
-	int n_ref = int(ref_d[0].x + 0.5);
+	int n_ref = lod > MBOX_ABSOLUTE_LOD ? 0 : int(ref_d[0].x + 0.5);
 	float dr = 1.0;
 	float min_r = amazing ? clamp(mbox_min_radius, AMAZING_MIN_RADIUS, AMAZING_MAX_RADIUS) : mbox_min_radius;
 	float m2 = min_r * min_r;
@@ -461,6 +468,7 @@ void fragment() {
 	bool hit = false;
 	bool escaped = false;
 	float t_outside = 0.0;
+	float march_step = fractal_type == 0 || fractal_type == 4 ? MARCH_STEP_LONG : MARCH_STEP;
 	bool crossed = false;
 	for (int i = 0; i < 1200; i++) {
 		if (i >= max_steps) break;
@@ -468,7 +476,7 @@ void fragment() {
 		float eps = hit_epsilon(t);
 		if (d < eps) { hit = true; crossed = true; break; }
 		t_outside = t;
-		t += max(d * 0.75, eps * 0.5);
+		t += max(d * march_step, eps * 0.5);
 		if (t > max_dist) { escaped = true; break; }
 	}
 	// Out of steps short of max_dist: the ray is crawling along a surface

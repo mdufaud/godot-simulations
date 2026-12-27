@@ -12,7 +12,7 @@ extends Node3D
 @onready var _world_environment: WorldEnvironment = $WorldEnvironment
 @onready var _viewport := ViewportGuard.attach(self)
 
-const FRACTAL_NAMES := ["Apollonian", "Menger infini", "Kleinian de Jos Leys", "Mandelbox", "Amazing Surface"]
+const FRACTAL_NAMES := ["Apollonian", "Infinite Menger", "Jos Leys Kleinian", "Mandelbox", "Amazing Surface"]
 const PALETTE_NAMES := ["Nacre", "Rainbow", "Fire", "Ocean", "Gold"]
 const QUALITY_PROFILE_NAMES := ["Quality · 30 FPS", "Balanced · 45 FPS", "Performance · 60 FPS"]
 const QUALITY_PROFILES := [
@@ -72,12 +72,12 @@ const PRESETS := {
 	],
 	1: [
 		{"name": "Tunnels", "iterations": 6, "max_steps": 320, "max_dist": 60.0, "palette": 4, "cam": Vector3(0, 0, 0)},
-		{"name": "Profond", "iterations": 9, "max_steps": 320, "max_dist": 60.0, "palette": 2, "cam": Vector3(0, 0, 0)},
+		{"name": "Deep", "iterations": 9, "max_steps": 320, "max_dist": 60.0, "palette": 2, "cam": Vector3(0, 0, 0)},
 	],
 	2: [
-		{"name": "Labyrinthe", "klein_r": 1.95859103011179, "klein_i": 0.0112785606117658, "klein_box_x": 1.0, "klein_box_z": 1.0, "iterations": 32, "max_steps": 1000, "max_dist": 30.0, "palette": 1, "cam": Vector3(0.5, 1.0, 0.5)},
-		{"name": "Hippocampe", "klein_r": 1.89, "klein_i": 0.1, "klein_box_x": 0.8089, "klein_box_z": 0.68, "iterations": 32, "max_steps": 1000, "max_dist": 30.0, "palette": 0, "cam": Vector3(0.4, 1.0, 0.3)},
-		{"name": "Organique", "klein_r": 1.84, "klein_i": 0.18, "klein_box_x": 0.55, "klein_box_z": 1.45, "iterations": 32, "max_steps": 1000, "max_dist": 30.0, "palette": 0, "cam": Vector3(0.3, 0.92, 0.25)},
+		{"name": "Labyrinth", "klein_r": 1.95859103011179, "klein_i": 0.0112785606117658, "klein_box_x": 1.0, "klein_box_z": 1.0, "iterations": 32, "max_steps": 1000, "max_dist": 30.0, "palette": 1, "cam": Vector3(0.5, 1.0, 0.5)},
+		{"name": "Seahorse", "klein_r": 1.89, "klein_i": 0.1, "klein_box_x": 0.8089, "klein_box_z": 0.68, "iterations": 32, "max_steps": 1000, "max_dist": 30.0, "palette": 0, "cam": Vector3(0.4, 1.0, 0.3)},
+		{"name": "Organic", "klein_r": 1.84, "klein_i": 0.18, "klein_box_x": 0.55, "klein_box_z": 1.45, "iterations": 32, "max_steps": 1000, "max_dist": 30.0, "palette": 0, "cam": Vector3(0.3, 0.92, 0.25)},
 	],
 	3: [
 		{"name": "Classic", "mbox_scale": -1.5, "mbox_fold_limit": 1.0, "mbox_min_radius": 0.5, "mbox_fixed_radius": 1.0, "iterations": 12, "max_steps": 400, "max_dist": 60.0, "palette": 1, "cam": Vector3(-4.8, 4.0, 5.7), "yaw": -40.0, "pitch": -28.0},
@@ -142,6 +142,8 @@ func _ready() -> void:
 	# FSR remains available for manual/adaptive scaling; maximum quality uses
 	# native resolution. UI/post-process always stay at native resolution.
 	_viewport.set_render_scale(Viewport.SCALING_3D_MODE_FSR, _render_scale)
+	# One box fills the view: MSAA has no edge to smooth and only takes memory.
+	_viewport.set_msaa(Viewport.MSAA_DISABLED)
 	_viewport.set_measure_render_time(true)
 	get_viewport().size_changed.connect(_apply_effective_quality)
 	# The scene resource is shared between instances of the demo.
@@ -242,7 +244,7 @@ func _setup_ui() -> void:
 	_build_param_groups()
 
 	_menu.add_section("Navigation")
-	_speed_slider = _menu.add_slider("Speed", 0.1, 15.0, _camera.move_speed, func(v: float) -> void: _camera.move_speed = v)
+	_speed_slider = _menu.add_slider("Speed", 0.1, 15.0, _camera.move_speed, func(v: float) -> void: _camera.move_speed = v, true, 0.01)
 	_menu.add_slider("Sensitivity", 0.02, 0.5, _camera.mouse_sensitivity, func(v: float) -> void: _camera.mouse_sensitivity = v)
 	_menu.add_slider("FOV", 50.0, 110.0, _camera.fov, _set_fov)
 
@@ -261,7 +263,7 @@ func _setup_ui() -> void:
 
 	# Free flight makes it easy to drift into empty space; Reset flies back to the preset pose.
 	_menu.add_action("↺", "Reset", _reset_view)
-	_menu.add_action("🔷", "Shape", func() -> void: _cycle_option(_fractal_option))
+	_menu.add_action("🔷", "Scene", func() -> void: _cycle_option(_fractal_option))
 	_menu.add_action("🎲", "Preset", func() -> void: _cycle_option(_preset_option))
 	_menu.add_action("🎨", "Colors", func() -> void: _cycle_option(_palette_option))
 
@@ -285,7 +287,7 @@ func _cycle_option(option: OptionButton) -> void:
 
 func _build_param_groups() -> void:
 	var g0 := _menu.add_group()
-	_sliders["apollonian_scale"] = _menu.add_slider("Packing", 1.0, 2.5, _params["apollonian_scale"], _set_packing, false)
+	_sliders["apollonian_scale"] = _menu.add_slider("Packing", 1.0, 2.5, _params["apollonian_scale"], _set_packing, false, 0.001)
 	_menu.add_toggle("Animate packing", _animate_packing, _set_animate_packing)
 	_menu.end_group()
 	_param_groups[0] = g0
