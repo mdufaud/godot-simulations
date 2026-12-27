@@ -44,6 +44,7 @@ double apollonian(double x, double y, double z, int64_t iterations, int64_t deta
 
     for (int64_t i = 0; i < total; ++i)
     {
+        // Left on the parity of the base count, whose estimate it keeps.
         if (i >= iterations && ((i - iterations) & 1) == 0)
         {
             const double dx = x - x2;

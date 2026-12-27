@@ -29,7 +29,7 @@ In an existing clone without the submodule, run
 `native/build.sh` builds `addons/physics_native/bin/` (the first build compiles
 `godot-cpp` and takes a few minutes), runs `tools/fetch_assets.py` when the
 assets are missing, and imports so Godot registers the extension and the assets. Without it, Godot logs `GDExtension dynamic library not found` and
-every demo falls back to its slower GDScript kernels; pass `template_release`
+the smoke, fractal, planet and ambient fluid demos do not work; pass `template_release`
 before a release export.
 
 `tools/fetch_assets.py` alone re-fetches and imports. An unimported asset fails

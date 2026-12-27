@@ -9,8 +9,7 @@
 namespace pp
 {
 
-// Ports of AmbientFluidMath functions, bit-identical to the GDScript bodies they replace.
-// Inputs are validated by the GDScript caller before it hands over.
+// The heavy functions of AmbientFluidMath, which documents them and validates their inputs.
 class AmbientFluidKernels : public godot::RefCounted
 {
     GDCLASS(AmbientFluidKernels, godot::RefCounted)

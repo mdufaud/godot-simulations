@@ -7,7 +7,7 @@
 namespace pp
 {
 
-// Ports of FractalDE and FractalDD, bit-identical to the GDScript bodies they replace.
+// The distance estimators of FractalDE and the double-double orbits of FractalDD.
 class FractalKernels : public godot::RefCounted
 {
     GDCLASS(FractalKernels, godot::RefCounted)

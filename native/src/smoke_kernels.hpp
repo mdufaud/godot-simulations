@@ -9,7 +9,7 @@
 namespace pp
 {
 
-// Port of SmokeVoxelizer.voxelize, bit-identical to the GDScript body it replaces.
+// The solid fraction of closed meshes: see SmokeVoxelizer.
 class SmokeKernels : public godot::RefCounted
 {
     GDCLASS(SmokeKernels, godot::RefCounted)

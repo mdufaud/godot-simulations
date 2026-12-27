@@ -1,9 +1,8 @@
 extends "res://tests/test_case.gd"
-## Parity of the C++ kernels (addons/physics_native) with the GDScript bodies they
-## replace: every output must be bit-identical (var_to_bytes), on fixed-seed inputs.
+## The C++ kernels (addons/physics_native) against results known without them: identities,
+## exact volumes, orbits computed with 80 digits.
 
 const MATH := preload("res://scripts/ambient_fluid/ambient_fluid_math.gd")
-const FRACTAL := preload("res://scripts/fractal_3d/fractal_de.gd")
 const CONTROLLER := preload("res://scripts/demos/ambient_fluid_controller.gd")
 const PROFILES: Array[AmbientFluidProfile3D] = [
 	preload("res://resources/ambient_fluid/sphere_bem.tres"),
@@ -12,10 +11,18 @@ const PROFILES: Array[AmbientFluidProfile3D] = [
 ]
 const KERNELS: Array[StringName] = [&"AmbientFluidKernels", &"FractalKernels", &"PlanetKernels",
 	&"SmokeKernels"]
-const ROCK := preload("res://resources/fire/fire_rock_0.res")
+## Step, c as two double-doubles, then the exact points 60, 90 and 120 of the orbit of 0. In plain float64
+## the burning ship one is off by more than 1 before its end.
+const ORBITS := [
+	[FractalDD.Step.QUADRATIC, [-0.467, 3.0e-17, 0.606, -2.0e-17], [Vector2(-0.9900878296523413, 0.31413355674466037),
+		Vector2(-0.6037173040261296, 0.16738224416745417), Vector2(-1.547126592607816, 3.121560834876632)]],
+	[FractalDD.Step.BURNING_SHIP, [-0.9, 3.0e-17, -0.693, -2.0e-17], [Vector2(-0.4046364642001754, -0.6094852953943606),
+		Vector2(-0.8755738168936907, -0.6889927259421222), Vector2(-0.7474386112992478, -0.19647507997855787)]],
+	[FractalDD.Step.TRICORN, [0.316, 3.0e-17, -0.792, -2.0e-17], [Vector2(-0.3946923125534526, -0.008900407688670068),
+		Vector2(-0.17303195754216386, -0.18344651226368494), Vector2(5.2329127414310515, -1.1572982819505644)]],
+]
 
 var _rng := RandomNumberGenerator.new()
-var _cases := 0
 
 
 func _initialize() -> void:
@@ -26,24 +33,11 @@ func _initialize() -> void:
 		_test_matrices()
 		_test_matrix_size_guards()
 		_test_clip()
-		_test_pressure()
-		_test_fractal()
+		_test_surface_wrench()
 		_test_fractal_orbit()
 		_test_planet_unpack()
 		_test_smoke_voxelize()
-		print("native_kernels: %d cases compared, native=%s" % [_cases, Native.enabled])
 	_finish("native_kernels")
-
-
-func _check_identical(owner: Object, method: StringName, args: Array) -> void:
-	var was_enabled := Native.enabled
-	var native: Variant = owner.callv(method, args)
-	Native.enabled = false
-	var reference: Variant = owner.callv(method, args)
-	Native.enabled = was_enabled
-	_cases += 1
-	_check(var_to_bytes(native) == var_to_bytes(reference),
-		"%s case %d: native %s, gdscript %s" % [method, _cases, native, reference])
 
 
 func _random_array(size: int, span: float) -> PackedFloat64Array:
@@ -79,90 +73,119 @@ func _test_matrix_size_guards() -> void:
 
 
 func _test_matrices() -> void:
+	var worst_inverse := 0.0
+	var worst_product := 0.0
 	for _case in 100:
 		var matrix := _random_array(MATH.MATRIX_SCALARS, 10.0)
-		_check_identical(MATH, &"matrix_vector_multiply", [matrix, _random_array(MATH.MATRIX_SIZE, 10.0)])
-		_check_identical(MATH, &"matrix_inverse", [matrix])
+		var vector := _random_array(MATH.MATRIX_SIZE, 10.0)
+		var column := MATH.zero_matrix()
+		for row in MATH.MATRIX_SIZE:
+			column[row * MATH.MATRIX_SIZE] = vector[row]
+		var product := MATH.matrix_vector_multiply(matrix, vector)
+		var expected := MATH.matrix_multiply(matrix, column)
+		for row in MATH.MATRIX_SIZE:
+			worst_product = maxf(worst_product, absf(product[row] - expected[row * MATH.MATRIX_SIZE]))
 		for index in MATH.MATRIX_SIZE:
 			matrix[index * MATH.MATRIX_SIZE + index] += 60.0
-		_check_identical(MATH, &"matrix_inverse", [matrix])
-	_check_identical(MATH, &"matrix_inverse", [MATH.zero_matrix()])
+		var identity := MATH.matrix_multiply(matrix, MATH.matrix_inverse(matrix))
+		for index in MATH.MATRIX_SCALARS:
+			worst_inverse = maxf(worst_inverse, absf(identity[index] - MATH.identity_matrix()[index]))
+	_check(worst_product < 1.0e-12, "matrix_vector_multiply is off by %s" % worst_product)
+	_check(worst_inverse < 1.0e-12, "a matrix times its inverse is off by %s" % worst_inverse)
+	_check(MATH.matrix_inverse(MATH.zero_matrix()).is_empty(), "a zero matrix got an inverse")
+	var broken := MATH.identity_matrix()
+	broken[8] = NAN
+	_check(MATH.matrix_inverse(broken).is_empty(), "a matrix with a NaN got an inverse")
 
 
+## What a plane cuts off one side and the other make the whole body, face by face.
 func _test_clip() -> void:
 	var fixture: Node = CONTROLLER.new()
 	for type_index in PROFILES.size():
 		var faces: PackedVector3Array = fixture._pool_faces_for(type_index)
+		var whole: Dictionary = MATH.clip_convex_mesh_below_plane(faces, Vector3.ZERO, Vector3.UP, 100.0)
+		_check(whole.volume_m3 > 0.0 and is_equal_approx(whole.wetted_area_fraction, 1.0), "body %d has no volume" % type_index)
+		var cuts := 0
 		for _case in 100:
-			_check_identical(MATH, &"clip_convex_mesh_below_plane", [faces, Vector3.ZERO,
-				_random_vector(1.0), _rng.randf_range(-1.0, 1.0)])
+			var normal := _random_vector(1.0).normalized()
+			var offset := _rng.randf_range(-0.5, 0.5)
+			var below: Dictionary = MATH.clip_convex_mesh_below_plane(faces, Vector3.ZERO, normal, offset)
+			var above: Dictionary = MATH.clip_convex_mesh_below_plane(faces, Vector3.ZERO, -normal, -offset)
+			_check(absf(below.volume_m3 + above.volume_m3 - whole.volume_m3) < 1.0e-4 * whole.volume_m3,
+				"body %d: the two sides of a cut do not make the volume" % type_index)
+			_check(absf(below.wetted_area_fraction + above.wetted_area_fraction - 1.0) < 1.0e-4,
+				"body %d: the two sides of a cut do not make the surface" % type_index)
+			if below.volume_m3 > 1.0e-3 * whole.volume_m3 and above.volume_m3 > 1.0e-3 * whole.volume_m3:
+				cuts += 1
+				_check(normal.dot(below.centroid_m) < offset and normal.dot(above.centroid_m) > offset,
+					"body %d: a cut part has its centre on the other side" % type_index)
+				_check(below.waterline_points.size() >= 3, "body %d: a cut without a water line" % type_index)
+		_check(cuts > 20, "body %d: only %d cuts went through it" % [type_index, cuts])
 	fixture.free()
 
 
-func _test_pressure() -> void:
-	var fixture: Node = CONTROLLER.new()
-	for type_index in PROFILES.size():
-		var profile := PROFILES[type_index]
-		var faces: PackedVector3Array = fixture._pool_faces_for(type_index)
-		for _case in 100:
-			var wet := {}
-			if _rng.randf() < 0.5:
-				wet = MATH.clip_convex_mesh_below_plane(faces, Vector3.ZERO, _random_vector(1.0),
-					_rng.randf_range(-0.3, 0.3))
-			_check_identical(MATH, &"surface_wrench", [profile.face_centers_m,
-				profile.face_normals, profile.face_areas_m2,
-				_random_array(MATH.MATRIX_SIZE, 3.0), 998.0,
-				[0.0, 0.001002, 185.13][_rng.randi_range(0, 2)],
-				_rng.randf_range(PI * 0.4, PI * 1.1),
-				profile.surface_length_m(),
-				wet.get("wet_area_fractions", PackedFloat64Array()),
-				wet.get("wet_area_centers_m", PackedVector3Array())])
-	fixture.free()
-
-
-func _test_fractal() -> void:
-	for fractal_type in 5:
-		for _case in 200:
-			_check_identical(FRACTAL, &"evaluate", [_random_vector(2.0), {
-				fractal_type = fractal_type,
-				iterations = _rng.randi_range(1, 40),
-				detail_iterations = _rng.randi_range(0, 38),
-				apollonian_scale = _rng.randf_range(1.0, 1.8),
-				klein_r = _rng.randf_range(1.8, 2.0),
-				klein_i = _rng.randf_range(-0.05, 0.05),
-				klein_box_x = _rng.randf_range(0.8, 1.2),
-				klein_box_z = _rng.randf_range(0.8, 1.2),
-				mbox_scale = _rng.randf_range(1.2, 3.0) * (1.0 if _rng.randf() < 0.5 else -1.0),
-				mbox_fold_limit = _rng.randf_range(0.6, 1.4),
-				mbox_min_radius = _rng.randf_range(0.2, 0.9),
-				mbox_fixed_radius = _rng.randf_range(1.0, 1.6),
-				mbox_rotation = FRACTAL.amazing_rotation(_rng.randf_range(-180.0, 180.0),
-					_rng.randf_range(-180.0, 180.0), _rng.randf_range(-180.0, 180.0)),
-			}])
+## Forces oppose the motion, scale with the density, and a body at rest feels none.
+func _test_surface_wrench() -> void:
+	for profile in PROFILES:
+		var wrench := func(velocity: PackedFloat64Array, density: float, viscosity: float) -> Dictionary:
+			return MATH.surface_wrench(profile.face_centers_m, profile.face_normals, profile.face_areas_m2,
+				velocity, density, viscosity, PI * 0.5, profile.surface_length_m())
+		var rest: Dictionary = wrench.call(PackedFloat64Array([0, 0, 0, 0, 0, 0]), 998.0, 0.001)
+		_check(rest.attached_faces == 0 and MATH.vector_dot(rest.pressure, rest.pressure) == 0.0
+			and MATH.vector_dot(rest.friction, rest.friction) == 0.0, "a body at rest is pushed")
+		for _case in 50:
+			var velocity := _random_array(MATH.MATRIX_SIZE, 3.0)
+			var moving: Dictionary = wrench.call(velocity, 998.0, 0.001002)
+			_check(MATH.vector_dot(moving.friction, velocity) < 0.0 and MATH.vector_dot(moving.pressure, velocity) < 0.0,
+				"the fluid drives the body")
+			_check(moving.attached_faces > 0 and moving.attached_faces < profile.face_areas_m2.size(), "the flow is not split")
+			var denser: Dictionary = wrench.call(velocity, 1996.0, 0.0)
+			for index in MATH.MATRIX_SIZE:
+				_check(absf(denser.pressure[index] - 2.0 * moving.pressure[index]) <= 1.0e-4 * absf(denser.pressure[index]) + 1.0e-6,
+					"pressure does not go with the density")
 
 
 func _test_fractal_orbit() -> void:
-	for step: int in [FractalDD.Step.QUADRATIC, FractalDD.Step.BURNING_SHIP,
-			FractalDD.Step.TRICORN]:
-		for _case in 40:
-			var c := PackedFloat64Array([_rng.randf_range(-1.8, 0.4),
-				_rng.randf_range(-1.0e-17, 1.0e-17), _rng.randf_range(-1.0, 1.0),
-				_rng.randf_range(-1.0e-17, 1.0e-17)])
-			_check_identical(FractalDD, &"orbit", [step,
-				PackedFloat64Array([0.0, 0.0, 0.0, 0.0]), c, 400])
+	for orbit: Array in ORBITS:
+		var points := FractalDD.orbit(orbit[0], PackedFloat64Array([0.0, 0.0, 0.0, 0.0]), PackedFloat64Array(orbit[1]), 121)
+		_check(points.size() == 242, "orbit %d has %d values" % [orbit[0], points.size()])
+		for index in 3:
+			var step := 60 + 30 * index
+			var got := Vector2(points[step * 2], points[step * 2 + 1])
+			_check(got.distance_to(orbit[2][index]) < 1.0e-6, "orbit %d is at %s after %d steps, not %s" % [
+				orbit[0], got, step, orbit[2][index]])
+	var escaped := FractalDD.orbit(FractalDD.Step.QUADRATIC, PackedFloat64Array([0.0, 0.0, 0.0, 0.0]),
+		PackedFloat64Array([2.0, 0.0, 0.0, 0.0]), 100)
+	# 0, 2, 6, 38, 1446, 2090918: cut after the first point past the bailout.
+	_check(escaped == PackedFloat32Array([0, 0, 2, 0, 6, 0, 38, 0, 1446, 0, 2090918, 0]), "an escaping orbit gave %s" % escaped)
 
 
 func _test_smoke_voxelize() -> void:
+	var cell := 0.05
+	var dims := Vector3i(40, 40, 40)
+	var origin := Vector3(-1.0, -1.0, -1.0)
+	var box := BoxMesh.new()
+	# Whole numbers of rays across y and z: upright, the volume is exact.
+	box.size = Vector3(0.93, 0.6, 1.2)
 	var torus := TorusMesh.new()
-	for _case in 6:
-		var mesh: Mesh = ROCK if _case % 2 == 0 else torus
-		var xform := Transform3D(Basis.from_euler(_random_vector(PI)).scaled(Vector3.ONE
-			* _rng.randf_range(0.6, 1.4)), _random_vector(0.3) + Vector3(0.0, 0.8, 0.0))
-		var faces := PackedVector3Array()
-		for vertex in mesh.get_faces():
-			faces.append(xform * vertex)
-		_check_identical(SmokeVoxelizer, &"voxelize", [faces, Vector3(-1.0, 0.0, -1.0),
-			_rng.randf_range(0.05, 0.09), Vector3i(30, 24, 30), 2 + _case % 2])
+	torus.inner_radius = 0.3
+	torus.outer_radius = 0.7
+	torus.rings = 96
+	torus.ring_segments = 48
+	for body: Array in [[box, 0.93 * 0.6 * 1.2], [torus, 2.0 * PI * PI * 0.5 * 0.2 * 0.2]]:
+		for turn: Basis in [Basis.IDENTITY, Basis.from_euler(Vector3(0.4, 1.1, -0.7))]:
+			var faces: PackedVector3Array = Transform3D(turn, Vector3(0.03, -0.02, 0.01)) * (body[0] as Mesh).get_faces()
+			var solid := SmokeVoxelizer.voxelize(faces, origin, cell, dims, 3)
+			var volume := 0.0
+			var outside := 0
+			for value in solid:
+				volume += value * cell * cell * cell
+				outside += int(value < 0.0 or value > 1.0 + 1.0e-5)
+			_check(outside == 0, "%d cells are not a share" % outside)
+			_check(absf(volume / body[1] - 1.0) < 0.02, "%s fills %.4f m3, not %.4f" % [body[0].get_class(), volume, body[1]])
+			if body[0] == torus:
+				_check(solid[20 * 40 * 40 + 20 * 40 + 20] == 0.0, "the hole of the torus is filled")
+	_check(SmokeVoxelizer.voxelize(PackedVector3Array(), origin, cell, dims, 3).size() == 64000, "no mesh gave no grid")
 
 
 func _test_planet_unpack() -> void:
@@ -170,15 +193,14 @@ func _test_planet_unpack() -> void:
 	floats.resize(1000 * PlanetGenerator.TRI_BYTES / 4)
 	for index in floats.size():
 		floats[index] = _rng.randf_range(-100.0, 100.0)
-	var outputs := []
-	var was_enabled := Native.enabled
-	for enabled in [was_enabled, false]:
-		Native.enabled = enabled
-		var generator := PlanetGenerator.new()
-		generator.triangle_count = 1000
-		generator._tri_bytes = floats.to_byte_array()
-		generator._unpack_vertices()
-		outputs.append(var_to_bytes([generator._positions, generator._normals]))
-	Native.enabled = was_enabled
-	_cases += 1
-	_check(outputs[0] == outputs[1], "unpack_vertices: native and gdscript vertices differ")
+	var generator := PlanetGenerator.new()
+	generator.triangle_count = 1000
+	generator._tri_bytes = floats.to_byte_array()
+	generator._unpack_vertices()
+	var wrong := 0
+	# Each vertex is 8 floats: position.xyz + pad, normal.xyz + pad.
+	for index in 3000:
+		var o := index * 8
+		wrong += int(generator._positions[index] != Vector3(floats[o], floats[o + 1], floats[o + 2])
+			or generator._normals[index] != Vector3(floats[o + 4], floats[o + 5], floats[o + 6]))
+	_check(generator._positions.size() == 3000 and wrong == 0, "%d vertices were read wrong" % wrong)

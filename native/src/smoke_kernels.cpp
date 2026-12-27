@@ -20,7 +20,7 @@ using godot::Vector3;
 
 constexpr double miss = std::numeric_limits<double>::infinity();
 
-// SmokeVoxelizer._ray_x_hit.
+// x where the ray (y = ry, z = rz) along +x crosses triangle abc, or miss.
 double ray_x_hit(const Vector3 &a, const Vector3 &b, const Vector3 &c, double ry, double rz)
 {
     const double ay = a.y;
@@ -117,6 +117,7 @@ godot::PackedFloat32Array SmokeKernels::voxelize(const godot::PackedVector3Array
             {
                 for (int64_t sj = 0; sj < rays_per_axis; ++sj)
                 {
+                    // Off-centre by an irrational fraction so rays miss shared edges.
                     const double ry = oy + (static_cast<double>(j) + (static_cast<double>(sj) + 0.5123) / rays) * cell_m;
                     const double rz = oz + (static_cast<double>(k) + (static_cast<double>(sk) + 0.5071) / rays) * cell_m;
                     hits.clear();

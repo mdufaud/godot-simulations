@@ -80,36 +80,28 @@ func _test_iterations_and_parameters_change_distance() -> void:
 # A step of 1e-4 may move the estimate by about that much; a jump where the
 # escape count changes is a share of the estimate itself.
 func _test_mandelbox_distance_is_continuous() -> void:
-	var was_enabled := Native.enabled
-	for native in [false, true]:
-		Native.enabled = native
-		var box := {fractal_type = 3, iterations = 12, detail_iterations = 52, mbox_scale = -1.5}
-		var step := 1e-4
-		var worst := 0.0
-		var previous := -1.0
-		for i in 60000:
-			var value: float = FractalDEScript.evaluate_at(-2.0 + 0.05 * i * step, 0.3 * i * step * 0.1,
-				6.0 - i * step, box)
-			if previous >= 0.0 and value < 0.5 and previous < 0.5:
-				worst = maxf(worst, absf(value - previous) / step)
-			previous = value
-		_check(worst < 4.0, "Mandelbox estimate is continuous (native=%s, worst slope %.2f)" % [native, worst])
-	Native.enabled = was_enabled
+	var box := {fractal_type = 3, iterations = 12, detail_iterations = 52, mbox_scale = -1.5}
+	var step := 1e-4
+	var worst := 0.0
+	var previous := -1.0
+	for i in 60000:
+		var value: float = FractalDEScript.evaluate_at(-2.0 + 0.05 * i * step, 0.3 * i * step * 0.1,
+			6.0 - i * step, box)
+		if previous >= 0.0 and value < 0.5 and previous < 0.5:
+			worst = maxf(worst, absf(value - previous) / step)
+		previous = value
+	_check(worst < 4.0, "Mandelbox estimate is continuous (worst slope %.2f)" % worst)
 
 
 func _test_mandelbox_scale_floor() -> void:
 	_check(FractalDEScript.mbox_clamp_scale(0.3) == FractalDEScript.MBOX_MIN_SCALE, "scale floor, positive")
 	_check(FractalDEScript.mbox_clamp_scale(-0.3) == -FractalDEScript.MBOX_MIN_SCALE, "scale floor, negative")
 	_check(FractalDEScript.mbox_clamp_scale(-2.0) == -2.0, "scale above the floor is kept")
-	var was_enabled := Native.enabled
-	for native in [false, true]:
-		Native.enabled = native
-		var point := Vector3(0.4, -0.3, 0.9)
-		var low: float = FractalDEScript.evaluate(point, {fractal_type = 3, iterations = 12, mbox_scale = 0.2})
-		var floor_value: float = FractalDEScript.evaluate(point, {fractal_type = 3, iterations = 12,
-			mbox_scale = FractalDEScript.MBOX_MIN_SCALE})
-		_check(low == floor_value, "scale under the floor evaluates at the floor (native=%s)" % native)
-	Native.enabled = was_enabled
+	var point := Vector3(0.4, -0.3, 0.9)
+	var low: float = FractalDEScript.evaluate(point, {fractal_type = 3, iterations = 12, mbox_scale = 0.2})
+	var floor_value: float = FractalDEScript.evaluate(point, {fractal_type = 3, iterations = 12,
+		mbox_scale = FractalDEScript.MBOX_MIN_SCALE})
+	_check(low == floor_value, "scale under the floor evaluates at the floor")
 
 
 # Surface points off y = 0 of a solid Amazing Surface (the presets give 1400 to 2300 of 13824 cells);
@@ -157,59 +149,47 @@ func _test_amazing_presets_leave_the_plane() -> void:
 
 func _test_amazing_distance_is_continuous() -> void:
 	var preset: Dictionary = Controller.PRESETS[4][0]
-	var was_enabled := Native.enabled
 	var dir := Basis.from_euler(Vector3(deg_to_rad(preset["pitch"]), deg_to_rad(preset["yaw"]), 0.0)) * Vector3.FORWARD
 	var start: Vector3 = preset["cam"]
-	for native in [false, true]:
-		Native.enabled = native
-		var params := _amazing_params(preset)
-		var step := 1e-4
-		var worst := 0.0
-		var previous := -1.0
-		for i in 60000:
-			var p := start + dir * (3.5 + i * step)
-			var value: float = FractalDEScript.evaluate(p, params)
-			if previous >= 0.0 and value < 0.5 and previous < 0.5:
-				worst = maxf(worst, absf(value - previous) / step)
-			previous = value
-		_check(worst < 4.0, "Amazing Surface estimate is continuous (native=%s, worst slope %.2f)" % [native, worst])
-	Native.enabled = was_enabled
+	var params := _amazing_params(preset)
+	var step := 1e-4
+	var worst := 0.0
+	var previous := -1.0
+	for i in 60000:
+		var p := start + dir * (3.5 + i * step)
+		var value: float = FractalDEScript.evaluate(p, params)
+		if previous >= 0.0 and value < 0.5 and previous < 0.5:
+			worst = maxf(worst, absf(value - previous) / step)
+		previous = value
+	_check(worst < 4.0, "Amazing Surface estimate is continuous (worst slope %.2f)" % worst)
 
 
 func _test_amazing_scale_floor() -> void:
-	var was_enabled := Native.enabled
-	for native in [false, true]:
-		Native.enabled = native
-		var params := _amazing_params(Controller.PRESETS[4][0])
-		var point := Vector3(0.4, -0.3, 0.9)
-		params["mbox_scale"] = 0.2
-		var low: float = FractalDEScript.evaluate(point, params)
-		params["mbox_scale"] = FractalDEScript.AMAZING_MIN_SCALE
-		var floor_value: float = FractalDEScript.evaluate(point, params)
-		params["mbox_scale"] = -0.2
-		var low_negative: float = FractalDEScript.evaluate(point, params)
-		params["mbox_scale"] = -FractalDEScript.AMAZING_MIN_SCALE
-		var floor_negative: float = FractalDEScript.evaluate(point, params)
-		_check(low == floor_value and low_negative == floor_negative and low != low_negative,
-			"Amazing Surface scale under the floor evaluates at the floor, both signs (native=%s)" % native)
-	Native.enabled = was_enabled
+	var params := _amazing_params(Controller.PRESETS[4][0])
+	var point := Vector3(0.4, -0.3, 0.9)
+	params["mbox_scale"] = 0.2
+	var low: float = FractalDEScript.evaluate(point, params)
+	params["mbox_scale"] = FractalDEScript.AMAZING_MIN_SCALE
+	var floor_value: float = FractalDEScript.evaluate(point, params)
+	params["mbox_scale"] = -0.2
+	var low_negative: float = FractalDEScript.evaluate(point, params)
+	params["mbox_scale"] = -FractalDEScript.AMAZING_MIN_SCALE
+	var floor_negative: float = FractalDEScript.evaluate(point, params)
+	_check(low == floor_value and low_negative == floor_negative and low != low_negative,
+		"Amazing Surface scale under the floor evaluates at the floor, both signs")
 
 
 func _test_amazing_scale_ceiling() -> void:
 	_check(FractalDEScript.mbox_clamp_scale(3.0, true) == FractalDEScript.AMAZING_MAX_SCALE, "Amazing scale ceiling, positive")
 	_check(FractalDEScript.mbox_clamp_scale(-3.0, true) == -FractalDEScript.AMAZING_MAX_SCALE, "Amazing scale ceiling, negative")
 	_check(FractalDEScript.mbox_clamp_scale(3.0) == 3.0, "Mandelbox scale has no ceiling")
-	var was_enabled := Native.enabled
-	for native in [false, true]:
-		Native.enabled = native
-		var params := _amazing_params(Controller.PRESETS[4][0])
-		var point := Vector3(0.4, -0.3, 0.9)
-		params["mbox_scale"] = 3.0
-		var high: float = FractalDEScript.evaluate(point, params)
-		params["mbox_scale"] = FractalDEScript.AMAZING_MAX_SCALE
-		_check(high == FractalDEScript.evaluate(point, params),
-			"Amazing Surface scale over the ceiling evaluates at the ceiling (native=%s)" % native)
-	Native.enabled = was_enabled
+	var params := _amazing_params(Controller.PRESETS[4][0])
+	var point := Vector3(0.4, -0.3, 0.9)
+	params["mbox_scale"] = 3.0
+	var high: float = FractalDEScript.evaluate(point, params)
+	params["mbox_scale"] = FractalDEScript.AMAZING_MAX_SCALE
+	_check(high == FractalDEScript.evaluate(point, params),
+		"Amazing Surface scale over the ceiling evaluates at the ceiling")
 
 
 func _test_amazing_range_is_solid() -> void:
@@ -225,8 +205,6 @@ func _test_amazing_range_is_solid() -> void:
 
 # The escape blend must keep the estimate continuous at both ends of the scale range.
 func _test_amazing_continuous_across_the_scale_range() -> void:
-	var was_enabled := Native.enabled
-	Native.enabled = true
 	for preset: Dictionary in Controller.PRESETS[4]:
 		for scale in [FractalDEScript.AMAZING_MIN_SCALE, FractalDEScript.AMAZING_MAX_SCALE]:
 			var params := _amazing_params(preset)
@@ -244,4 +222,3 @@ func _test_amazing_continuous_across_the_scale_range() -> void:
 			print("AMAZING %s at scale %.2f: worst slope %.2f" % [preset["name"], scale, worst])
 			_check(worst < 4.0, "Amazing Surface %s estimate is continuous at scale %.2f (worst slope %.2f)" % [
 				preset["name"], scale, worst])
-	Native.enabled = was_enabled

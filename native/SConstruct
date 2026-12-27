@@ -6,7 +6,7 @@ project = env.Clone()
 # godot-cpp headers as system headers: the warning set below judges our code, not theirs.
 project.Append(CXXFLAGS=[flag for path in env["CPPPATH"] for flag in ("-isystem", Dir(path).abspath)])
 project.Replace(CPPPATH=["src/"])
-# -ffp-contract=off: no FMA, so float kernels round exactly like the GDScript they replace.
+# -ffp-contract=off: no FMA, which the double-double arithmetic of FractalKernels cannot take.
 project.Append(
     CXXFLAGS=[
         "-std=c++23",

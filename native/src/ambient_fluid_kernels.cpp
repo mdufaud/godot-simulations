@@ -222,7 +222,8 @@ PackedFloat64Array AmbientFluidKernels::matrix_inverse(const PackedFloat64Array 
         return {};
     const auto n = static_cast<size_t>(size);
     const size_t width = n * 2;
-    // Pivot threshold relative to the largest entry, as AmbientFluidMath does.
+    // Pivot threshold relative to the largest entry. A NaN entry makes it NaN, which fails every pivot test:
+    // the inverse comes back empty rather than poisoned.
     double scale = 0.0;
     for (const double value : m)
     {
@@ -273,6 +274,7 @@ PackedFloat64Array AmbientFluidKernels::matrix_inverse(const PackedFloat64Array 
             if (row == pivot)
                 continue;
             const double factor = augmented[row * width + pivot];
+            // Only an exact zero may skip: 1e-5 already drops the real coupling terms of small bodies.
             if (factor == 0.0)
                 continue;
             for (size_t col = 0; col < width; ++col)

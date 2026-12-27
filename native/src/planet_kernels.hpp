@@ -7,7 +7,7 @@
 namespace pp
 {
 
-// Ports of PlanetGenerator passes, bit-identical to the GDScript bodies they replace.
+// The CPU passes of PlanetGenerator.
 class PlanetKernels : public godot::RefCounted
 {
     GDCLASS(PlanetKernels, godot::RefCounted)
