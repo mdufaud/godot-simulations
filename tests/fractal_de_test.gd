@@ -15,6 +15,7 @@ func _initialize() -> void:
 	_test_amazing_scale_ceiling()
 	_test_amazing_range_is_solid()
 	_test_amazing_continuous_across_the_scale_range()
+	await _test_presets_run_their_exact_values()
 	_finish("fractal_de")
 
 
@@ -222,3 +223,24 @@ func _test_amazing_continuous_across_the_scale_range() -> void:
 			print("AMAZING %s at scale %.2f: worst slope %.2f" % [preset["name"], scale, worst])
 			_check(worst < 4.0, "Amazing Surface %s estimate is continuous at scale %.2f (worst slope %.2f)" % [
 				preset["name"], scale, worst])
+
+
+func _test_presets_run_their_exact_values() -> void:
+	var demo := (load("res://scenes/fractal_3d_demo.tscn") as PackedScene).instantiate()
+	root.add_child(demo)
+	await process_frame
+	for visit in 2:
+		for fractal_type: int in Controller.PRESETS:
+			demo.set_capture_scene(fractal_type)
+			var presets: Array = Controller.PRESETS[fractal_type]
+			for index in presets.size():
+				demo.apply_preset(index)
+				for key: String in presets[index]:
+					if not demo._params.has(key):
+						continue
+					var expected := float(presets[index][key])
+					_check(float(demo._params[key]) == expected,
+						"%s visit %d runs %s = %s, not %s" % [presets[index]["name"], visit, key,
+							demo._params[key], expected])
+	demo.queue_free()
+	await process_frame

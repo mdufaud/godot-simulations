@@ -28,7 +28,6 @@ shader_parameter/klein_box_z = 1.0
 shader_parameter/palette = 0
 shader_parameter/color_speed = 0.3
 shader_parameter/color_offset = 0.0
-shader_parameter/glow_strength = 1.0
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_post_process"]
 shader = ExtResource("5_post_shader")

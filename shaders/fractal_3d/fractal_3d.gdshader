@@ -60,7 +60,6 @@ uniform mat3 mbox_rotation = mat3(1.0);
 uniform int palette : hint_range(0, 4) = 0;
 uniform float color_speed : hint_range(0.0, 3.0) = 0.3;
 uniform float color_offset : hint_range(0.0, 1.0) = 0.0;
-uniform float glow_strength : hint_range(0.0, 3.0) = 1.0;
 
 // With world_vertex_coords, VERTEX is world-space in vertex() but VIEW-space in
 // fragment(). Ray direction needs the world position, so pass it via a varying —
@@ -94,11 +93,12 @@ const float AMAZING_AO_REACH = 0.6;
 const float AMAZING_AO_GAIN = 10.0;
 const float AMAZING_SPEC = 0.15;
 const float AMAZING_RIM = 0.2;
-const float AMAZING_GLOW_FROM = 1.0;
 const float AMAZING_LOD_CUT = 100.0;
 // A Mandelbox point that never escaped is on the set: its distance is this
 // share of the pixel footprint (lod), which is under the hit tolerance.
 const float MBOX_SURFACE_FRACTION = 0.02;
+// Normal sample offset, in pixels.
+const float AMAZING_NORMAL_PIXELS = 2.0;
 // Bisections from the last point outside the set to the one that hit it.
 const int MBOX_REFINE_STEPS = 10;
 // Amazing Surface bisects up to this many times, stopping once the bracket is under this share of the hit tolerance.
@@ -173,7 +173,8 @@ float de_apollonian(vec3 d, float lod, bool track_trap, out vec4 trap) {
 		s *= apollonian_scale / r2;
 		last = i + 1;
 	}
-	return 0.25 * abs(ref_e[last].y + d.y) / max(abs(s), 1e-30);
+	// Signed across the surface: calc_normal needs the slope, scene_d folds it.
+	return 0.25 * (ref_e[last].y + d.y) / max(abs(s), 1e-30);
 }
 
 // |1 - |u|| - 1 for u = cell + f (cell in 0..5, period 6) with no subtraction
@@ -287,7 +288,9 @@ float mbox_box_fold(float d, float gp, float gm) {
 	return d - 2.0 * up + 2.0 * lo;
 }
 
-float de_mandelbox(vec3 d, float lod, bool track_trap, out vec4 trap) {
+// exact > 0 runs that many iterations with no escape, cut or clamp: a field that stays smooth
+// across the surface, for calc_normal. trap.x returns the count a plain call ran.
+float de_mandelbox(vec3 d, float lod, bool track_trap, int exact, out vec4 trap) {
 	// The first ref_d[0].x iterations carry only the offset d from the reference
 	// orbit (every step has ratio >= |scale| > 1, so past the reference's escape
 	// the point is absolute at no loss); 0 rows is the absolute form of FractalDE.
@@ -306,14 +309,16 @@ float de_mandelbox(vec3 d, float lod, bool track_trap, out vec4 trap) {
 	float m2 = min_r * min_r;
 	float f2 = amazing ? 1.0 : mbox_fixed_radius * mbox_fixed_radius;
 	trap = vec4(1e10);
-	int total = min(iterations + detail_iterations, MBOX_MAX_ITERATIONS);
+	int total = exact > 0 ? exact : min(iterations + detail_iterations, MBOX_MAX_ITERATIONS);
+	int ran = 0;
 	float lod_cut = amazing ? AMAZING_LOD_CUT : 1.0;
 	bool escaped = false;
 	bool second = false;
 	float dist_first = 0.0;
 	float blend = 1.0;
 	for (int i = 0; i < MBOX_MAX_ITERATIONS; i++) {
-		if (i >= total || (i >= iterations && abs(dr) * lod > lod_cut)) break;
+		if (i >= total || (exact == 0 && i >= iterations && abs(dr) * lod > lod_cut)) break;
+		ran = i + 1;
 		if (i < n_ref) {
 			d = vec3(mbox_box_fold(d.x, ref_a[i].x, ref_b[i].x),
 				mbox_box_fold(d.y, ref_a[i].y, ref_b[i].y),
@@ -356,7 +361,7 @@ float de_mandelbox(vec3 d, float lod, bool track_trap, out vec4 trap) {
 			escaped = dot(z, z) > MBOX_BAILOUT_R2;
 		}
 		if (track_trap && i < iterations) trap.z = min(trap.z, length(z));
-		if (escaped) {
+		if (escaped && exact == 0) {
 			if (second) break;
 			dist_first = length(z) / abs(dr);
 			blend = clamp((length(z) / sqrt(MBOX_BAILOUT_R2) - 1.0) / (0.5 * (abs(scale) - 1.0)), 0.0, 1.0);
@@ -364,8 +369,10 @@ float de_mandelbox(vec3 d, float lod, bool track_trap, out vec4 trap) {
 			second = true;
 		}
 	}
+	trap.x = float(ran);
 	trap.y = length(p);
 	float dist = length(z) / abs(dr);
+	if (exact > 0) return dist;
 	if (second) dist = mix(dist, dist_first, blend);
 	// Shader only (the CPU estimators have no level of detail): a point that never escaped is clamped to the surface.
 	return escaped ? dist : min(dist, MBOX_SURFACE_FRACTION * lod);
@@ -384,12 +391,18 @@ float scene(vec3 d, float lod, bool track_trap, out vec4 trap) {
 	if (fractal_type == 0) return de_apollonian(d, lod, track_trap, trap);
 	if (fractal_type == 1) return de_menger(d, lod, track_trap, trap);
 	if (fractal_type == 2) return de_jos_kleinian(d, lod, track_trap, trap);
-	return de_mandelbox(d, lod, track_trap, trap);
+	return de_mandelbox(d, lod, track_trap, 0, trap);
+}
+
+float scene_signed(vec3 d, float lod, int exact) {
+	vec4 t;
+	if (exact > 0) return de_mandelbox(d, lod, false, exact, t);
+	return scene(d, lod, false, t);
 }
 
 float scene_d(vec3 d, float lod) {
-	vec4 t;
-	return scene(d, lod, false, t);
+	float dist = scene_signed(d, lod, 0);
+	return fractal_type == 0 ? abs(dist) : dist;
 }
 
 // Everything below is relative to the ray length t, so a view from 1e-9 of a
@@ -402,17 +415,19 @@ float pixel_lod(float t) {
 	return max(pixel_angle * t * DETAIL_PIXELS, lod_floor);
 }
 
-vec3 calc_normal(vec3 p, float t) {
+vec3 calc_normal(vec3 p, float t, int exact) {
 	// Half a pixel footprint: finer offsets sample DE noise below the pixel and
-	// turn into grain on the surface.
-	float e = max(max(hit_epsilon(t) * 2.0, pixel_angle * t * 0.5), lod_floor);
+	// turn into grain on the surface. The Amazing Surface passes the iteration
+	// count of the hit: samples stopping at different counts snap the normal.
+	float pixels = fractal_type == 4 ? AMAZING_NORMAL_PIXELS : 0.5;
+	float e = max(max(hit_epsilon(t) * 2.0, pixel_angle * t * pixels), lod_floor);
 	float lod = pixel_lod(t);
 	vec2 k = vec2(1.0, -1.0);
 	return normalize(
-		k.xyy * scene_d(p + k.xyy * e, lod) +
-		k.yyx * scene_d(p + k.yyx * e, lod) +
-		k.yxy * scene_d(p + k.yxy * e, lod) +
-		k.xxx * scene_d(p + k.xxx * e, lod));
+		k.xyy * scene_signed(p + k.xyy * e, lod, exact) +
+		k.yyx * scene_signed(p + k.yyx * e, lod, exact) +
+		k.yxy * scene_signed(p + k.yxy * e, lod, exact) +
+		k.xxx * scene_signed(p + k.xxx * e, lod, exact));
 }
 
 float calc_ao(vec3 p, vec3 n, float t) {
@@ -479,8 +494,9 @@ void fragment() {
 		vec3 p = rd * t;
 		vec4 trap;
 		scene(p, pixel_lod(t), true, trap);
-		vec3 n = calc_normal(p, t);
+		vec3 n = calc_normal(p, t, fractal_type == 4 ? int(trap.x + 0.5) : 0);
 		if (!(dot(n, n) > 0.5)) n = -rd;
+		if (fractal_type == 0) n = faceforward(n, rd, n);
 		float ot = clamp(sqrt(trap.w) * 0.6, 0.0, 1.0);
 		if (fractal_type >= 3) ot = mbox_trap_phase(trap);
 		float fres = pow(1.0 - clamp(dot(n, -rd), 0.0, 1.0), 3.0);
@@ -501,7 +517,6 @@ void fragment() {
 		// instead of ending at a darker hole at max_dist.
 		float fog = 1.0 - exp(-t * 0.03);
 		col = mix(col, fog_color, fog);
-		EMISSION = max(col - vec3(amazing ? AMAZING_GLOW_FROM : 0.72), vec3(0.0)) * glow_strength * 0.35;
 	} else {
 		col = fog_color;
 	}

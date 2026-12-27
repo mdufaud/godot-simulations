@@ -9,6 +9,7 @@ extends Node3D
 @onready var _camera: FreeFlyCamera = $FreeFlyCamera
 @onready var _menu: SimMenu = $UI/SimMenu
 @onready var _post_process: ColorRect = $PostProcess/ColorRect
+@onready var _world_environment: WorldEnvironment = $WorldEnvironment
 @onready var _viewport := ViewportGuard.attach(self)
 
 const FRACTAL_NAMES := ["Apollonian", "Menger infini", "Kleinian de Jos Leys", "Mandelbox", "Amazing Surface"]
@@ -28,6 +29,9 @@ const GROUP_FRACTALS := {3: [3, 4], GROUP_MBOX_FIXED: [3]}
 const QUALITY_WARMUP_FRAMES := 120
 const QUALITY_INTERVAL := 0.25
 const QUALITY_RECOVERY_DELAY := 1.5
+## Share of the target under which quality is raised. One scale step costs up to
+## 27 % more GPU time (0.40 to 0.45 squared): nearer the target it is undone at once.
+const QUALITY_HEADROOM := 0.75
 
 # Shader-uniform-keyed parameter state. Keys match uniform names exactly and are
 # also read by FractalDE.evaluate (extra keys ignored). The Amazing Surface shares the
@@ -56,7 +60,6 @@ const BASE_PARAMS := {
 	"palette": 0,
 	"color_speed": 0.3,
 	"color_offset": 0.0,
-	"glow_strength": 1.0,
 }
 
 # 2 curated presets per fractal: known-good params + a camera start pose ("cam").
@@ -111,14 +114,14 @@ var _preset_index := 0
 var _quality_warmup := QUALITY_WARMUP_FRAMES
 var _quality_timer := 0.0
 var _headroom_time := 0.0
-var _frame_time_ema := 0.0
+var _gpu_time_ema_ms := 0.0
 var _quality_cache: Dictionary = {}
-var _applying_preset := false
 var _animate_packing := false
 var _packing_animation_time := 0.0
 var _packing_center := 1.3
 var _updating_packing := false
 var _post_enabled := true
+var _base_glow_intensity := 0.0
 var _post := {"aberration_strength": 0.0, "vignette_strength": 0.35, "grain_strength": 0.0}
 
 
@@ -139,7 +142,11 @@ func _ready() -> void:
 	# FSR remains available for manual/adaptive scaling; maximum quality uses
 	# native resolution. UI/post-process always stay at native resolution.
 	_viewport.set_render_scale(Viewport.SCALING_3D_MODE_FSR, _render_scale)
+	_viewport.set_measure_render_time(true)
 	get_viewport().size_changed.connect(_apply_effective_quality)
+	# The scene resource is shared between instances of the demo.
+	_world_environment.environment = _world_environment.environment.duplicate()
+	_base_glow_intensity = _world_environment.environment.glow_intensity
 
 	_params = BASE_PARAMS.duplicate(true)
 	_params["iterations"] = config.iterations
@@ -195,7 +202,11 @@ func _process(delta: float) -> void:
 		_quality_warmup -= 1
 		return
 	var blend := 1.0 - exp(-delta / 0.5)
-	_frame_time_ema = delta if _frame_time_ema <= 0.0 else lerpf(_frame_time_ema, delta, blend)
+	# The frame time never drops under the display refresh, so it hides the headroom.
+	var time_ms := RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
+	if time_ms <= 0.0:
+		time_ms = delta * 1000.0
+	_gpu_time_ema_ms = time_ms if _gpu_time_ema_ms <= 0.0 else lerpf(_gpu_time_ema_ms, time_ms, blend)
 	_quality_timer += delta
 	if _quality_timer < QUALITY_INTERVAL:
 		return
@@ -222,8 +233,8 @@ func _setup_ui() -> void:
 	_palette_option = _menu.add_option_button("Palette", PALETTE_NAMES, _params["palette"], _on_palette_selected)
 	_sliders["color_speed"] = _menu.add_slider("Color speed", 0.0, 3.0, _params["color_speed"], func(v: float) -> void: _set_param("color_speed", v))
 	_sliders["color_offset"] = _menu.add_slider("Hue", 0.0, 1.0, _params["color_offset"], func(v: float) -> void: _set_param("color_offset", v))
-	_sliders["glow_strength"] = _menu.add_slider("Glow", 0.0, 3.0, _params["glow_strength"], func(v: float) -> void: _set_param("glow_strength", v))
-	_sliders["iterations"] = _menu.add_slider("Detail (iter.)", 2.0, 40.0, _params["iterations"], func(v: float) -> void: _set_param("iterations", int(round(v))))
+	_menu.add_slider("Glow", 0.0, 3.0, 1.0, _set_glow)
+	_sliders["iterations"] = _menu.add_slider("Detail (iter.)", 2.0, 40.0, _params["iterations"], func(v: float) -> void: _set_param("iterations", int(round(v))), false)
 	_menu.add_toggle("Endless detail", true, func(on: bool) -> void:
 		_set_param("detail_iterations", DETAIL_ITERATIONS if on else 0))
 
@@ -238,8 +249,8 @@ func _setup_ui() -> void:
 	_menu.add_section("Quality")
 	_menu.add_option_button("Quality profile", QUALITY_PROFILE_NAMES, _quality_profile, _set_quality_profile)
 	_menu.add_slider("Render scale", 0.4, 1.0, _render_scale, func(v: float) -> void: _set_render_scale(v))
-	_sliders["max_steps"] = _menu.add_slider("Max steps", 30.0, 1200.0, _params["max_steps"], func(v: float) -> void: _set_param("max_steps", int(round(v))))
-	_sliders["max_dist"] = _menu.add_slider("Max distance", 5.0, 200.0, _params["max_dist"], func(v: float) -> void: _set_param("max_dist", v))
+	_sliders["max_steps"] = _menu.add_slider("Max steps", 30.0, 1200.0, _params["max_steps"], func(v: float) -> void: _set_param("max_steps", int(round(v))), false)
+	_sliders["max_dist"] = _menu.add_slider("Max distance", 5.0, 200.0, _params["max_dist"], func(v: float) -> void: _set_param("max_dist", v), false)
 	_sliders["epsilon"] = _menu.add_slider("Precision", 0.00002, 0.01, _params["epsilon"], func(v: float) -> void: _set_param("epsilon", v))
 	_quality_label = _menu.add_label("")
 
@@ -274,7 +285,7 @@ func _cycle_option(option: OptionButton) -> void:
 
 func _build_param_groups() -> void:
 	var g0 := _menu.add_group()
-	_sliders["apollonian_scale"] = _menu.add_slider("Packing", 1.0, 2.5, _params["apollonian_scale"], _set_packing)
+	_sliders["apollonian_scale"] = _menu.add_slider("Packing", 1.0, 2.5, _params["apollonian_scale"], _set_packing, false)
 	_menu.add_toggle("Animate packing", _animate_packing, _set_animate_packing)
 	_menu.end_group()
 	_param_groups[0] = g0
@@ -285,29 +296,29 @@ func _build_param_groups() -> void:
 	_param_groups[1] = g1
 
 	var g2 := _menu.add_group()
-	_sliders["klein_r"] = _menu.add_slider("Klein R", 1.8, 1.96, _params["klein_r"], func(v: float) -> void: _set_param("klein_r", v))
-	_sliders["klein_i"] = _menu.add_slider("Klein I", -0.2, 0.2, _params["klein_i"], func(v: float) -> void: _set_param("klein_i", v))
-	_sliders["klein_box_x"] = _menu.add_slider("Box X", 0.3, 2.0, _params["klein_box_x"], func(v: float) -> void: _set_param("klein_box_x", v))
-	_sliders["klein_box_z"] = _menu.add_slider("Box Z", 0.3, 2.0, _params["klein_box_z"], func(v: float) -> void: _set_param("klein_box_z", v))
+	_sliders["klein_r"] = _menu.add_slider("Klein R", 1.8, 1.96, _params["klein_r"], func(v: float) -> void: _set_param("klein_r", v), false)
+	_sliders["klein_i"] = _menu.add_slider("Klein I", -0.2, 0.2, _params["klein_i"], func(v: float) -> void: _set_param("klein_i", v), false)
+	_sliders["klein_box_x"] = _menu.add_slider("Box X", 0.3, 2.0, _params["klein_box_x"], func(v: float) -> void: _set_param("klein_box_x", v), false)
+	_sliders["klein_box_z"] = _menu.add_slider("Box Z", 0.3, 2.0, _params["klein_box_z"], func(v: float) -> void: _set_param("klein_box_z", v), false)
 	_menu.end_group()
 	_param_groups[2] = g2
 
 	var g3 := _menu.add_group()
-	_sliders["mbox_scale"] = _menu.add_slider("Scale", -3.0, 3.0, _params["mbox_scale"], _set_mbox_scale)
-	_sliders["mbox_fold_limit"] = _menu.add_slider("Fold limit", 0.2, 2.0, _params["mbox_fold_limit"], func(v: float) -> void: _set_param("mbox_fold_limit", v))
-	_sliders["mbox_min_radius"] = _menu.add_slider("Min radius", 0.1, 0.95, _params["mbox_min_radius"], func(v: float) -> void: _set_param("mbox_min_radius", v))
+	_sliders["mbox_scale"] = _menu.add_slider("Scale", -3.0, 3.0, _params["mbox_scale"], _set_mbox_scale, false)
+	_sliders["mbox_fold_limit"] = _menu.add_slider("Fold limit", 0.2, 2.0, _params["mbox_fold_limit"], func(v: float) -> void: _set_param("mbox_fold_limit", v), false)
+	_sliders["mbox_min_radius"] = _menu.add_slider("Min radius", 0.1, 0.95, _params["mbox_min_radius"], func(v: float) -> void: _set_param("mbox_min_radius", v), false)
 	_menu.end_group()
 	_param_groups[3] = g3
 
 	var g_fixed := _menu.add_group()
-	_sliders["mbox_fixed_radius"] = _menu.add_slider("Fixed radius", 1.0, 2.0, _params["mbox_fixed_radius"], func(v: float) -> void: _set_param("mbox_fixed_radius", v))
+	_sliders["mbox_fixed_radius"] = _menu.add_slider("Fixed radius", 1.0, 2.0, _params["mbox_fixed_radius"], func(v: float) -> void: _set_param("mbox_fixed_radius", v), false)
 	_menu.end_group()
 	_param_groups[GROUP_MBOX_FIXED] = g_fixed
 
 	var g4 := _menu.add_group()
 	for axis in ["x", "y", "z"]:
 		var key := "mbox_rot_%s_deg" % axis
-		_sliders[key] = _menu.add_slider("Rotation %s" % axis.to_upper(), -180.0, 180.0, _params[key], func(v: float) -> void: _set_param(key, v))
+		_sliders[key] = _menu.add_slider("Rotation %s" % axis.to_upper(), -180.0, 180.0, _params[key], func(v: float) -> void: _set_param(key, v), false)
 	_menu.end_group()
 	_param_groups[4] = g4
 
@@ -351,20 +362,18 @@ func _on_palette_selected(idx: int) -> void:
 
 
 func _apply_preset(preset: Dictionary) -> void:
-	_applying_preset = true
 	for key in preset:
 		if key == "cam" or key == "name" or key == "yaw" or key == "pitch":
 			continue
+		_params[key] = preset[key]
+		# Display only: a slider rounds to its step, and the presets are finer than that.
 		if _sliders.has(key):
-			(_sliders[key] as HSlider).value = preset[key]   # drives cb -> _params + label
-		else:
-			_params[key] = preset[key]
+			_menu.set_slider_value(_sliders[key], preset[key])
 	if preset.has("palette"):
 		_palette_option.select(int(preset["palette"]))
 	var cam: Vector3 = preset.get("cam", Vector3(0, 0, 3))
 	_camera.set_pose(cam, float(preset.get("yaw", 0.0)), float(preset.get("pitch", 0.0)))
 	_packing_center = float(_params["apollonian_scale"])
-	_applying_preset = false
 	_reset_effective_quality()
 	_push()
 
@@ -418,7 +427,7 @@ func _zoom_to_surface(zoom_m: float) -> void:
 
 func _set_param(key: String, value: Variant) -> void:
 	_params[key] = value
-	if not _applying_preset and (key == "iterations" or key == "max_steps"):
+	if key == "iterations" or key == "max_steps":
 		_reset_effective_quality(true)
 	_push()
 
@@ -451,6 +460,12 @@ func _update_packing_animation(delta: float) -> void:
 	_updating_packing = true
 	(_sliders["apollonian_scale"] as HSlider).value = value
 	_updating_packing = false
+
+
+func _set_glow(value: float) -> void:
+	var environment := _world_environment.environment
+	environment.glow_enabled = value > 0.0
+	environment.glow_intensity = _base_glow_intensity * value
 
 
 func _set_render_scale(v: float) -> void:
@@ -527,17 +542,17 @@ func _reset_effective_quality(keep_current := false) -> void:
 	_quality_warmup = QUALITY_WARMUP_FRAMES
 	_quality_timer = 0.0
 	_headroom_time = 0.0
-	_frame_time_ema = 0.0
+	_gpu_time_ema_ms = 0.0
 
 
 func _update_adaptive_quality() -> void:
 	var profile: Dictionary = QUALITY_PROFILES[_quality_profile]
-	var target_time := 1.0 / float(profile["target_fps"])
-	var slow_limit := target_time * (1.0 if _camera.motion_intensity > 0.05 else 1.1)
-	if _frame_time_ema > slow_limit:
+	var target_ms := 1000.0 / float(profile["target_fps"])
+	var slow_limit := target_ms * (1.0 if _camera.motion_intensity > 0.05 else 1.1)
+	if _gpu_time_ema_ms > slow_limit:
 		_headroom_time = 0.0
 		_lower_quality(profile)
-	elif _frame_time_ema < target_time * 0.9:
+	elif _gpu_time_ema_ms < target_ms * QUALITY_HEADROOM:
 		_headroom_time += QUALITY_INTERVAL
 		if _headroom_time >= QUALITY_RECOVERY_DELAY:
 			_raise_quality()
@@ -592,9 +607,8 @@ func _apply_effective_quality() -> void:
 func _update_quality_label() -> void:
 	if not _quality_label:
 		return
-	var fps := 0.0 if _frame_time_ema <= 0.0 else 1.0 / _frame_time_ema
-	_quality_label.text = "Effective: %d%% · %d steps · %d iter · %.0f FPS" % [
-		int(round(_effective_scale * 100.0)), _effective_steps, _effective_iterations, fps]
+	_quality_label.text = "Effective: %d%% · %d steps · %d iter · GPU %.1f ms" % [
+		int(round(_effective_scale * 100.0)), _effective_steps, _effective_iterations, _gpu_time_ema_ms]
 
 
 # --- Post-process --------------------------------------------------------------
