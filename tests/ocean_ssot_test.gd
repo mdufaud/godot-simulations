@@ -166,6 +166,10 @@ func _check_whitecap_law() -> void:
 		before = coverage
 	_check(absf(SpectrumMetrics.whitecap_coverage(10.17) - SpectrumMetrics.whitecap_coverage(10.19)) < 1.0e-4,
 		"the two branches of the whitecap law do not meet")
+	var drawn := SpectrumMetrics.STREAK_SHARE
+	_check(absf(SpectrumMetrics.streak_coverage(20.0) / drawn - 0.07) < 0.015
+		and absf(SpectrumMetrics.streak_coverage(40.0) / drawn - 0.93) < 0.05,
+		"wind streaks leave the measured 7 % at 20 m/s and white-out at 40 m/s")
 
 
 func _check_shared_values() -> void:

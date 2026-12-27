@@ -6,7 +6,7 @@ const ParameterProbe := preload("res://tests/ocean_parameter_probe.gd")
 const LOOP_PERIOD := 200.0
 const PRESETS := [0, 1, 2, 3, 4, 5]
 ## Preset index to the rendered foam coverage it must land in, 50 to 500 m.
-const COVERAGE_TARGETS := {0: [0.0, 0.001], 1: [0.003, 0.04], 3: [0.04, 0.12], 4: [0.05, 0.15], 5: [0.05, 0.15]}
+const COVERAGE_TARGETS := {0: [0.0, 0.001], 1: [0.003, 0.04], 3: [0.04, 0.12], 4: [0.08, 0.2], 5: [0.05, 0.15]}
 const JONSWAP_BASELINE_WRITE_PREFIX := "--jonswap-baseline-write="
 const JONSWAP_BASELINE_COMPARE_PREFIX := "--jonswap-baseline-compare="
 static var JONSWAP_PROBE_POINTS: PackedVector2Array = PackedVector2Array([

@@ -1176,6 +1176,7 @@ func _pack_near_push_constant(dt: float, layer: int = 0) -> PackedByteArray:
 	var drift := foam_drift_velocity()
 	pc.encode_float(88, drift.x)
 	pc.encode_float(92, drift.y)
+	pc.encode_float(96, SpectrumMetrics.streak_coverage(wind_speed) * clampf(foam_coverage, 0.0, 2.0) if foam_growth > 0.0 else 0.0)
 	var wake_center: Vector2 = local_solver.wake_center()
 	pc.encode_float(104, wake_center.x)
 	pc.encode_float(108, wake_center.y)

@@ -13,6 +13,8 @@ const TAIL_GAIN_MIN := 0.6
 const TAIL_GAIN_MAX := 3.0
 ## Folding area that renders as the whitecap law, measured 8..33 m/s.
 const BREAKING_AREA_PER_WHITECAP := 1.6
+## Share of the measured streaks that is drawn: all of them whiten the sea out.
+const STREAK_SHARE := 0.3
 const STRAIN_SAMPLES := 16384
 const STRAIN_SEED := 0x0cea4
 ## Jacobian deficit threshold that no surface reaches: foam off.
@@ -54,12 +56,18 @@ static func solve_tail_gain(moments: Dictionary, wind_speed_m_s: float) -> float
 
 
 ## Callaghan et al. 2008, two branches meeting at 10.18 m/s, fitted up to
-## 23.09 m/s. Holthuijsen et al. 2012 find no further growth in a hurricane.
+## 23.09 m/s and held there. Holthuijsen et al. 2012 see white caps fall back to about
+## 4 % past 24 m/s; they call that drop tentative, and it would leave a storm less white than a gale.
 static func whitecap_coverage(wind_speed_m_s: float) -> float:
 	var wind := minf(wind_speed_m_s, 23.09)
 	if wind <= 10.18:
 		return 3.18e-5 * pow(maxf(wind - 3.7, 0.0), 3.0)
 	return 4.82e-6 * pow(wind + 1.98, 3.0)
+
+
+## Holthuijsen et al. 2012: streaks blown out of the white caps, all of the sea at 40 m/s.
+static func streak_coverage(wind_speed_m_s: float) -> float:
+	return 0.96 * tanh(0.00175 * exp(0.18 * wind_speed_m_s)) * STREAK_SHARE
 
 
 ## Fraction of the surface that must fold for the foam to cover the law.

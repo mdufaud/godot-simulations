@@ -1,6 +1,9 @@
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 #define STREAK_HOLD 0.75
+#define STREAK_COVER 0.42
+#define STREAK_GROWTH_S 2.5
+#define STREAK_GUST_M_S 3.0
 #define CONTACT_SOURCE 0.4
 
 layout(set = 0, binding = 0) uniform sampler2DArray derivative_fields;
@@ -99,23 +102,26 @@ vec2 history_at(vec2 material, vec2 drift) {
     return textureLod(history_input, vec3(previous_uv, float(np.icfg.x)), 0.0).rg;
 }
 
-// Wind rows: convergence lines of the Langmuir cells hold the left-over foam,
-// irregular, meandering and broken, carried by the drift.
+// Foam the wind draws out: thin broken threads along it, that ride the drift while the
+// gusts that feed them move on. Cover of the water, np.centers.x of it on the whole.
 float wind_streak(vec2 material) {
-    float wind_speed = np.local.w;
-    float strength = smoothstep(14.0, 20.0, wind_speed);
-    if (strength <= 0.0) {
+    float share = np.centers.x;
+    if (share <= 0.001) {
         return 0.0;
     }
-    float spacing = mix(20.0, 60.0, clamp((wind_speed - 14.0) / 19.0, 0.0, 1.0));
     vec2 along = vec2(cos(np.extra.y), sin(np.extra.y));
     vec2 p = material - np.extra.zw * np.extra.x;
-    vec2 q = vec2(dot(p, along), dot(p, vec2(-along.y, along.x))) / spacing;
-    q.y += (ocean_value_noise(q * vec2(0.25, 0.35)) - 0.5) * 1.5;
-    float row = ocean_value_noise(q * vec2(0.14, 1.0) + 31.0);
-    float line = 1.0 - smoothstep(0.03, 0.36, abs(row - 0.5));
-    float broken = smoothstep(0.3, 0.6, ocean_value_noise(q * vec2(0.4, 0.7) + 17.0));
-    return strength * line * broken;
+    vec2 q = vec2(dot(p, along), dot(p, vec2(-along.y, along.x)));
+    q.y += (ocean_value_noise(vec2(q.x / 38.0 + 3.0, q.y / 17.0)) - 0.5) * 13.0
+        + (ocean_value_noise(vec2(q.x / 9.0, q.y / 5.0 + 11.0)) - 0.5) * 2.0;
+    q.x += ocean_value_noise(vec2(q.y / 7.0 + 5.0, 2.3)) * 55.0;
+    float threads = 0.4 * ocean_value_noise(vec2(q.x / 22.0, q.y / 1.1))
+        + 0.35 * ocean_value_noise(vec2(q.x / 7.0 + 7.0, q.y / 0.45 + 3.0))
+        + 0.25 * ocean_value_noise(vec2((q.x - STREAK_GUST_M_S * np.extra.x) / 47.0 + 13.0, q.y / 15.0 + 29.0));
+    // The sum is close to a normal law of this mean and spread.
+    float least = 0.498 + 0.125 * 0.5876 * log((1.0 - share) / share);
+    // A few lone threads read as scratches: they fade in once there are enough of them.
+    return smoothstep(least, least + 0.12, threads) * smoothstep(0.03, 0.12, share);
 }
 
 void main() {
@@ -149,7 +155,8 @@ void main() {
         : (1.0 - exp(-active_rate)) / active_rate;
     float fresh = clamp(previous.g * exp(-active_rate)
         + source * np.rates.w * attack, 0.0, 1.0);
-    float residual_rate = np.rates.x * (1.0 - STREAK_HOLD * wind_streak(material));
+    float streak = wind_streak(material);
+    float residual_rate = np.rates.x * (1.0 - STREAK_HOLD * streak);
     float residual_decay = exp(-residual_rate * active_duration);
     float rate_difference = active_rate - residual_rate;
     float transfer = abs(rate_difference) < 1e-5
@@ -161,5 +168,7 @@ void main() {
     float capped_decay = exp(-residual_rate * (1.0 - active_duration));
     persistent = persistent * capped_decay
         + np.rates.z / max(residual_rate, 1e-8) * (1.0 - capped_decay);
+    float drawn_out = foam_density(vec2(STREAK_COVER * streak)).x;
+    persistent += max(drawn_out - persistent, 0.0) * (1.0 - exp(-np.cfg.y / STREAK_GROWTH_S));
     imageStore(near_output, id, vec4(foam_coverage(vec2(persistent, fresh)), 0.0, 1.0));
 }
