@@ -32,6 +32,8 @@ uniform float max_dist : hint_range(5.0, 200.0) = 60.0;
 uniform float epsilon : hint_range(0.00002, 0.01) = 0.0001;
 uniform float pixel_angle = 0.0026;
 uniform float pixel_tolerance = 0.08;
+// Offset of the rays inside their pixel, in pixels: see FractalAccumulator.
+uniform vec2 pixel_jitter = vec2(0.0);
 uniform int ao_samples : hint_range(0, 5) = 5;
 
 // --- Apollonian ---
@@ -458,7 +460,8 @@ float calc_ao(vec3 p, vec3 n, float t) {
 }
 
 void fragment() {
-	vec3 rd = normalize(world_pos - CAMERA_POSITION_WORLD);
+	vec3 jitter = vec3(pixel_jitter * pixel_angle * -VERTEX.z, 0.0);
+	vec3 rd = normalize(world_pos - CAMERA_POSITION_WORLD + mat3(INV_VIEW_MATRIX) * jitter);
 
 	// Nothing is closer than the camera's own free distance: the first march
 	// steps need no more detail than a pixel shows at that range.

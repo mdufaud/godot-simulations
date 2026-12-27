@@ -32,6 +32,10 @@ const QUALITY_RECOVERY_DELAY := 1.5
 ## Share of the target under which quality is raised. One scale step costs up to
 ## 27 % more GPU time (0.40 to 0.45 squared): nearer the target it is undone at once.
 const QUALITY_HEADROOM := 0.75
+## Frames averaged on a still view, fewer while the palette scrolls: the average
+## spans this much scrolling at most, in color_speed seconds.
+const STILL_FRAMES := 64
+const STILL_SCROLL := 0.1
 
 # Shader-uniform-keyed parameter state. Keys match uniform names exactly and are
 # also read by FractalDE.evaluate (extra keys ignored). The Amazing Surface shares the
@@ -132,7 +136,7 @@ func _ready() -> void:
 		return
 	_render_scale = config.render_scale
 	_quality_profile = config.quality_profile
-	_renderer.setup(_fractal_box, _post_process)
+	_renderer.setup(_fractal_box, _post_process, _world_environment)
 	_camera.de_query = _evaluate_de
 	_camera.move_speed = config.flight_speed_per_s
 	_camera.min_flight_distance = config.min_flight_distance_m
@@ -200,6 +204,7 @@ func _process(delta: float) -> void:
 	if absf(_speed_slider.value - _camera.move_speed) > 0.01:
 		_speed_slider.value = _camera.move_speed
 	_update_packing_animation(delta)
+	_accumulate(delta)
 	if _quality_warmup > 0:
 		_quality_warmup -= 1
 		return
@@ -216,6 +221,18 @@ func _process(delta: float) -> void:
 	if _adaptive:
 		_update_adaptive_quality()
 	_update_quality_label()
+
+
+func _accumulate(delta: float) -> void:
+	var state := hash([_camera.precise_position, _camera.yaw, _camera.pitch, _camera.fov, _params,
+		_effective_scale, _effective_steps, _effective_iterations, _quality_profile, _adaptive,
+		get_viewport().get_visible_rect().size])
+	var scroll := maxf(float(_params["color_speed"]) * delta, 1e-6)
+	_renderer.accumulate(state, clampi(int(STILL_SCROLL / scroll), 1, STILL_FRAMES))
+
+
+func _exit_tree() -> void:
+	_renderer.stop()
 
 
 func _evaluate_de(x: float, y: float, z: float) -> float:

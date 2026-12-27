@@ -2,13 +2,35 @@ class_name FractalRenderer extends RefCounted
 
 var material: ShaderMaterial
 var post_material: ShaderMaterial
+var _accumulator: FractalAccumulator
 
 
-func setup(fractal_box: MeshInstance3D, post_process: ColorRect) -> void:
+func setup(fractal_box: MeshInstance3D, post_process: ColorRect,
+		world_environment: WorldEnvironment) -> void:
 	material = fractal_box.get_active_material(0) as ShaderMaterial
 	if not material:
 		material = fractal_box.material_override as ShaderMaterial
 	post_material = post_process.material as ShaderMaterial
+	if not GpuPreflight.available():
+		return
+	_accumulator = FractalAccumulator.new()
+	var compositor := Compositor.new()
+	compositor.compositor_effects = [_accumulator]
+	world_environment.compositor = compositor
+
+
+func stop() -> void:
+	if _accumulator == null:
+		return
+	RenderingServer.call_on_render_thread(_accumulator.free_render)
+	_accumulator = null
+
+
+## One more frame of the view [param state] hashes: a changed state restarts the average.
+func accumulate(state: int, window: int) -> void:
+	if material == null or _accumulator == null:
+		return
+	material.set_shader_parameter("pixel_jitter", _accumulator.advance(state, window))
 
 
 func push_params(params: Dictionary) -> void:
