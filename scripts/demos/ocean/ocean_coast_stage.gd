@@ -53,7 +53,6 @@ func begin(scene: OceanSceneConfig, surf: OceanSurfConfig, tier: int) -> void:
 	var land := _next_island.land_grid()
 	var solid := _next_island.bed_grid(0.25)
 	var shore := OceanCoastalConfig.new()
-	shore.use_sim_surface()
 	_next_shore_bed_tier = tier
 	var ring := _next_island.bed_grid(shore_footprint_m(shore, tier))
 	_start([_next_island.bake,

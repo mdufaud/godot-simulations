@@ -4,11 +4,11 @@ const ShoreSolver := preload("res://scripts/ocean/ocean_shore_solver.gd")
 const TextureReadback := preload("res://scripts/core/texture_readback.gd")
 const N := 128
 const DOMAIN := 160.0
-const TILES: PackedFloat32Array = [2039.0, 111.0, 25.0]
+const GRID_SIZES: Array[int] = [N, 192, 256, 384]
 const STEPS_PER_FRAME := 8
 
 var _solver: OceanShoreSolver
-var _spectrum := RID()
+var _drawn: OceanDrawnWaves
 var _rd: RenderingDevice
 var _bed := PackedFloat32Array()
 var _result := {"ready": false, "ok": false}
@@ -21,6 +21,7 @@ func _initialize() -> void:
 func _run() -> void:
 	await process_frame
 	await process_frame
+	_drawn = _still_sea()
 	RenderingServer.call_on_render_thread(_create_render)
 	for frame in 120:
 		await process_frame
@@ -35,18 +36,9 @@ func _run() -> void:
 	await _mass_and_positivity()
 	await _runup_and_rock()
 	await _render_rate_parity()
-	await _backlog_retention()
 	await _wave_propagation()
-	await _boundary_velocity()
-	await _forced_render_rate_parity()
-	await _open_water_budget()
 	await _tier_sizing()
-	RenderingServer.call_on_render_thread(func():
-		_solver.free_render()
-		if _spectrum.is_valid():
-			_rd.free_rid(_spectrum)
-		_spectrum = RID()
-	)
+	RenderingServer.call_on_render_thread(_solver.free_render)
 	await RenderingServer.frame_post_draw
 	_finish("ocean_shore")
 
@@ -56,27 +48,33 @@ func _create_render() -> void:
 	if _rd == null:
 		_result.ready = true
 		return
-	var format := RDTextureFormat.new()
-	format.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
-	format.width = N
-	format.height = N
-	format.array_layers = 3
-	format.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
-	format.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT \
-		| RenderingDevice.TEXTURE_USAGE_CAN_UPDATE_BIT \
-		| RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT \
-		| RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT
-	_spectrum = _rd.texture_create(format, RDTextureView.new(), [])
-	_rd.texture_clear(_spectrum, Color(0, 0, 0, 0), 0, 1, 0, 3)
 	_solver = ShoreSolver.new()
-	_solver.spectrum_depth_m = 4.0
+	_solver.config.domain_m = DOMAIN
+	_solver.config.grid_sizes_cells = GRID_SIZES
+	_solver.config.sponge_width_m = 16.0
+	_solver.config.offshore_depth_m = 4.0
+	# Mass is only conserved while the sand drinks nothing.
+	_solver.config.infiltration_rate_m_s = 0.0
+	_solver.drawn = _drawn
 	_bed.resize(N * N)
 	for y in N:
 		for x in N:
 			var p := _world(x, y)
 			_bed[y * N + x] = -4.0 + 5.5 * exp(-p.length_squared() / 350.0)
-	_result.ok = _solver.init_render(_spectrum, N, TILES, 0, _bed)
+	_result.ok = _solver.init_render(0, _bed)
 	_result.ready = true
+
+
+## A sea without waves, held to by the outer ring alone.
+func _still_sea() -> OceanDrawnWaves:
+	var waves := OceanDrawnWaves.new()
+	waves.config = OceanSurfConfig.new()
+	waves.config.height_m = 1.0e-6
+	waves.config.height_spread_m = 0.0
+	waves.config.handover_shallow_per_height = 1.0e8
+	waves.config.handover_deep_per_height = 2.0e8
+	waves.build(OceanGround.of_points(func(_world: Vector2) -> float: return -4.0))
+	return waves
 
 
 func _lake_at_rest() -> void:
@@ -104,12 +102,12 @@ func _mass_and_positivity() -> void:
 	await _seed(initial)
 	var before := _mass(initial)
 	await _advance(1.0, 30, PackedVector4Array([Vector4(-10.0, 0.0, 7000.0, 1500.0)]))
-	var surface := await _surface()
-	var after := _mass_surface(surface)
+	var surface := await _state()
+	var after := _mass(surface)
 	var minimum := INF
 	var invalid := 0
 	for i in N * N:
-		minimum = minf(minimum, surface[i * 4 + 3])
+		minimum = minf(minimum, surface[i * 4])
 		for channel in 4:
 			if not is_finite(surface[i * 4 + channel]):
 				invalid += 1
@@ -120,9 +118,6 @@ func _mass_and_positivity() -> void:
 
 
 func _uniform_flow_foam() -> void:
-	RenderingServer.call_on_render_thread(_rd.texture_clear.bind(
-		_spectrum, Color(0, 0, 0, 0), 0, 1, 0, 3))
-	await RenderingServer.frame_post_draw
 	var bed := PackedFloat32Array()
 	bed.resize(N * N)
 	bed.fill(-0.1)
@@ -135,8 +130,7 @@ func _uniform_flow_foam() -> void:
 	await _seed(water)
 	for frame in 30:
 		RenderingServer.call_on_render_thread(_solver.step_render.bind(
-			1.0 / 30.0, float(frame + 1) / 30.0, Vector2(0.5, 0.0),
-			8.0, 0.5, PackedVector4Array()))
+			1.0 / 30.0, float(frame + 1) / 30.0, PackedVector4Array()))
 		await RenderingServer.frame_post_draw
 	var foam := await _foam()
 	var maximum := 0.0
@@ -152,6 +146,7 @@ func _runup_and_rock() -> void:
 	await _seed(_initial_water(bed, true))
 	await _advance(3.0, 30)
 	var surface := await _surface()
+	var state := await _state()
 	var foam := await _foam()
 	var inland_depth := 0.0
 	var rock_depth := 0.0
@@ -165,7 +160,7 @@ func _runup_and_rock() -> void:
 				inland_depth = maxf(inland_depth, surface[i * 4 + 3])
 				wetness = maxf(wetness, foam[i * 4 + 3])
 			if bed[i] > 5.0:
-				rock_depth = maxf(rock_depth, surface[i * 4 + 3])
+				rock_depth = maxf(rock_depth, state[i * 4])
 			moving_foam = maxf(moving_foam, maxf(foam[i * 4], foam[i * 4 + 1]))
 	_check(inland_depth > 0.01 and wetness > 0.2,
 		"traveling pulse did not run up the positive sand bed (depth %.6f, wetness %.6f)" % [inland_depth, wetness])
@@ -214,68 +209,6 @@ func _render_rate_parity() -> void:
 	print("OCEAN SHORE render-rate max-difference=%.9f" % maximum)
 
 
-func _boundary_velocity() -> void:
-	var bed := PackedFloat32Array()
-	bed.resize(N * N)
-	bed.fill(-4.0)
-	await _reset_bed(bed)
-	var mode := 8
-	var wave := PackedFloat32Array()
-	wave.resize(N * N * 4)
-	var positive := ((N / 2) * N + N / 2 + mode) * 4
-	var negative := ((N / 2) * N + N / 2 - mode) * 4
-	wave[positive] = 0.1
-	wave[negative + 2] = 0.1
-	var bytes := wave.to_byte_array()
-	RenderingServer.call_on_render_thread(func():
-		_rd.texture_update(_spectrum, 0, bytes)
-		_solver.step_render(1.0 / 30.0, 1.0 / 30.0, Vector2.ZERO, 1.0, 0.5, PackedVector4Array())
-	)
-	await RenderingServer.frame_post_draw
-	var boundary_n := ShoreSolver.BOUNDARY_SIZE
-	var boundary_data: PackedByteArray = await TextureReadback.new().read_layer(_solver._boundary_rid, 0, boundary_n * boundary_n * 16)
-	var boundary := boundary_data.to_float32_array()
-	var height_max := 0.0
-	var speed_max := 0.0
-	for i in boundary_n * boundary_n:
-		height_max = maxf(height_max, absf(boundary[i * 4]))
-		speed_max = maxf(speed_max, absf(boundary[i * 4 + 2]))
-	var k := TAU * float(mode) / TILES[0]
-	var expected := sqrt(ShoreSolver.GRAVITY * k * tanh(k * 4.0)) / (k * 4.0)
-	_check(height_max > 0.15 and absf(speed_max / height_max - expected) < 0.001,
-		"FFT boundary velocity does not use omega/(k*d) paired modes")
-	print("OCEAN SHORE boundary speed/height=%.6f expected=%.6f" % [speed_max / maxf(height_max, 0.000001), expected])
-
-
-func _backlog_retention() -> void:
-	var bed := PackedFloat32Array()
-	bed.resize(N * N)
-	bed.fill(-4.0)
-	await _reset_bed(bed)
-	RenderingServer.call_on_render_thread(_solver.step_render.bind(1.0, 1.0,
-		Vector2.ZERO, 1.0, 0.5, PackedVector4Array()))
-	await RenderingServer.frame_post_draw
-	var before := {"control": PackedByteArray()}
-	RenderingServer.call_on_render_thread(func(): before.control = _rd.buffer_get_data(_solver._buffers.control))
-	await RenderingServer.frame_post_draw
-	var initial: PackedByteArray = before.control
-	var accounted := initial.decode_float(0) + initial.decode_float(4) + initial.decode_float(8)
-	_check(initial.decode_float(8) > 0.1 and absf(accounted - 1.0) < 0.00001,
-		"24-substep cap discarded elapsed shoreline time")
-	for frame in 10:
-		RenderingServer.call_on_render_thread(_solver.step_render.bind(0.0, 1.0,
-			Vector2.ZERO, 1.0, 0.5, PackedVector4Array()))
-		await RenderingServer.frame_post_draw
-	var after := {"control": PackedByteArray()}
-	RenderingServer.call_on_render_thread(func(): after.control = _rd.buffer_get_data(_solver._buffers.control))
-	await RenderingServer.frame_post_draw
-	var drained: PackedByteArray = after.control
-	_check(absf(drained.decode_float(0) - 1.0) < 0.00001
-		and drained.decode_u32(24) == 30 and drained.decode_float(8) < 0.00001,
-		"retained GPU backlog did not finish its 30 macro steps")
-	print("OCEAN SHORE backlog accounted=%.6f drained-time=%.6f macros=%d" % [accounted, drained.decode_float(0), drained.decode_u32(24)])
-
-
 func _wave_propagation() -> void:
 	var bed := PackedFloat32Array()
 	bed.resize(N * N)
@@ -307,52 +240,19 @@ func _wave_propagation() -> void:
 	print("OCEAN SHORE propagation wavelength=37m distance=50m amplitude-retained=%.6f" % retained)
 
 
-func _open_water_budget() -> void:
-	var bed := PackedFloat32Array()
-	bed.resize(N * N)
-	bed.fill(-4.0)
-	await _reset_bed(bed)
-	var initial_volume := _mass_surface(await _surface())
-	await _advance(1.0, 30)
-	var result := {"state": PackedByteArray(), "balance": PackedByteArray()}
-	RenderingServer.call_on_render_thread(func():
-		var control := _rd.buffer_get_data(_solver._buffers.control)
-		var index := control.decode_u32(16)
-		result.state = _rd.buffer_get_data(_solver._buffers.state, index * N * N * 16, N * N * 16)
-		result.balance = _rd.buffer_get_data(_solver._buffers.balance)
-	)
-	await RenderingServer.frame_post_draw
-	var state: PackedFloat32Array = result.state.to_float32_array()
-	var balance: PackedFloat32Array = result.balance.to_float32_array()
-	var boundary_volume := 0.0
-	var sponge_volume := 0.0
-	var clipping_volume := 0.0
-	for i in N * N:
-		boundary_volume += balance[i * 4]
-		sponge_volume += balance[i * 4 + 1]
-		clipping_volume += balance[i * 4 + 2]
-	var volume := _mass(state)
-	var error := absf(volume - initial_volume - boundary_volume - sponge_volume - clipping_volume)
-	_check(absf(boundary_volume) + absf(sponge_volume) > 1.0,
-		"open water budget did not exercise boundary or sponge exchange")
-	_check(error / initial_volume < 0.00001 and clipping_volume < 0.001,
-		"open water budget does not equal conservative boundary+sponge flux (error %.6f)" % error)
-	print("OCEAN SHORE open-budget boundary=%.6f sponge=%.6f clipping=%.9f error=%.6f" % [boundary_volume, sponge_volume, clipping_volume, error])
-
-
 func _tier_sizing() -> void:
 	for tier in 4:
-		var size: int = ShoreSolver.GRID_SIZES[tier]
+		var size: int = GRID_SIZES[tier]
 		var bed := PackedFloat32Array()
 		bed.resize(size * size)
 		bed.fill(-4.0)
 		var result := {"ok": false, "stable": false, "width": 0}
 		RenderingServer.call_on_render_thread(func():
-			result.ok = _solver.init_render(_spectrum, N, TILES, tier, bed)
+			result.ok = _solver.init_render(tier, bed)
 			var surface := _solver.get_texture_rid()
 			var foam := _solver.get_foam_texture_rid()
 			var derivative := _solver.get_derivative_texture_rid()
-			_solver.step_render(1.0 / 30.0, 1.0 / 30.0, Vector2.ZERO, 1.0, 0.5, PackedVector4Array())
+			_solver.step_render(1.0 / 30.0, 1.0 / 30.0, PackedVector4Array())
 			result.stable = surface == _solver.get_texture_rid() \
 				and foam == _solver.get_foam_texture_rid() and derivative == _solver.get_derivative_texture_rid()
 			result.width = _rd.texture_get_format(surface).width
@@ -361,24 +261,6 @@ func _tier_sizing() -> void:
 		_check(result.ok and result.stable and result.width == size,
 			"tier %d did not produce stable %d-square shore maps" % [tier, size])
 		print("OCEAN SHORE tier=%d grid=%d stable=%s" % [tier, result.width, result.stable])
-
-
-func _forced_render_rate_parity() -> void:
-	var bed := PackedFloat32Array()
-	bed.resize(N * N)
-	bed.fill(-4.0)
-	var outputs: Array[PackedFloat32Array] = []
-	for fps: int in [30, 60, 120]:
-		await _reset_bed(bed)
-		await _advance(1.0, fps)
-		outputs.append(await _surface())
-	var maximum := 0.0
-	for rate in [1, 2]:
-		for i in outputs[0].size():
-			maximum = maxf(maximum, absf(outputs[0][i] - outputs[rate][i]))
-	_check(maximum < 0.00001,
-		"FFT-forced shoreline changed at 30/60/120 Hz (max %.9f)" % maximum)
-	print("OCEAN SHORE forced-render-rate max-difference=%.9f" % maximum)
 
 
 func _closed_bed(rock: bool) -> PackedFloat32Array:
@@ -415,7 +297,7 @@ func _reset_bed(bed: PackedFloat32Array, closed: bool = false) -> void:
 	RenderingServer.call_on_render_thread(func():
 		_solver.config.open_boundaries_enabled = not closed
 		_solver.set_bathymetry(bed)
-		_solver.step_render(0.0, 0.0, Vector2.ZERO, 1.0, 0.5, PackedVector4Array())
+		_solver.step_render(0.0, 0.0, PackedVector4Array())
 	)
 	await RenderingServer.frame_post_draw
 
@@ -427,7 +309,7 @@ func _seed(data: PackedFloat32Array) -> void:
 	RenderingServer.call_on_render_thread(func():
 		for name in ["state", "completed_state"]:
 			_rd.buffer_update(_solver._buffers[name], 0, doubled.size(), doubled)
-		_solver.step_render(0.0, 0.0, Vector2.ZERO, 1.0, 0.5, PackedVector4Array())
+		_solver.step_render(0.0, 0.0, PackedVector4Array())
 	)
 	await RenderingServer.frame_post_draw
 
@@ -437,8 +319,7 @@ func _advance(duration: float, fps: int, first_impulse := PackedVector4Array()) 
 	var dt := 1.0 / float(fps)
 	for frame in frames:
 		var impulses := first_impulse if frame == 0 else PackedVector4Array()
-		RenderingServer.call_on_render_thread(_solver.step_render.bind(dt, float(frame + 1) * dt,
-			Vector2.ZERO, 1.0, 0.5, impulses))
+		RenderingServer.call_on_render_thread(_solver.step_render.bind(dt, float(frame + 1) * dt, impulses))
 		# Steps carry their own dt, so several share one rendered frame.
 		if frame % STEPS_PER_FRAME == STEPS_PER_FRAME - 1 or frame == frames - 1:
 			await RenderingServer.frame_post_draw
@@ -448,6 +329,16 @@ func _surface() -> PackedFloat32Array:
 	var bytes: PackedByteArray = await TextureReadback.new().read_layer(_solver.get_texture_rid(), 0, N * N * 16)
 	_check(bytes.size() == N * N * 16, "shore surface readback failed")
 	return bytes.to_float32_array()
+
+
+## What is simulated, before the display carries the water level into the rocks: (depth, flow x, flow z).
+func _state() -> PackedFloat32Array:
+	var result := {}
+	RenderingServer.call_on_render_thread(func():
+		var front := _rd.buffer_get_data(_solver._buffers.control).decode_u32(16)
+		result.state = _rd.buffer_get_data(_solver._buffers.state, front * N * N * 16, N * N * 16))
+	await RenderingServer.frame_post_draw
+	return result.state.to_float32_array()
 
 
 func _foam() -> PackedFloat32Array:
@@ -460,13 +351,6 @@ func _mass(data: PackedFloat32Array) -> float:
 	var mass := 0.0
 	for i in range(0, data.size(), 4):
 		mass += data[i]
-	return mass * pow(DOMAIN / float(N), 2.0)
-
-
-func _mass_surface(data: PackedFloat32Array) -> float:
-	var mass := 0.0
-	for i in range(0, data.size(), 4):
-		mass += data[i + 3]
 	return mass * pow(DOMAIN / float(N), 2.0)
 
 

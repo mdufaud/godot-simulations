@@ -310,47 +310,18 @@ func _coast_metrics(generation: int) -> Dictionary:
 	if not finite:
 		_fail("non-finite shore field", generation)
 		return {}
-	var progress := {"control": PackedByteArray(), "disp_diagnostic": PackedByteArray()}
+	var progress := {"control": PackedByteArray()}
 	RenderingServer.call_on_render_thread(func():
 		if _current(generation) and _solver.shore_solver.enabled:
 			var shore: OceanShoreSolver = _solver.shore_solver
-			progress.control = shore._rd.buffer_get_data(shore._buffers.control, 0, 96)
-			if shore._buffers.has("disp_diagnostic"):
-				progress.disp_diagnostic = shore._rd.buffer_get_data(shore._buffers.disp_diagnostic)
+			progress.control = shore._rd.buffer_get_data(shore._buffers.control)
 	)
 	await RenderingServer.frame_post_draw
 	if not _current(generation):
 		return {}
 	var control: PackedByteArray = progress.control
-	var diagnostic: PackedFloat32Array = progress.disp_diagnostic.to_float32_array()
-	# The simulated surface runs no dispersive solve.
-	var dispersive := not config.sim_surface_enabled
-	if dispersive and diagnostic.size() != grid * grid * 4:
-		_fail("incomplete shore dispersion diagnostic readback", generation)
-		return {}
-	var max_dominance_ratio := 0.0
-	var dominance_ratio_rows := 0
-	var worst_residual := -INF
-	var worst_residual_cell := {}
-	for cell_z in grid if dispersive else 0:
-		var row_exceeds_ratio := false
-		for cell_x in grid:
-			var i := cell_z * grid + cell_x
-			var offset := i * 4
-			var error := diagnostic[offset]
-			var dominance_ratio := diagnostic[offset + 3]
-			row_exceeds_ratio = row_exceeds_ratio or dominance_ratio >= 1.0
-			max_dominance_ratio = maxf(max_dominance_ratio, dominance_ratio)
-			if error > worst_residual:
-				worst_residual = error
-				worst_residual_cell = {"world_x_m": (float(cell_x) + 0.5) * config.domain_m / grid - config.domain_m * 0.5,
-					"world_z_m": (float(cell_z) + 0.5) * config.domain_m / grid - config.domain_m * 0.5,
-					"error": error, "coefficient_depth_m": diagnostic[offset + 1],
-					"physical_bed_gradient": diagnostic[offset + 2], "dominance_ratio": dominance_ratio}
-		if row_exceeds_ratio:
-			dominance_ratio_rows += 1
 	return {"enabled": true, "grid": grid,
-		"propagation_method": "dispersive_boussinesq",
+		"propagation_method": "shallow_water",
 		"crest_method": "drawn_profile",
 		"foam_transport_method": "shallow_water_tracer",
 		"cell_m": config.domain_m / float(grid),
@@ -358,27 +329,11 @@ func _coast_metrics(generation: int) -> Dictionary:
 		"requested_height_gain": _solver.height_gain,
 		"applied_height_gain": _solver.effective_height_gain(),
 		"animated_crest_gpu_ms": null,
-		"breaking_dissipation": {"enabled": config.eddy_coefficient > 0.0,
-			"eddy_coefficient": config.eddy_coefficient,
-			"splitting": "rk_stages",
-			"gpu_ms": _solver.get_timings().get("coast_viscosity", null)},
 		"surface_query_method": "drawn_waves_and_heightfield",
-		"physical_time_s": control.decode_float(0) if control.size() == 96 else null,
-		"revision": control.decode_u32(24) if control.size() == 96 else null,
-		"backlog_s": control.decode_float(4) + control.decode_float(8) if control.size() == 96 else null,
-		"signal_m_s": control.decode_float(52) if control.size() == 96 else null,
-		"dispersion": {"enabled": true, "maximum_iterations": config.dispersive_iterations,
-			"last_substep_total_iterations": (control.decode_u32(28) >> 8) if control.size() == 96 else null,
-			"last_substep_residual": control.decode_float(92) if control.size() == 96 else null,
-			"converged": control.decode_float(92) <= config.dispersive_tolerance if control.size() == 96 else null,
-			"residual_tolerance": config.dispersive_tolerance,
-			"relative_depth_transition": config.dispersive_relative_depth,
-			"boundary_max_kh": TAU * config.boundary_depth_m / config.minimum_wavelength_m,
-			"boundary_within_reference_range": TAU * config.boundary_depth_m / config.minimum_wavelength_m <= config.DISPERSIVE_VALID_KH_MAX,
-			"reference_kh_limit": config.DISPERSIVE_VALID_KH_MAX,
-			"worst_residual_cell": worst_residual_cell,
-			"max_dominance_ratio": max_dominance_ratio,
-			"dominance_ratio_ge_1_rows": dominance_ratio_rows} if dispersive else {"enabled": false},
+		"physical_time_s": control.decode_float(0) if control.size() == OceanShoreSolver.CONTROL_BYTES else null,
+		"revision": control.decode_u32(24) if control.size() == OceanShoreSolver.CONTROL_BYTES else null,
+		"backlog_s": control.decode_float(4) + control.decode_float(8) if control.size() == OceanShoreSolver.CONTROL_BYTES else null,
+		"signal_m_s": control.decode_float(36) if control.size() == OceanShoreSolver.CONTROL_BYTES else null,
 		"max_flow_speed_m_s": max_speed, "max_depth_m": max_depth,
 		"max_eta_m": max_eta if wet > 0 else null,
 		"max_eta_depth_m": surface_values[(max_eta_cell.y * grid + max_eta_cell.x) * 4 + 3] if wet > 0 else null,
@@ -389,8 +344,6 @@ func _coast_metrics(generation: int) -> Dictionary:
 			((max_height_jump_cell.y + 0.5) / grid - 0.5) * config.domain_m],
 		"vram_bytes": _solver.shore_solver.estimate_vram_bytes(),
 		"gpu_ms": _solver.get_timings().get("coast", null),
-		"coupling_gpu_ms": _solver.get_timings().coast_boundary + _solver.get_timings().coast_output
-			if _solver.get_timings().has("coast_boundary") and _solver.get_timings().has("coast_output") else null,
 		"volume_3d": {"enabled": false, "gpu_ms": null},
 		"wet_fraction": float(wet) / float(grid * grid),
 		"dry_fraction": float(dry) / float(grid * grid),

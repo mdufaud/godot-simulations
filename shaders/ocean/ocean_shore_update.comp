@@ -1,13 +1,11 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-
 // Seconds between two fresh starts of a drift phase; the other one starts half way, as in Swash (Zicore,
 // MIT): a pattern is never carried for long enough to be drawn out.
 const float SHORE_DRIFT_PERIOD_S = 2.4;
 // A raft of foam follows the water a little late.
 const float SHORE_RAFT_FOLLOW = 0.8;
 
-#if SHORE_SIM_SURFACE
 // Speed at which the white of a front gains its sides, over that of a long wave here.
 const float SHORE_WHITE_ASIDE = 0.7;
 
@@ -25,7 +23,6 @@ float white_cover(float rise, float step_m, float white) {
     return smoothstep(mix(0.35, 0.06, white), mix(0.68, 0.2, white), rise)
         * smoothstep(mix(0.1, 0.02, white), mix(0.3, 0.06, white), step_m);
 }
-#endif
 
 // Both phases one step later: carried with the water, slipping where they are drawn out.
 vec4 carried_on(ivec2 p, vec4 q, float dt) {
@@ -82,9 +79,6 @@ void main() {
     vec3 next = q.xyz - dt / params.domain.y * (east.flow - west.flow + north.flow - south.flow);
     float clipping = max(-next.x, 0.0) * params.domain.y * params.domain.y;
     next.x = max(next.x, 0.0);
-#if !SHORE_SIM_SURFACE
-    accel[i].xy = (next.yz - q.yz) / dt;
-#endif
     vec2 tracer = max(f.xy - dt / params.domain.y * (east.tracer - west.tracer + north.tracer - south.tracer), vec2(0.0));
     vec2 world = world_position(p);
     float boundary_volume = 0.0;
@@ -93,7 +87,7 @@ void main() {
     if (p.y == 0) boundary_volume += dt * params.domain.y * south.flow.x;
     if (p.y == params.sizes.x - 1) boundary_volume -= dt * params.domain.y * north.flow.x;
     balance[i] += 0.5 * vec4(boundary_volume, 0.0, clipping, 0.0);
-    if (params.misc.z == 0) {
+    if (params.misc.y == 0) {
         water[target] = vec4(next, 0.0);
         foam[target] = vec4(tracer, f.zw);
         drift[target] = read_drift(p);
@@ -105,23 +99,22 @@ void main() {
     f = original_f;
     if (next.x > params.domain.w) {
         for (uint force = 0u; force < control.counts.x; ++force) {
-            vec4 event = events[uint(params.misc.w) + force];
+            vec4 event = events[uint(params.sizes.w) + force];
             vec2 offset = world - event.xy;
             float radius = max(1.5, params.domain.y * 1.5);
             float kernel = exp(-dot(offset, offset) / (radius * radius)) / (PI * radius * radius);
-            next.yz += event.zw * (kernel / params.physical.w);
+            next.yz += event.zw * (kernel / WATER_DENSITY);
         }
-        for (int force = 0; force < params.sizes.w; ++force) {
+        for (int force = 0; force < params.sizes.z; ++force) {
             vec4 support = pressures[force];
             vec2 offset = world - support.xy;
             float radius2 = support.w * support.w;
             float pressure = support.z * exp(-dot(offset, offset) / radius2) / (PI * radius2);
-            next.yz += dt * next.x * 2.0 * pressure / (params.physical.w * radius2) * offset;
+            next.yz += dt * next.x * 2.0 * pressure / (WATER_DENSITY * radius2) * offset;
         }
         float drag = SHORE_DRAG * length(next.yz) / max(next.x * next.x, params.domain.w * params.domain.w);
         next.yz /= 1.0 + dt * drag;
     } else next.yz = vec2(0.0);
-#if SHORE_SIM_SURFACE
     // Sand drinks the thin swash film above mean sea level.
     if (bed[i] > 0.0 && next.x > 0.0 && next.x < SHORE_INFILTRATION_FILM_M) {
         float kept = max(next.x - SHORE_INFILTRATION_M_S * dt, 0.0);
@@ -130,9 +123,7 @@ void main() {
         tracer *= kept / next.x;
         next.x = kept;
     }
-#endif
     vec2 v = next.x > params.domain.w ? next.yz / next.x : vec2(0.0);
-#if SHORE_SIM_SURFACE
     // Breaking front: the surface rises fast (Kennedy criterion) across a real height jump.
     float eta_here = next.x + bed[i];
     vec4 qe2 = read_water(p + ivec2(2, 0));
@@ -206,56 +197,6 @@ void main() {
         age_class = 0.0;
     }
     tracer = vec2(cover, cover * age_class) * next.x;
-#else
-    vec4 qe = read_water(p + ivec2(1, 0));
-    vec4 qw = read_water(p - ivec2(1, 0));
-    vec4 qn = read_water(p + ivec2(0, 1));
-    vec4 qs = read_water(p - ivec2(0, 1));
-    vec2 ve = velocity(qe);
-    vec2 vw = velocity(qw);
-    vec2 vn = velocity(qn);
-    vec2 vs = velocity(qs);
-    float compression = max(-(ve.x - vw.x + vn.y - vs.y) / (2.0 * params.domain.y) - 0.18, 0.0);
-    float incoming_mass = max(west.flow.x, 0.0) + max(-east.flow.x, 0.0)
-        + max(south.flow.x, 0.0) + max(-north.flow.x, 0.0);
-    float moving = smoothstep(0.12, 0.5, length(v));
-    bool dry_neighbor = min(min(qe.x, qw.x), min(qn.x, qs.x)) <= params.domain.w * 4.0;
-    float advancing = dry_neighbor && next.x > q.x ? 1.0 : 0.0;
-    float front = advancing * (1.0 - smoothstep(0.02, 0.35, next.x))
-        * incoming_mass / max(next.x * params.domain.y, 0.01);
-    float shallow = 1.0 - smoothstep(0.4, 2.0, next.x);
-    float steepness = length(vec2(slopes[i].x, slopes[int(pixel_count()) + i].x)) / params.domain.y;
-    float shear_squared = (dot(ve - vw, ve - vw) + dot(vn - vs, vn - vs))
-        / (4.0 * params.domain.y * params.domain.y);
-    float dissipation = brk[i].x * SHORE_EDDY * sqrt(next.x / params.domain.z) * shear_squared;
-    float steep_activity = 1.0;
-    float local_source = min((compression * max(shallow, dry_neighbor ? 1.0 : 0.0) + front
-        + dissipation) * moving, 10.0)
-        + 0.4 * smoothstep(0.30, 0.55, steepness) * steep_activity;
-    float source = max(brk[i].w, local_source) * params.step.z * 7.5;
-    vec2 previous = foam_density(tracer / max(next.x, 1.0e-8));
-    float active_rate = max(params.step.w * 2.0, 1.15 * max(0.5, 10.0 - params.step.z));
-    float equilibrium = source / active_rate;
-    float active_duration = dt;
-    if (equilibrium > 1.0) {
-        active_duration = clamp(-log(max((equilibrium - 1.0) / max(equilibrium - previous.x, 1e-8), 1e-8))
-            / active_rate, 0.0, dt);
-    }
-    float fresh = clamp(previous.x * exp(-active_rate * dt)
-        + equilibrium * (1.0 - exp(-active_rate * dt)), 0.0, 1.0);
-    float residual_decay = exp(-params.step.w * active_duration);
-    float difference = active_rate - params.step.w;
-    float transfer = abs(difference) < 1e-5
-        ? residual_decay * active_duration
-        : (residual_decay - exp(-active_rate * active_duration)) / difference;
-    float persistent = previous.y * residual_decay
-        + 0.35 * equilibrium * (1.0 - residual_decay)
-        + params.step.w * 0.35 * (previous.x - equilibrium) * transfer;
-    float capped_decay = exp(-params.step.w * (dt - active_duration));
-    persistent = persistent * capped_decay + 0.35 * (1.0 - capped_decay);
-    tracer = next.x * foam_coverage(vec2(fresh, persistent));
-    tracer = clamp(tracer, vec2(0.0), vec2(next.x));
-#endif
     float slope = length(vec2(read_bed(p + ivec2(1, 0)) - read_bed(p - ivec2(1, 0)),
         read_bed(p + ivec2(0, 1)) - read_bed(p - ivec2(0, 1)))) / (2.0 * params.domain.y);
     float sand = bed[i] >= -0.4 && slope < 0.75 ? 1.0 : 0.0;
@@ -269,10 +210,8 @@ void main() {
         deposit += (1.0 - deposit) * clamp(coverage * receding, 0.0, 1.0);
         if (next.x <= params.domain.w && q.x > params.domain.w) deposit = max(deposit, min(coverage, 1.0));
     }
-#if SHORE_SIM_SURFACE
     // Every cell, sand or rock: the readers tell them apart by material.
     wetness = next.x > params.domain.w ? 1.0 : f.w * exp(-dt / SHORE_SAND_DRYING_S);
-#endif
     if (next.x <= params.domain.w) {
         next.yz = vec2(0.0);
         tracer = vec2(0.0);

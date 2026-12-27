@@ -296,7 +296,6 @@ func _process(delta: float) -> void:
 	surface_mat.set_shader_parameter("sim_time", _sim_time)
 	surface_mat.set_shader_parameter("foam_feedback_enabled",
 		solver.foam_feedback_enabled and solver.foam_amount > 0.0)
-	solver.shore_solver.significant_height_m = solver.dominant_wave().significant_height_m
 
 	_ride_water(simulation_delta * step_scale)
 	var cam := get_viewport().get_camera_3d()
@@ -903,9 +902,6 @@ func _show_coast() -> void:
 	_leave_scene()
 	coast.swap()
 	solver.shore_enabled = true
-	if not solver.shore_solver.config.sim_surface_enabled:
-		solver.shore_solver.config = OceanCoastalConfig.new()
-		solver.shore_solver.config.use_sim_surface()
 	solver.shore_solver.drawn = coast.drawn
 	solver.shore_solver.set_far_bed(coast.far_bed, OceanCoastStage.FAR_BED_DOMAIN_M)
 	_enter_scene()
@@ -920,7 +916,6 @@ func _show_open_ocean() -> void:
 	solver.wind_direction = _open_sea_wind_rad
 	_menu_builder.sync_wind_direction(_open_sea_wind_rad)
 	solver.shore_solver.drawn = null
-	solver.shore_solver.config = OceanCoastalConfig.new()
 	solver.shore_solver.bare_land = PackedFloat32Array()
 	solver.shore_bathymetry = PackedFloat32Array()
 	_enter_scene()

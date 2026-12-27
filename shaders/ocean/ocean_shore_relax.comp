@@ -5,16 +5,15 @@ void main() {
     uint i = uint(cell_index(p));
     uint target = (1u - control.flags.x) * pixel_count() + i;
     vec4 result = water[target];
-#if SHORE_SIM_SURFACE
     vec2 world = world_position(p);
     float mask = sea_weight(world, bed[i]);
-    float weight = params.misc.z == 0 ? 1.0 : 0.5;
+    float weight = params.misc.y == 0 ? 1.0 : 0.5;
     // The rate diverges towards mask 1: the forced ring holds the target exactly.
-    float blend = params.boundary.x > 0.5 ? min(weight * SHORE_RELAXATION_RATE_HZ * mask * mask
+    float blend = params.misc.z != 0 ? min(weight * SHORE_RELAXATION_RATE_HZ * mask * mask
         / max(1.0 - mask, 1.0e-4) * control.clock.w, 1.0) : 0.0;
-    if (params.boundary.x > 0.5 && mask > 0.999) blend = 1.0;
+    if (params.misc.z != 0 && mask > 0.999) blend = 1.0;
     float before = result.x;
-    bool completes = params.misc.z != 0 && control.counts.z != 0u;
+    bool completes = params.misc.y != 0 && control.counts.z != 0u;
     // The long wave the display removes: the target of this very state.
     vec3 incoming = blend > 0.0 || completes ? offshore(world, bed[i]) : vec3(0.0);
     if (blend > 0.0) {
@@ -44,7 +43,7 @@ void main() {
             foam[target].xy = vec2(cover, cover * age) * result.x;
         }
     }
-    float budget_weight = params.misc.z == 0 ? 0.5 : 1.0;
+    float budget_weight = params.misc.y == 0 ? 0.5 : 1.0;
     balance[i].y += budget_weight * (result.x - before) * params.domain.y * params.domain.y;
     water[target] = result;
     if (completes) {
@@ -52,5 +51,4 @@ void main() {
         completed_foam[pixel_count() + i] = foam[target];
         completed_drift[pixel_count() + i] = drift[target];
     }
-#endif
 }

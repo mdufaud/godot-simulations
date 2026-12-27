@@ -189,7 +189,7 @@ var _foam_sampler := RID()
 var contact_mask := RID()
 var contact_window := Vector4.ZERO
 var _coast_settled := true
-## water_sim() as the resources were built.
+## shore_enabled as the resources were built.
 var _coast_water := false
 var _foam_near_idle := false
 var _coast_time_s := -INF
@@ -274,10 +274,6 @@ func estimate_vram_bytes() -> int:
 
 
 ## The coast water is simulated: every reader goes through ocean_water.gdshaderinc.
-func water_sim() -> bool:
-	return shore_enabled and shore_solver.config.sim_surface_enabled
-
-
 ## Bindings of ocean_water_bindings.comp. Render thread, after init_render.
 func water_uniforms() -> Array[RDUniform]:
 	var uniforms: Array[RDUniform] = []
@@ -301,9 +297,9 @@ func water_uniforms() -> Array[RDUniform]:
 	return uniforms
 
 
-## Source a compute reader prepends; empty unless water_sim().
+## Source a compute reader prepends; empty unless shore_enabled.
 func water_source() -> String:
-	if not water_sim():
+	if not shore_enabled:
 		return ""
 	return FileAccess.get_file_as_string(SHADER_DIR + "ocean_water.gdshaderinc") \
 		+ FileAccess.get_file_as_string(SHADER_DIR + "ocean_water_bindings.comp") \
@@ -391,7 +387,7 @@ func set_foam_distance(distance: float) -> void:
 func mark_spectrum_dirty() -> void:
 	local_solver.request_reset()
 	# The drawn waves that force a simulated coast do not read the spectrum.
-	if not water_sim():
+	if not shore_enabled:
 		shore_solver.reset()
 	_spectral_mutex.lock()
 	_spectral_references = SpectrumMetrics.compute(self)
@@ -501,15 +497,12 @@ func init_render() -> void:
 		free_render()
 		return
 	if shore_enabled:
-		shore_solver.source_depth_m = OceanShoreSolver.RING_DEPTH_M
-		shore_solver.spectrum_depth_m = water_depth
-		if not shore_solver.init_render(_spectrum_tex, map_size, tile_lengths,
-				quality_tier, shore_bathymetry, _derivative_tex):
+		if not shore_solver.init_render(quality_tier, shore_bathymetry):
 			free_render()
 			return
 
-	var water_define := "#define OCEAN_WATER_SIM\n" if water_sim() else ""
-	if water_sim():
+	var water_define := "#define OCEAN_WATER_SIM\n" if shore_enabled else ""
+	if shore_enabled:
 		var clamp_state := RDSamplerState.new()
 		clamp_state.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
 		clamp_state.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
@@ -562,7 +555,7 @@ func init_render() -> void:
 				previous_view = view
 	_foam_near_read_index = 0
 	_foam_near_dt = 0.0
-	_coast_water = water_sim()
+	_coast_water = shore_enabled
 	_foam_near_idle = false
 	_coast_settled = not _coast_water
 	_coast_time_s = -INF
@@ -583,7 +576,7 @@ func init_render() -> void:
 		_sampled_texture_uniform(4, velocity_solver.get_texture_rid()),
 		_sampled_texture_uniform(6, local_solver.get_wake_texture_rid()),
 	]
-	if water_sim():
+	if shore_enabled:
 		query_uniforms.append_array(water_uniforms())
 	_uniform_sets["query"] = _rd.uniform_set_create(
 		query_uniforms, _shaders["query"], 0)
@@ -612,10 +605,8 @@ func coast_settling() -> bool:
 
 
 func _step_coast_render(delta: float, impulses: PackedVector4Array, pressures: PackedVector4Array) -> void:
-	var foam := foam_amount if foam_feedback_enabled else 0.0
-	var foam_decay := 0.693 / maxf(foam_persistence, 0.05)
 	if _coast_settled:
-		shore_solver.step_render(delta, _render_time, current_velocity_m_s, foam, foam_decay, impulses, pressures)
+		shore_solver.step_render(delta, _render_time, impulses, pressures)
 		return
 	# The coast keeps its own clock: it has to end on the very time of the display.
 	_coast_time_s = maxf(_coast_time_s, _render_time - COAST_SETTLE_S)
@@ -624,8 +615,7 @@ func _step_coast_render(delta: float, impulses: PackedVector4Array, pressures: P
 		var step_s := minf(_render_time - _coast_time_s, COAST_SETTLE_STEP_S)
 		_coast_time_s += step_s
 		_coast_settled = _render_time - _coast_time_s < 1.0e-4
-		shore_solver.step_render(step_s, _coast_time_s, current_velocity_m_s,
-			foam, foam_decay, PackedVector4Array())
+		shore_solver.step_render(step_s, _coast_time_s, PackedVector4Array())
 		if _coast_settled:
 			break
 
@@ -722,12 +712,7 @@ func step_render(delta: float, step_time: float = -1.0, step_center: Vector2 = V
 		_wake_impulses.clear()
 		_wake_mutex.unlock()
 		if shore_enabled:
-			shore_solver.source_depth_m = OceanShoreSolver.RING_DEPTH_M
-			shore_solver.spectrum_depth_m = water_depth
-			shore_solver.whitecap_threshold = BREAKING_STRETCH_ONSET
 			shore_solver.profiling = profiling
-			var incident_angle := swell_direction_rad if _breaking_settings.w > 0.5 else wind_direction
-			shore_solver.incident_direction = Vector2(cos(incident_angle), sin(incident_angle))
 			_step_coast_render(delta, impulses, pressures)
 		else:
 			local_solver.step_render(delta, _render_time, _render_center,
@@ -737,7 +722,7 @@ func step_render(delta: float, step_time: float = -1.0, step_center: Vector2 = V
 	var solids := PackedFloat32Array([contact_window.x, contact_window.y, contact_window.z,
 		contact_window.w if contact_mask.is_valid() else 0.0]).to_byte_array()
 	_rd.buffer_update(_buffers["foam_solids"], 0, solids.size(), solids)
-	if water_sim():
+	if shore_enabled:
 		_write_water_params_render()
 	var near_idle := _coast_water and wind_speed <= OceanCoastalConfig.COAST_WHITECAP_WIND_ONSET_M_S
 	# Cleared on the way out, so the field starts clean when the wind comes back.

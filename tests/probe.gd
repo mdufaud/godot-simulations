@@ -10,7 +10,6 @@ extends "res://tests/test_case.gd"
 const TextureReadback := preload("res://scripts/core/texture_readback.gd")
 const GRASS_HEIGHTMAP := preload("res://resources/grass/grass_heightmap.tres")
 const OceanParameterProbe := preload("res://tests/ocean_parameter_probe.gd")
-const OceanCoastalProbe := preload("res://tests/ocean_coastal_probe.gd")
 const OceanBreakerProbe := preload("res://tests/ocean_breaker_probe.gd")
 const WaterfallField := preload("res://scripts/demos/river/river_waterfall_landscape.gd")
 const SlopeLandscape := preload("res://scripts/demos/river/river_slope_landscape.gd")
@@ -3291,55 +3290,6 @@ func _run_fluid_scene_retention() -> void:
 	demo.queue_free()
 	await process_frame
 	_finish("fluid_scene_retention")
-
-
-func _run_ocean_seam() -> void:
-	await _boot_frames(2)
-	await OceanCoastalProbe.run(self, _check, "seam")
-	_finish("ocean_seam")
-
-
-func _run_ocean_shore_dispersion() -> void:
-	await _boot_frames(2)
-	await OceanCoastalProbe.run(self, _check, "dispersion")
-	_finish("ocean_shore_dispersion")
-
-
-func _run_ocean_shore_dispersion_2d() -> void:
-	await _boot_frames(2)
-	await OceanCoastalProbe.run(self, _check, "dispersion_2d")
-	_finish("ocean_shore_dispersion_2d")
-
-
-func _run_ocean_shore_convergence() -> void:
-	await _boot_frames(2)
-	var anderson_depth := 3 if _extra.has("anderson_depth=3") else 0
-	await OceanCoastalProbe.run_dispersive_convergence(self, _check, anderson_depth)
-	_finish("ocean_shore_convergence")
-
-
-func _run_ocean_shore_volume() -> void:
-	await _boot_frames(2)
-	await OceanCoastalProbe.run(self, _check, "volume")
-	_finish("ocean_shore_volume")
-
-
-func _run_ocean_shore_foam() -> void:
-	await _boot_frames(2)
-	await OceanCoastalProbe.run(self, _check, "foam")
-	_finish("ocean_shore_foam")
-
-
-func _run_ocean_boundary_phase() -> void:
-	await _boot_frames(2)
-	await OceanCoastalProbe.run(self, _check, "boundary_phase")
-	_finish("ocean_boundary_phase")
-
-
-func _run_ocean_breaking_diffusion() -> void:
-	await _boot_frames(2)
-	await OceanCoastalProbe.run(self, _check, "breaking_diffusion")
-	_finish("ocean_breaking_diffusion")
 
 
 func _run_ocean_sph_breaker() -> void:

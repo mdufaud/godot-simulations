@@ -4,8 +4,8 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 const float SHORE_DRY_SINK_M = 0.02;
 
 float alpha() {
-    float unfinished = control.clock.y > 0.0 ? params.current.z - control.clock.y : 0.0;
-    return clamp((control.clock.z + unfinished) / params.current.z, 0.0, 1.0);
+    float unfinished = control.clock.y > 0.0 ? params.step.z - control.clock.y : 0.0;
+    return clamp((control.clock.z + unfinished) / params.step.z, 0.0, 1.0);
 }
 
 vec4 interpolated(ivec2 p) {
@@ -23,7 +23,6 @@ float wet_height(ivec2 p, float center) {
     return q.x > params.domain.w ? q.x + read_bed(p) : center;
 }
 
-#if SHORE_SIM_SURFACE
 // Slopes of a solid are read over the first of these, the water beside it at steps of the second.
 const float SHORE_SOLID_REACH_M = 1.6;
 const float SHORE_BESIDE_STEP_M = 1.2;
@@ -80,7 +79,9 @@ float shown_level(ivec2 p, float eta, float depth, inout float ground, inout flo
     return mix(eta, min(eta, around), solid);
 }
 
-void output_sim_surface(ivec2 p, uint i) {
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    uint i = uint(cell_index(p));
     vec4 q = interpolated(p);
     bool wet = q.x > params.domain.w;
     vec4 f = interpolated_foam(p);
@@ -117,49 +118,11 @@ void output_sim_surface(ivec2 p, uint i) {
     vec2 laid = wet ? clamp(f.xy / q.x, vec2(0.0), vec2(1.0)) * smoothstep(0.002, 0.012, q.x) : vec2(0.0);
     imageStore(drift_map, p, mix(completed_drift[i], completed_drift[pixel_count() + i], alpha()));
     float long_height = q.w;
-    float rate = wet ? (completed[pixel_count() + i].x - completed[i].x) / params.current.z : 0.0;
+    float rate = wet ? (completed[pixel_count() + i].x - completed[i].x) / params.step.z : 0.0;
     imageStore(surface_map, p, vec4(eta, velocity(q), depth));
     imageStore(derivative_map, p, vec4(gradient, rate, bed[i]));
     imageStore(foam_map, p, vec4(laid, f.zw));
     imageStore(breaker_map, p, vec4(sea_weight(world, ground), eta, long_height, ground));
     // water_cover of ocean_water.gdshaderinc.
     imageStore(cover_map, p, vec4(sea_weight(world, bed[i]), long_height, laid.x, wetness));
-}
-#endif
-
-void main() {
-    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-    uint i = uint(cell_index(p));
-#if SHORE_SIM_SURFACE
-    output_sim_surface(p, i);
-    return;
-#endif
-    vec4 q = interpolated(p);
-    float eta = q.x + bed[i];
-    vec4 f = mix(completed_foam[i], completed_foam[pixel_count() + i], alpha());
-    vec2 v = velocity(q);
-    vec2 gradient = vec2(0.0);
-    float eta_t = 0.0;
-    if (q.x > params.domain.w) {
-        gradient = vec2(wet_height(p + ivec2(1, 0), eta) - wet_height(p - ivec2(1, 0), eta),
-            wet_height(p + ivec2(0, 1), eta) - wet_height(p - ivec2(0, 1), eta)) / (2.0 * params.domain.y);
-        eta_t = (completed[pixel_count() + i].x - completed[i].x) / params.current.z;
-    } else {
-        float wet_sum = 0.0;
-        float wet_count = 0.0;
-        const ivec2 neighbors[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
-        for (int side = 0; side < 4; ++side) {
-            ivec2 neighbor = p + neighbors[side];
-            vec4 nq = interpolated(neighbor);
-            if (nq.x > params.domain.w) {
-                wet_sum += nq.x + read_bed(neighbor);
-                wet_count += 1.0;
-            }
-        }
-        eta = wet_count > 0.0 ? wet_sum / wet_count : 0.0;
-    }
-    vec2 coverage = q.x > params.domain.w ? clamp(f.xy / q.x, vec2(0.0), vec2(1.0)) : vec2(0.0);
-    imageStore(surface_map, p, vec4(eta, v, q.x));
-    imageStore(derivative_map, p, vec4(gradient, eta_t, bed[i]));
-    imageStore(foam_map, p, vec4(coverage, f.zw));
 }

@@ -46,9 +46,6 @@ func _check_injected_headers() -> void:
 	var velocity := OceanVelocitySolver.shader_header()
 	_check(velocity.contains("#define NUM_SPECTRA %du\n" % OceanVelocitySolver.NUM_SPECTRA),
 		"velocity header lacks NUM_SPECTRA %d" % OceanVelocitySolver.NUM_SPECTRA)
-	var shore := OceanShoreSolver.shader_header()
-	_check(shore.contains("#define NUM_SPECTRA %du\n" % OceanShoreSolver.NUM_SPECTRA),
-		"shore header lacks NUM_SPECTRA %d" % OceanShoreSolver.NUM_SPECTRA)
 	var local := OceanLocalSolver.shader_header(128)
 	_check(local.contains("#define LOCAL_SPECTRA %du\n" % OceanLocalSolver.NUM_SPECTRA),
 		"local header lacks LOCAL_SPECTRA %d" % OceanLocalSolver.NUM_SPECTRA)

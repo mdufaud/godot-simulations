@@ -105,7 +105,6 @@ func _start(preset: OceanPreset, beach := false) -> bool:
 	preset.over_coast().apply_to(_solver)
 	_solver.shore_enabled = true
 	var shore := _solver.shore_solver
-	shore.config.use_sim_surface()
 	_size = shore.config.resolution_cells(_solver.quality_tier)
 	var bed := OceanGround.of_points(func(world: Vector2) -> float: return _bed_height(world, beach))
 	_solver.shore_bathymetry = OceanShoreSolver.bed_from(bed, _size, shore.config.domain_m,
@@ -113,7 +112,6 @@ func _start(preset: OceanPreset, beach := false) -> bool:
 	shore.drawn = OceanDrawnWaves.new()
 	shore.drawn.config = preset.surf
 	shore.drawn.build(bed)
-	shore.significant_height_m = _solver.dominant_wave().significant_height_m
 	RenderingServer.call_on_render_thread(_solver.init_render)
 	for frame in 240:
 		await process_frame
@@ -394,7 +392,7 @@ func _check_include_read() -> void:
 
 
 func _sample_render(result: Dictionary) -> void:
-	var source := OceanShoreSolver.shader_header() \
+	var source := "#version 450\n" \
 		+ FileAccess.get_file_as_string(SHADER_DIR + "ocean_deformation.gdshaderinc") \
 		+ FileAccess.get_file_as_string(SHADER_DIR + "ocean_water.gdshaderinc") + """
 layout(local_size_x = 8, local_size_y = 8) in;

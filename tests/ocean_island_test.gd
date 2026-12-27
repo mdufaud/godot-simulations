@@ -424,7 +424,7 @@ func _check_switching() -> void:
 func _check_quality() -> void:
 	_demo.set_quality_profile(1)
 	await _wait_scene(2)
-	_check(_demo.solver.shore_solver.grid_size == OceanCoastalConfig.new().sim_grid_sizes_cells[1],
+	_check(_demo.solver.shore_solver.grid_size == OceanCoastalConfig.new().grid_sizes_cells[1],
 		"Medium quality did not rebuild the coast")
 
 
