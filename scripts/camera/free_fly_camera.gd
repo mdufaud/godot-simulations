@@ -282,6 +282,11 @@ func set_precise_pose(x: float, y: float, z: float, new_yaw: float, new_pitch: f
 	_update_transform()
 
 
+## Free distance in view that scales the flight; negative until the first frame at a pose.
+func flight_distance() -> float:
+	return _flight_distance
+
+
 ## Puts the camera [param distance] short of the surface the view centre reaches
 ## within [param reach]. Returns false when there is none.
 func approach_surface(distance: float, reach: float) -> bool:

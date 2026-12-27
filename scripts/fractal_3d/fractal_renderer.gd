@@ -1,8 +1,13 @@
 class_name FractalRenderer extends RefCounted
 
+## Seconds the view scale takes to follow the free distance, in log space: that
+## distance jumps each time an edge crosses the view.
+const VIEW_SCALE_SMOOTH_S := 1.0
+
 var material: ShaderMaterial
 var post_material: ShaderMaterial
 var _accumulator: FractalAccumulator
+var _view_scale := 0.0
 
 
 func setup(fractal_box: MeshInstance3D, post_process: ColorRect,
@@ -69,6 +74,21 @@ func push_quality(viewport: Viewport, viewport_guard: ViewportGuard, quality: Fr
 	var internal_height := maxf(viewport.get_visible_rect().size.y * quality.scale, 1.0)
 	var pixel_angle := 2.0 * tan(deg_to_rad(fov) * 0.5) / internal_height
 	material.set_shader_parameter("pixel_angle", pixel_angle)
+
+
+## Fog reach and colours of a close view follow [param free_distance], the free
+## distance in view (world units).
+func follow_view_scale(free_distance: float, delta: float) -> void:
+	if material == null:
+		return
+	_view_scale = free_distance if _view_scale <= 0.0 \
+		else exp(lerpf(log(free_distance), log(_view_scale), exp(-delta / VIEW_SCALE_SMOOTH_S)))
+	material.set_shader_parameter("view_scale", _view_scale)
+
+
+## After a cut: the next frame takes its scale as it is.
+func reset_view_scale() -> void:
+	_view_scale = 0.0
 
 
 func set_post(values: Dictionary, enabled: bool) -> void:

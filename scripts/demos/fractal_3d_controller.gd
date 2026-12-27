@@ -82,6 +82,7 @@ func _process(delta: float) -> void:
 	_reference.update(eye[0], eye[1], eye[2], params)
 	_renderer.push_reference(_reference,
 		config.orbit_precision * maxf(1.0, maxf(absf(eye[0]), maxf(absf(eye[1]), absf(eye[2])))))
+	_renderer.follow_view_scale(maxf(camera.flight_distance(), config.min_flight_distance_m), delta)
 	_menu.show_speed(camera.move_speed)
 	if _animate_packing and params["fractal_type"] == Fractal3DPreset.Type.APOLLONIAN:
 		_packing_time += delta
@@ -133,6 +134,7 @@ func select_preset(index: int) -> void:
 	params["detail_iterations"] = detail
 	_packing_center = preset.apollonian_scale
 	camera.set_pose(preset.camera_position_m, preset.camera_yaw_deg, preset.camera_pitch_deg)
+	_renderer.reset_view_scale()
 	quality.select(preset.fractal_type, _preset_index, preset.max_steps, preset.iterations)
 	_menu.show_preset(_preset_index, params)
 	_push()
@@ -160,6 +162,7 @@ func set_capture_params(overrides: Dictionary) -> void:
 		_reference.force_absolute = float(overrides["mbox_force_absolute"]) > 0.5
 	if overrides.has("zoom_m") and not camera.approach_surface(float(overrides["zoom_m"]), params["max_dist"]):
 		push_error("zoom_m: the view ray does not reach a surface")
+	_renderer.reset_view_scale()
 	await get_tree().process_frame
 	await get_tree().process_frame
 

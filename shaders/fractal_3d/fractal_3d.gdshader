@@ -64,6 +64,9 @@ uniform mat3 mbox_rotation = mat3(1.0);
 uniform int palette : hint_range(0, 4) = 0;
 uniform float color_speed : hint_range(0.0, 3.0) = 0.3;
 uniform float color_offset : hint_range(0.0, 1.0) = 0.0;
+// Free distance in view, in world units: sets the reach of the fog, and in a close view the
+// colours come from the iterations drawn at that scale.
+uniform float view_scale = 1.0;
 
 // With world_vertex_coords, VERTEX is world-space in vertex() but VIEW-space in
 // fragment(). Ray direction needs the world position, so pass it via a varying —
@@ -86,6 +89,10 @@ const float MBOX_AO_REACH = 0.25;
 const float MBOX_AO_GAIN = 4.0;
 const float MBOX_TRAP_NEAR = 1.0;
 const float MBOX_TRAP_SPAN = 3.5;
+// Radius over which an orbit on its way out stops weighing on the colour of a close view, and
+// the radii one palette unit spans there.
+const float MBOX_RADIUS_CAP = 8.0;
+const float MBOX_RADIUS_SPAN = 3.0;
 const float MBOX_DEPTH_SPAN = 6.0;
 const float MBOX_DEPTH_WEIGHT = 0.3;
 // Amazing Surface orbits dip to 1..6 across the presets, and the palette is read once over that range.
@@ -121,8 +128,26 @@ const float AMAZING_REFINE_FRACTION = 0.05;
 const float MENGER_FADE_FROM = 0.2;
 // Smallest feature an extra iteration is spent on, in pixels.
 const float DETAIL_PIXELS = 2.0;
+// Centre and width of the colour bell, in octaves of magnification * lod.
+const float SCALE_OCTAVE = -5.5;
+const float SCALE_OCTAVE_SPAN = 2.0;
+// View scales between which the colours pass from the base iterations to the ones in view.
+const float CLOSE_VIEW_FROM = 0.1;
+const float CLOSE_VIEW_FULL = 0.003;
+const float FOG_DENSITY = 0.03;
+// View scale under which the fog closes in with the view.
+const float FOG_SCALE = 0.3;
+// Optical depth at which the fog hides everything: rays stop there.
+const float FOG_OPAQUE = 7.0;
 // Ray length past which ambient occlusion probes keep their full 1 cm reach.
 const float AO_FULL_RANGE_T = 1.0;
+
+// Share of an iteration in the colour of a close view: a bell over the iterations whose
+// features span some 10 to 200 pixels, so the colours change gradually along a dive.
+float scale_weight(float magnification, float lod) {
+	float octaves = (log2(max(magnification * lod, 1e-30)) - SCALE_OCTAVE) / SCALE_OCTAVE_SPAN;
+	return exp(-octaves * octaves);
+}
 
 void vertex() {
 	world_pos = VERTEX;
@@ -146,7 +171,9 @@ vec3 palette_color(int idx, float t) {
 }
 
 // ---- Distance estimators, at the camera plus `d`. ----
-// trap = orbit trap (min over the base iterations of abs(z), r2).
+// trap, when tracked: x = iterations run (Mandelbox kernel), y = distance to the box centre
+// (same), z = closest approach of the orbit to the origin over the base iterations,
+// w = mean orbit radius over the iterations drawn at the scale of the view.
 // lod = world size under which a feature is not worth an iteration (one pixel
 // of the ray reaching the point). Every estimator only adds surface per
 // iteration, so a coarser lod never moves the surfaces already there.
@@ -184,6 +211,7 @@ float de_apollonian_absolute(vec3 z, float lod) {
 float de_apollonian(vec3 d, float lod, bool track_trap, out vec4 trap) {
 	float s = 1.0;
 	trap = vec4(1e10);
+	vec2 radii = vec2(0.0, 1e-6);
 	int total = min(iterations + detail_iterations, APOLLONIAN_MAX_ITERATIONS);
 	vec3 z1 = ref_e[0].xyz + d + 1.0;
 	vec3 z2 = z1 - 2.0;
@@ -205,11 +233,16 @@ float de_apollonian(vec3 d, float lod, bool track_trap, out vec4 trap) {
 		d -= 2.0 * floor(0.5 * (folded + d) + 0.5);
 		vec3 w = folded + d;
 		float r2 = max(dot(w, w), 1e-9);
-		if (track_trap && i < iterations) trap = min(trap, vec4(abs(w), r2));
+		if (track_trap) {
+			float radius = sqrt(r2);
+			if (i < iterations) trap.z = min(trap.z, radius);
+			radii += vec2(radius, 1.0) * scale_weight(s, lod);
+		}
 		d = inverted_offset(folded, ref_a[i].w, d, r2, apollonian_scale);
 		s *= apollonian_scale / r2;
 		last = i + 1;
 	}
+	trap.w = radii.x / radii.y;
 	// Signed across the surface: calc_normal needs the slope, scene_d folds it.
 	return 0.25 * (ref_e[last].y + d.y) / max(abs(s), 1e-30);
 }
@@ -231,6 +264,7 @@ float de_menger(vec3 d, float lod, bool track_trap, out vec4 trap) {
 	float dist = -1e10;
 	float s = 1.0;
 	trap = vec4(1e10);
+	vec2 radii = vec2(0.0, 1e-6);
 	int total = min(iterations + detail_iterations, MENGER_MAX_ITERATIONS);
 	for (int i = 0; i < MENGER_MAX_ITERATIONS; i++) {
 		if (i >= total || (i >= iterations && s * lod > 1.0)) break;
@@ -244,13 +278,15 @@ float de_menger(vec3 d, float lod, bool track_trap, out vec4 trap) {
 		vec3 cell = mod(ref_b[i].xyz + shift, 6.0);
 		s *= 3.0;
 		vec3 g = vec3(menger_axis(cell.x, f.x), menger_axis(cell.y, f.y), menger_axis(cell.z, f.z));
-		if (track_trap && i < iterations) {
-			vec3 a = (cell - 6.0 * step(3.5, cell) + f) / 3.0;
-			trap = min(trap, vec4(abs(a), dot(a, a)));
+		if (track_trap) {
+			float radius = length((cell - 6.0 * step(3.5, cell) + f) / 3.0);
+			if (i < iterations) trap.z = min(trap.z, radius);
+			radii += vec2(radius, 1.0) * scale_weight(s / 3.0, lod);
 		}
 		float c = (min(max(g.x, g.y), min(max(g.y, g.z), max(g.z, g.x))) - closing) / s;
 		dist = max(dist, c);
 	}
+	trap.w = radii.x / radii.y;
 	return dist;
 }
 
@@ -299,6 +335,7 @@ float de_jos_kleinian(vec3 d, float lod, bool track_trap, out vec4 trap) {
 	float a = klein_r;
 	float b = klein_i;
 	trap = vec4(1e10);
+	vec2 radii = vec2(0.0, 1e-6);
 	int total = min(iterations + detail_iterations, KLEIN_MAX_ITERATIONS);
 	int last = 0;
 	for (int i = 0; i < KLEIN_MAX_ITERATIONS; i++) {
@@ -327,11 +364,16 @@ float de_jos_kleinian(vec3 d, float lod, bool track_trap, out vec4 trap) {
 		DF *= max(1.0, 1.0 / r2);
 		last = i + 1;
 		vec3 z = ref_e[last].xyz + d;
-		if (track_trap && i < iterations) trap = min(trap, vec4(abs(z), dot(z, z)));
+		if (track_trap) {
+			float radius = length(z);
+			if (i < iterations) trap.z = min(trap.z, radius);
+			radii += vec2(radius, 1.0) * scale_weight(DF, lod);
+		}
 		if (dot(z - llz, z - llz) < 1e-5) break;
 		llz = lz;
 		lz = z;
 	}
+	trap.w = radii.x / radii.y;
 	float y = min(ref_e[last].y + d.y, ref_e[last].w - d.y);
 	return min(y, 0.3) / max(DF, 2.0);
 }
@@ -374,6 +416,7 @@ float de_mandelbox(vec3 d, float lod, bool track_trap, int exact, out vec4 trap)
 	float m2 = min_r * min_r;
 	float f2 = amazing ? 1.0 : mbox_fixed_radius * mbox_fixed_radius;
 	trap = vec4(1e10);
+	vec2 radii = vec2(0.0, 1e-6);
 	int total = exact > 0 ? exact : min(iterations + detail_iterations, MBOX_MAX_ITERATIONS);
 	int ran = 0;
 	float lod_cut = amazing ? MBOX_LOD_CUT : clamp(MBOX_FINE_LOD / lod, 1.0, MBOX_LOD_CUT);
@@ -425,7 +468,11 @@ float de_mandelbox(vec3 d, float lod, bool track_trap, int exact, out vec4 trap)
 			dr = dr * abs(scale) + 1.0;
 			escaped = dot(z, z) > MBOX_BAILOUT_R2;
 		}
-		if (track_trap && i < iterations) trap.z = min(trap.z, length(z));
+		if (track_trap) {
+			float radius = length(z);
+			if (i < iterations) trap.z = min(trap.z, radius);
+			if (!escaped) radii += vec2(min(radius, MBOX_RADIUS_CAP), 1.0) * scale_weight(abs(dr), lod);
+		}
 		if (escaped && exact == 0) {
 			if (second) break;
 			dist_first = length(z) / abs(dr);
@@ -436,6 +483,7 @@ float de_mandelbox(vec3 d, float lod, bool track_trap, int exact, out vec4 trap)
 	}
 	trap.x = float(ran);
 	trap.y = length(p);
+	trap.w = radii.x / radii.y;
 	float dist = length(z) / abs(dr);
 	// A coarse skin is the level |z| = bailout after that many iterations: |z| alone slopes
 	// across it. A fine one folds within a pixel, where dr has to damp |z|.
@@ -533,6 +581,8 @@ void fragment() {
 	bool escaped = false;
 	float t_outside = 0.0;
 	float march_step = MARCH_STEP[fractal_type];
+	float fog_density = FOG_DENSITY * max(1.0, FOG_SCALE / view_scale);
+	float reach = min(max_dist, FOG_OPAQUE / fog_density);
 	bool crossed = false;
 	for (int i = 0; i < 1200; i++) {
 		if (i >= max_steps) break;
@@ -541,7 +591,7 @@ void fragment() {
 		if (d < eps) { hit = true; crossed = true; break; }
 		t_outside = t;
 		t += max(d * march_step, eps * 0.5);
-		if (t > max_dist) { escaped = true; break; }
+		if (t > reach) { escaped = true; break; }
 	}
 	// Out of steps short of max_dist: the ray is crawling along a surface
 	// (grazing tunnels), not flying through empty space, so shade what it
@@ -569,12 +619,16 @@ void fragment() {
 		vec3 n = calc_normal(p, t, fractal_type >= 3 ? int(trap.x + 0.5) : 0);
 		if (!(dot(n, n) > 0.5)) n = -rd;
 		if (fractal_type == 0 || fractal_type == 3) n = faceforward(n, rd, n);
-		float ot = clamp(sqrt(trap.w) * 0.6, 0.0, 1.0);
-		if (fractal_type >= 3) ot = mbox_trap_phase(trap);
+		float ot = fractal_type >= 3 ? mbox_trap_phase(trap) : clamp(trap.z * 0.6, 0.0, 1.0);
 		float fres = pow(1.0 - clamp(dot(n, -rd), 0.0, 1.0), 3.0);
 		bool amazing = fractal_type == 4;
-		float phase = amazing ? ot * AMAZING_PALETTE_CYCLES + TIME * color_speed * 0.15 + color_offset : ot * 1.2 + fres * 0.8 + TIME * color_speed * 0.15 + color_offset;
-		vec3 base = palette_color(palette, phase);
+		float cycles = amazing ? AMAZING_PALETTE_CYCLES : 1.2;
+		float shift = (amazing ? 0.0 : fres * 0.8) + TIME * color_speed * 0.15 + color_offset;
+		vec3 base = palette_color(palette, ot * cycles + shift);
+		// Colours are blended, not palette positions: those would sweep through every hue between.
+		float close_view = 1.0 - smoothstep(log2(CLOSE_VIEW_FULL), log2(CLOSE_VIEW_FROM), log2(view_scale));
+		float fine = fractal_type >= 3 ? trap.w / MBOX_RADIUS_SPAN : trap.w;
+		base = mix(base, palette_color(palette, fine * cycles + shift), close_view);
 
 		vec3 ld = normalize(amazing ? vec3(0.7, 0.45, 0.5) : vec3(0.5, 0.8, 0.4));
 		float diff = amazing ? max(dot(n, ld), 0.0) * 0.7 + 0.3 : max(dot(n, ld), 0.0) * 0.7 + 0.3;
@@ -587,7 +641,7 @@ void fragment() {
 
 		// Full fog, the same colour misses get: surfaces fade into the void
 		// instead of ending at a darker hole at max_dist.
-		float fog = 1.0 - exp(-t * 0.03);
+		float fog = 1.0 - exp(-t * fog_density);
 		col = mix(col, fog_color, fog);
 	} else {
 		col = fog_color;
