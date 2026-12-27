@@ -3,23 +3,100 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, rgba16f) uniform image2D color;
-layout(set = 0, binding = 1, rgba16f) uniform image2D history;
+layout(set = 0, binding = 1) uniform sampler2D ray_depth;
+layout(set = 0, binding = 2) uniform sampler2D history;
+layout(set = 0, binding = 3, rgba16f) uniform image2D result;
+
+const int MODE_AVERAGE = 0;
+const int MODE_REPROJECT = 1;
+const int MODE_COPY = 2;
+// Half-width of the colours the reprojected history may keep, in standard
+// deviations of the 3x3 neighbourhood.
+const float CLIP_DEVIATIONS = 1.25;
 
 layout(push_constant, std430) uniform Params {
+	// Current view space to the previous one: rotation columns, translation in w.
+	vec4 to_previous[3];
 	ivec2 size;
+	float pixel_angle;
 	float weight;
-	float pad;
+	float depth_log_min;
+	float depth_log_range;
+	int mode;
+	int pad;
 } params;
+
+float ray_length(ivec2 pixel) {
+	return exp2(texelFetch(ray_depth, pixel, 0).r * params.depth_log_range + params.depth_log_min);
+}
+
+// Catmull-Rom in five bilinear taps: bilinear alone blurs the view a little more every frame.
+vec3 sample_history(vec2 position) {
+	vec2 center = floor(position - 0.5) + 0.5;
+	vec2 f = position - center;
+	vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+	vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+	vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+	vec2 w3 = f * f * (-0.5 + 0.5 * f);
+	vec2 w12 = w1 + w2;
+	vec2 texel = 1.0 / vec2(params.size);
+	vec2 t0 = (center - 1.0) * texel;
+	vec2 t12 = (center + w2 / w12) * texel;
+	vec2 t3 = (center + 2.0) * texel;
+	vec4 sum = vec4(0.0);
+	sum += vec4(textureLod(history, vec2(t12.x, t0.y), 0.0).rgb, 1.0) * w12.x * w0.y;
+	sum += vec4(textureLod(history, vec2(t0.x, t12.y), 0.0).rgb, 1.0) * w0.x * w12.y;
+	sum += vec4(textureLod(history, t12, 0.0).rgb, 1.0) * w12.x * w12.y;
+	sum += vec4(textureLod(history, vec2(t3.x, t12.y), 0.0).rgb, 1.0) * w3.x * w12.y;
+	sum += vec4(textureLod(history, vec2(t12.x, t3.y), 0.0).rgb, 1.0) * w12.x * w3.y;
+	return max(sum.rgb / sum.a, vec3(0.0));
+}
+
+vec3 reproject(ivec2 pixel, vec3 value) {
+	vec3 mean = vec3(0.0);
+	vec3 square = vec3(0.0);
+	float t = 1e30;
+	for (int y = -1; y <= 1; y++) {
+		for (int x = -1; x <= 1; x++) {
+			ivec2 p = clamp(pixel + ivec2(x, y), ivec2(0), params.size - 1);
+			vec3 c = imageLoad(color, p).rgb;
+			mean += c / 9.0;
+			square += c * c / 9.0;
+			t = min(t, ray_length(p));
+		}
+	}
+	vec2 half_size = 0.5 * vec2(params.size);
+	vec2 plane = (vec2(pixel) + 0.5 - half_size) * params.pixel_angle * vec2(1.0, -1.0);
+	vec3 point = normalize(vec3(plane, -1.0)) * t;
+	vec3 previous = mat3(params.to_previous[0].xyz, params.to_previous[1].xyz, params.to_previous[2].xyz) * point
+			+ vec3(params.to_previous[0].w, params.to_previous[1].w, params.to_previous[2].w);
+	if (previous.z >= 0.0) {
+		return value;
+	}
+	vec2 position = half_size + previous.xy / -previous.z / params.pixel_angle * vec2(1.0, -1.0);
+	if (any(lessThan(position, vec2(0.5))) || any(greaterThan(position, vec2(params.size) - 0.5))) {
+		return value;
+	}
+	vec3 reach = CLIP_DEVIATIONS * sqrt(max(square - mean * mean, vec3(0.0))) + 1e-5;
+	vec3 offset = sample_history(position) - mean;
+	vec3 excess = abs(offset) / reach;
+	offset /= max(max(excess.x, max(excess.y, excess.z)), 1.0);
+	return mix(mean + offset, value, params.weight);
+}
 
 void main() {
 	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
 	if (any(greaterThanEqual(pixel, params.size))) {
 		return;
 	}
-	vec4 value = imageLoad(color, pixel);
-	if (params.weight < 1.0) {
-		value = mix(imageLoad(history, pixel), value, params.weight);
-		imageStore(color, pixel, value);
+	if (params.mode == MODE_COPY) {
+		imageStore(color, pixel, imageLoad(result, pixel));
+		return;
 	}
-	imageStore(history, pixel, value);
+	vec3 value = imageLoad(color, pixel).rgb;
+	if (params.weight < 1.0) {
+		value = params.mode == MODE_REPROJECT ? reproject(pixel, value)
+				: mix(texelFetch(history, pixel, 0).rgb, value, params.weight);
+	}
+	imageStore(result, pixel, vec4(value, 1.0));
 }

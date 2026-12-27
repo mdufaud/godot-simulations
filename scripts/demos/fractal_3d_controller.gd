@@ -32,6 +32,8 @@ const QUALITY_RECOVERY_DELAY := 1.5
 ## Share of the target under which quality is raised. One scale step costs up to
 ## 27 % more GPU time (0.40 to 0.45 squared): nearer the target it is undone at once.
 const QUALITY_HEADROOM := 0.75
+enum Antialiasing { OFF, STILL, ALWAYS }
+const ANTIALIASING_NAMES := ["Off", "Still view", "Always"]
 ## Frames averaged on a still view, fewer while the palette scrolls: the average
 ## spans this much scrolling at most, in color_speed seconds.
 const STILL_FRAMES := 64
@@ -108,6 +110,7 @@ var _palette_option: OptionButton
 var _speed_slider: HSlider
 var _quality_label: Label
 
+var _antialiasing := Antialiasing.ALWAYS
 var _adaptive := true
 var _render_scale := 0.75
 var _effective_scale := 0.75
@@ -224,11 +227,12 @@ func _process(delta: float) -> void:
 
 
 func _accumulate(delta: float) -> void:
-	var state := hash([_camera.precise_position, _camera.yaw, _camera.pitch, _camera.fov, _params,
-		_effective_scale, _effective_steps, _effective_iterations, _quality_profile, _adaptive,
-		get_viewport().get_visible_rect().size])
+	var look := hash([_camera.fov, _params, _antialiasing, _effective_scale, _effective_steps,
+		_effective_iterations, _quality_profile, _adaptive, get_viewport().get_visible_rect().size])
 	var scroll := maxf(float(_params["color_speed"]) * delta, 1e-6)
-	_renderer.accumulate(state, clampi(int(STILL_SCROLL / scroll), 1, STILL_FRAMES))
+	var window := clampi(int(STILL_SCROLL / scroll), 1, STILL_FRAMES)
+	_renderer.accumulate(_camera.precise_position, _camera.global_basis, _camera.fov, look,
+		1 if _antialiasing == Antialiasing.OFF else window, _antialiasing == Antialiasing.ALWAYS)
 
 
 func _exit_tree() -> void:
@@ -267,6 +271,8 @@ func _setup_ui() -> void:
 
 	_menu.add_section("Quality")
 	_menu.add_option_button("Quality profile", QUALITY_PROFILE_NAMES, _quality_profile, _set_quality_profile)
+	_menu.add_option_button("Anti-aliasing", ANTIALIASING_NAMES, _antialiasing,
+		func(index: int) -> void: _antialiasing = index as Antialiasing)
 	_menu.add_slider("Render scale", 0.4, 1.0, _render_scale, func(v: float) -> void: _set_render_scale(v))
 	_sliders["max_steps"] = _menu.add_slider("Max steps", 30.0, 1200.0, _params["max_steps"], func(v: float) -> void: _set_param("max_steps", int(round(v))), false)
 	_sliders["max_dist"] = _menu.add_slider("Max distance", 5.0, 200.0, _params["max_dist"], func(v: float) -> void: _set_param("max_dist", v), false)

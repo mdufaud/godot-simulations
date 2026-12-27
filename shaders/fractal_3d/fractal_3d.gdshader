@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode world_vertex_coords, unshaded, cull_front, depth_test_disabled;
+render_mode world_vertex_coords, unshaded, cull_front, depth_draw_always;
 // Raymarch inside a large box, in camera-relative coordinates: a point is its
 // offset from the camera, carried through the estimator next to the camera's
 // own orbit (ref_a..ref_e, iterated in float64 by FractalReference). Float32
@@ -34,6 +34,8 @@ uniform float pixel_angle = 0.0026;
 uniform float pixel_tolerance = 0.08;
 // Offset of the rays inside their pixel, in pixels: see FractalAccumulator.
 uniform vec2 pixel_jitter = vec2(0.0);
+uniform float depth_log_min = -44.0;
+uniform float depth_log_range = 52.0;
 uniform int ao_samples : hint_range(0, 5) = 5;
 
 // --- Apollonian ---
@@ -99,9 +101,9 @@ const float AMAZING_LOD_CUT = 100.0;
 // A Mandelbox point that never escaped is on the set: its distance is this
 // share of the pixel footprint (lod), which is under the hit tolerance.
 const float MBOX_SURFACE_FRACTION = 0.02;
-// Feature size from which float32 places an absolute Mandelbox point well enough:
-// the offset form costs up to twice as much and only pays under it.
-const float MBOX_ABSOLUTE_LOD = 5e-5;
+// Feature size from which float32 places an absolute point well enough: the
+// offset forms cost up to twice as much and only pay under it.
+const float ABSOLUTE_LOD = 5e-5;
 // Share of the distance estimate marched per step. The Apollonian and Amazing Surface
 // estimates are short enough to exceed it; Kleinian spheres get holes from 1.0.
 const float MARCH_STEP = 0.75;
@@ -151,6 +153,30 @@ vec3 palette_color(int idx, float t) {
 // subtracting two near-equal vectors: d' = radius2 (d |Z|^2 - Z (2 Z.d + d.d)) / (|Z|^2 |w|^2).
 vec3 inverted_offset(vec3 ref, float ref_r2, vec3 d, float r2, float radius2) {
 	return radius2 * (d * ref_r2 - ref * (2.0 * dot(ref, d) + dot(d, d))) / (ref_r2 * r2);
+}
+
+// Absolute form, at the world point z (FractalDE), without the orbit trap.
+float de_apollonian_absolute(vec3 z, float lod) {
+	float s = 1.0;
+	int total = min(iterations + detail_iterations, APOLLONIAN_MAX_ITERATIONS);
+	vec3 z1 = z + 1.0;
+	vec3 z2 = z - 1.0;
+	for (int i = 0; i < APOLLONIAN_MAX_ITERATIONS; i++) {
+		if (i >= total) break;
+		if (i >= iterations) {
+			if (s * lod > 1.0) break;
+			vec3 dz = z - z2;
+			if (((i - iterations) & 1) == 0 && dot(dz, dz) < 1e-10) break;
+		}
+		z2 = z1;
+		z1 = z;
+		z -= 2.0 * floor(0.5 * z + 0.5);
+		float k = apollonian_scale / max(dot(z, z), 1e-9);
+		z *= k;
+		s *= k;
+	}
+	// Signed like the offset form.
+	return 0.25 * z.y / max(s, 1e-30);
 }
 
 float de_apollonian(vec3 d, float lod, bool track_trap, out vec4 trap) {
@@ -233,6 +259,34 @@ bool klein_flips(vec2 p) {
 			* (1.0 - exp(-(7.2 - (1.95 - a) * 15.0) * abs(p.x + b * 0.5)));
 }
 
+// Absolute form, at the world point z (FractalDE), without the orbit trap.
+float de_jos_kleinian_absolute(vec3 z, float lod) {
+	vec3 lz = z + 1.0;
+	vec3 llz = z - 1.0;
+	float DF = 1.0;
+	float a = klein_r;
+	float b = klein_i;
+	int total = min(iterations + detail_iterations, KLEIN_MAX_ITERATIONS);
+	vec2 box = 2.0 * vec2(klein_box_x, klein_box_z);
+	for (int i = 0; i < KLEIN_MAX_ITERATIONS; i++) {
+		if (i >= total || (i >= iterations && DF * lod > 1.0)) break;
+		z.x += b / a * z.y;
+		z.xz -= box * floor(z.xz / box + 0.5);
+		z.x -= b / a * z.y;
+		if (klein_flips(z.xy)) z = vec3(-b, a, 0.0) - z;
+		float ir = 1.0 / max(dot(z, z), 1e-12);
+		z *= -ir;
+		z.x = -b - z.x;
+		z.y = a + z.y;
+		DF *= max(1.0, ir);
+		vec3 dz = z - llz;
+		if (dot(dz, dz) < 1e-5) break;
+		llz = lz;
+		lz = z;
+	}
+	return min(min(z.y, a - z.y), 0.3) / max(DF, 2.0);
+}
+
 float de_jos_kleinian(vec3 d, float lod, bool track_trap, out vec4 trap) {
 	// JosKleinian (Jos Leys & Knighty; shadertoy XlVXzh / Fragmentarium Knighty
 	// Collection). Shear + wrap + separation-line fold + sphere inversion
@@ -312,7 +366,7 @@ float de_mandelbox(vec3 d, float lod, bool track_trap, int exact, out vec4 trap)
 	vec3 z = p;
 	vec3 d0_add = amazing ? d0.zyx : d0;
 	vec3 p_add = amazing ? p.zyx : p;
-	int n_ref = lod > MBOX_ABSOLUTE_LOD ? 0 : int(ref_d[0].x + 0.5);
+	int n_ref = lod > ABSOLUTE_LOD ? 0 : int(ref_d[0].x + 0.5);
 	float dr = 1.0;
 	float min_r = amazing ? clamp(mbox_min_radius, AMAZING_MIN_RADIUS, AMAZING_MAX_RADIUS) : mbox_min_radius;
 	float m2 = min_r * min_r;
@@ -406,6 +460,10 @@ float scene(vec3 d, float lod, bool track_trap, out vec4 trap) {
 float scene_signed(vec3 d, float lod, int exact) {
 	vec4 t;
 	if (exact > 0) return de_mandelbox(d, lod, false, exact, t);
+	if (lod > ABSOLUTE_LOD) {
+		if (fractal_type == 0) return de_apollonian_absolute(ref_e[0].xyz + d, lod);
+		if (fractal_type == 2) return de_jos_kleinian_absolute(ref_e[0].xyz + d, lod);
+	}
 	return scene(d, lod, false, t);
 }
 
@@ -532,4 +590,8 @@ void fragment() {
 		col = fog_color;
 	}
 	ALBEDO = col;
+	// The ray length for FractalAccumulator. ALPHA keeps the box out of the depth
+	// prepass, which would march every ray a second time.
+	ALPHA = 1.0;
+	DEPTH = clamp((log2(max(t, 1e-13)) - depth_log_min) / depth_log_range, 0.0, 1.0);
 }

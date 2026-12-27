@@ -1,28 +1,45 @@
 class_name FractalAccumulator extends CompositorEffect
-## Anti-aliasing of a still 3D fractal view: averages successive frames of the
-## colour buffer, before glow and tonemapping, while the host offsets the rays of
-## each frame inside the pixel by the jitter [method advance] returns.
+## Anti-aliasing of the 3D fractal view: averages successive frames of the colour
+## buffer, before glow and tonemapping, while the host offsets the rays of each
+## frame inside the pixel by the jitter [method advance] returns. A moving view is
+## followed by reprojecting each pixel from its ray length, which the fractal
+## shader writes as depth on the log scale below: the camera move is taken in
+## float64, so it holds at any zoom.
 ##
 ## The host puts the effect in its Compositor, calls [method advance] once per
-## frame with a hash of everything the image depends on, and queues
-## [method free_render] on the render thread when it leaves.
+## frame, and queues [method free_render] on the render thread when it leaves.
 
 const SHADER_PATH := "res://shaders/fractal_3d/accumulate.comp"
 ## Steps of the R2 low-discrepancy sequence.
 const JITTER_STEP := Vector2(0.7548776662466927, 0.5698402909980532)
+## Depth 0 and span of the log2 ray length the fractal shader writes.
+const DEPTH_LOG_MIN := -44.0
+const DEPTH_LOG_RANGE := 52.0
+## Frames a moving view averages.
+const MOVING_FRAMES := 8
+
+enum Mode { AVERAGE, REPROJECT, COPY }
 
 var _samples := 0
-var _state := 0
+var _index := 0
+var _look := 0
+var _eye := PackedFloat64Array([0.0, 0.0, 0.0])
+var _basis := Basis.IDENTITY
 
 # Render thread only.
 var _rd: RenderingDevice
 var _shader := RID()
 var _pipeline := RID()
-var _history := RID()
+var _sampler := RID()
+var _history: Array[RID] = []
 var _history_size := Vector2i.ZERO
-var _set := RID()
-var _set_color := RID()
+var _sets: Array[RID] = []
+var _set_textures: Array[RID] = []
+var _latest := 0
 var _weight := 1.0
+var _mode := Mode.AVERAGE
+var _to_previous := Transform3D.IDENTITY
+var _tan_half_fov := 1.0
 
 
 func _init() -> void:
@@ -30,34 +47,53 @@ func _init() -> void:
 	RenderingServer.call_on_render_thread(_init_render)
 
 
-## Counts one more frame of the view [param state] identifies and returns its ray
-## offset in pixels: zero on the first frame, which replaces the history. The
-## average spans [param window] frames at most.
-func advance(state: int, window: int) -> Vector2:
-	_samples = 1 if state != _state else mini(_samples + 1, 1 << 20)
-	_state = state
-	RenderingServer.call_on_render_thread(_set_weight_render.bind(1.0 / mini(_samples, window)))
-	var index := float(_samples - 1)
-	return Vector2(fposmod(0.5 + index * JITTER_STEP.x, 1.0) - 0.5,
-		fposmod(0.5 + index * JITTER_STEP.y, 1.0) - 0.5)
+## Counts one more frame, seen from [param eye] (float64) along [param basis], and
+## returns its ray offset in pixels. A changed [param look], the hash of everything
+## else the image depends on, restarts the average; so does a move unless
+## [param follow] is set. The average spans [param window] frames at most.
+func advance(eye: PackedFloat64Array, basis: Basis, tan_half_fov: float, look: int,
+		window: int, follow: bool) -> Vector2:
+	var moved := eye != _eye or basis != _basis
+	var mode := Mode.AVERAGE
+	if look != _look or window <= 1 or (moved and not follow):
+		_samples = 1
+		_index = 0
+	else:
+		_samples = mini(_samples + 1, window)
+		_index += 1
+		if moved:
+			mode = Mode.REPROJECT
+			_samples = mini(_samples, MOVING_FRAMES)
+	var move := Vector3(eye[0] - _eye[0], eye[1] - _eye[1], eye[2] - _eye[2])
+	var to_previous := Transform3D(_basis.transposed() * basis, _basis.transposed() * move)
+	_look = look
+	_eye = eye.duplicate()
+	_basis = basis
+	RenderingServer.call_on_render_thread(
+		_set_frame_render.bind(1.0 / _samples, mode, to_previous, tan_half_fov))
+	return Vector2(fposmod(0.5 + _index * JITTER_STEP.x, 1.0) - 0.5,
+		fposmod(0.5 + _index * JITTER_STEP.y, 1.0) - 0.5)
 
 
 func free_render() -> void:
 	if _rd == null:
 		return
-	if _set.is_valid() and _rd.uniform_set_is_valid(_set):
-		_rd.free_rid(_set)
-	for rid: RID in [_history, _pipeline, _shader]:
+	_free_sets_render()
+	for rid: RID in _history + [_sampler, _pipeline, _shader]:
 		if rid.is_valid():
 			_rd.free_rid(rid)
-	_set = RID()
-	_history = RID()
+	_history.clear()
+	_sampler = RID()
 	_pipeline = RID()
 	_shader = RID()
 
 
-func _set_weight_render(weight: float) -> void:
+func _set_frame_render(weight: float, mode: Mode, to_previous: Transform3D,
+		tan_half_fov: float) -> void:
 	_weight = weight
+	_mode = mode
+	_to_previous = to_previous
+	_tan_half_fov = tan_half_fov
 
 
 func _init_render() -> void:
@@ -71,6 +107,10 @@ func _init_render() -> void:
 		return
 	_shader = _rd.shader_create_from_spirv(spirv)
 	_pipeline = _rd.compute_pipeline_create(_shader)
+	var state := RDSamplerState.new()
+	state.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	state.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	_sampler = _rd.sampler_create(state)
 
 
 func _render_callback(_callback_type: int, render_data: RenderData) -> void:
@@ -80,43 +120,75 @@ func _render_callback(_callback_type: int, render_data: RenderData) -> void:
 	if buffers == null:
 		return
 	var size := buffers.get_internal_size()
-	var color := buffers.get_color_texture()
-	if size.x <= 0 or size.y <= 0 or not color.is_valid():
+	var textures: Array[RID] = [buffers.get_color_texture(), buffers.get_depth_texture()]
+	if size.x <= 0 or size.y <= 0 or not textures[0].is_valid() or not textures[1].is_valid():
 		return
 	var weight := _weight
-	if size != _history_size or color != _set_color or not _rd.uniform_set_is_valid(_set):
-		_bind_render(size, color)
+	if size != _history_size or textures != _set_textures or not _rd.uniform_set_is_valid(_sets[0]):
+		_bind_render(size, textures)
 		weight = 1.0
 
-	var push := PackedInt32Array([size.x, size.y]).to_byte_array()
-	push.append_array(PackedFloat32Array([weight, 0.0]).to_byte_array())
-	var list := _rd.compute_list_begin()
-	_rd.compute_list_bind_compute_pipeline(list, _pipeline)
-	_rd.compute_list_bind_uniform_set(list, _set, 0)
-	_rd.compute_list_set_push_constant(list, push, push.size())
-	_rd.compute_list_dispatch(list, ceili(size.x / 8.0), ceili(size.y / 8.0), 1)
-	_rd.compute_list_end()
+	_latest = 1 - _latest
+	var floats := PackedFloat32Array()
+	for axis in 3:
+		var column := _to_previous.basis[axis]
+		floats.append_array(PackedFloat32Array([column.x, column.y, column.z,
+			_to_previous.origin[axis]]))
+	var push := floats.to_byte_array()
+	push.append_array(PackedInt32Array([size.x, size.y]).to_byte_array())
+	push.append_array(PackedFloat32Array([2.0 * _tan_half_fov / size.y, weight,
+		DEPTH_LOG_MIN, DEPTH_LOG_RANGE]).to_byte_array())
+	for mode: Mode in [_mode, Mode.COPY]:
+		var list := _rd.compute_list_begin()
+		_rd.compute_list_bind_compute_pipeline(list, _pipeline)
+		_rd.compute_list_bind_uniform_set(list, _sets[_latest], 0)
+		var bytes := push + PackedInt32Array([mode, 0]).to_byte_array()
+		_rd.compute_list_set_push_constant(list, bytes, bytes.size())
+		_rd.compute_list_dispatch(list, ceili(size.x / 8.0), ceili(size.y / 8.0), 1)
+		_rd.compute_list_end()
 
 
-func _bind_render(size: Vector2i, color: RID) -> void:
-	if _set.is_valid() and _rd.uniform_set_is_valid(_set):
-		_rd.free_rid(_set)
+func _free_sets_render() -> void:
+	for uniform_set: RID in _sets:
+		if _rd.uniform_set_is_valid(uniform_set):
+			_rd.free_rid(uniform_set)
+	_sets.clear()
+
+
+## _sets[i] reads the history texture 1 - i and writes the texture i.
+func _bind_render(size: Vector2i, textures: Array[RID]) -> void:
+	_free_sets_render()
 	if size != _history_size:
-		if _history.is_valid():
-			_rd.free_rid(_history)
+		for texture: RID in _history:
+			_rd.free_rid(texture)
+		_history.clear()
 		var format := RDTextureFormat.new()
 		format.width = size.x
 		format.height = size.y
 		format.format = RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT
-		format.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
-		_history = _rd.texture_create(format, RDTextureView.new(), [])
+		format.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT \
+			| RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
+		for i in 2:
+			_history.append(_rd.texture_create(format, RDTextureView.new(), []))
 		_history_size = size
-	var uniforms: Array[RDUniform] = []
-	for texture: RID in [color, _history]:
-		var uniform := RDUniform.new()
-		uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
-		uniform.binding = uniforms.size()
-		uniform.add_id(texture)
-		uniforms.append(uniform)
-	_set = _rd.uniform_set_create(uniforms, _shader, 0)
-	_set_color = color
+	for i in 2:
+		_sets.append(_rd.uniform_set_create([_image(0, textures[0]), _sampled(1, textures[1]),
+			_sampled(2, _history[1 - i]), _image(3, _history[i])], _shader, 0))
+	_set_textures = textures
+
+
+func _image(binding: int, texture: RID) -> RDUniform:
+	var uniform := RDUniform.new()
+	uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
+	uniform.binding = binding
+	uniform.add_id(texture)
+	return uniform
+
+
+func _sampled(binding: int, texture: RID) -> RDUniform:
+	var uniform := RDUniform.new()
+	uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
+	uniform.binding = binding
+	uniform.add_id(_sampler)
+	uniform.add_id(texture)
+	return uniform

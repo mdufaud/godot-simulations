@@ -14,6 +14,8 @@ func setup(fractal_box: MeshInstance3D, post_process: ColorRect,
 	if not GpuPreflight.available():
 		return
 	_accumulator = FractalAccumulator.new()
+	material.set_shader_parameter("depth_log_min", FractalAccumulator.DEPTH_LOG_MIN)
+	material.set_shader_parameter("depth_log_range", FractalAccumulator.DEPTH_LOG_RANGE)
 	var compositor := Compositor.new()
 	compositor.compositor_effects = [_accumulator]
 	world_environment.compositor = compositor
@@ -26,11 +28,13 @@ func stop() -> void:
 	_accumulator = null
 
 
-## One more frame of the view [param state] hashes: a changed state restarts the average.
-func accumulate(state: int, window: int) -> void:
+## One more frame of the anti-aliasing average: see [method FractalAccumulator.advance].
+func accumulate(eye: PackedFloat64Array, basis: Basis, fov: float, look: int, window: int,
+		follow: bool) -> void:
 	if material == null or _accumulator == null:
 		return
-	material.set_shader_parameter("pixel_jitter", _accumulator.advance(state, window))
+	material.set_shader_parameter("pixel_jitter", _accumulator.advance(eye, basis,
+		tan(deg_to_rad(fov) * 0.5), look, window, follow))
 
 
 func push_params(params: Dictionary) -> void:
