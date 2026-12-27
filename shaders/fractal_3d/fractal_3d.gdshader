@@ -97,19 +97,21 @@ const float AMAZING_AO_REACH = 0.6;
 const float AMAZING_AO_GAIN = 10.0;
 const float AMAZING_SPEC = 0.15;
 const float AMAZING_RIM = 0.2;
-const float AMAZING_LOD_CUT = 100.0;
+// dr * lod at which the Mandelbox kernel stops: the skin is off by the bailout radius over dr,
+// so it takes 100 to place it within a pixel. The Mandelbox starts from 1, the shape its presets
+// show from afar, and reaches it as its features under this size come into view.
+const float MBOX_LOD_CUT = 100.0;
+const float MBOX_FINE_LOD = 0.01;
+const float MBOX_FINE_CUT = 10.0;
 // A Mandelbox point that never escaped is on the set: its distance is this
 // share of the pixel footprint (lod), which is under the hit tolerance.
 const float MBOX_SURFACE_FRACTION = 0.02;
 // Feature size from which float32 places an absolute point well enough: the
 // offset forms cost up to twice as much and only pay under it.
 const float ABSOLUTE_LOD = 5e-5;
-// Share of the distance estimate marched per step. The Apollonian and Amazing Surface
-// estimates are short enough to exceed it; Kleinian spheres get holes from 1.0.
-const float MARCH_STEP = 0.75;
-const float MARCH_STEP_LONG = 1.5;
-// Normal sample offset, in pixels.
-const float AMAZING_NORMAL_PIXELS = 2.0;
+// Share of the distance estimate marched per step, per fractal type: the largest that
+// loses no piece. Kleinian spheres get holes from 1.0, the Mandelbox from 1.5.
+const float MARCH_STEP[5] = {1.5, 0.75, 0.75, 1.0, 1.5};
 // Bisections from the last point outside the set to the one that hit it.
 const int MBOX_REFINE_STEPS = 10;
 // Amazing Surface bisects up to this many times, stopping once the bracket is under this share of the hit tolerance.
@@ -374,7 +376,7 @@ float de_mandelbox(vec3 d, float lod, bool track_trap, int exact, out vec4 trap)
 	trap = vec4(1e10);
 	int total = exact > 0 ? exact : min(iterations + detail_iterations, MBOX_MAX_ITERATIONS);
 	int ran = 0;
-	float lod_cut = amazing ? AMAZING_LOD_CUT : 1.0;
+	float lod_cut = amazing ? MBOX_LOD_CUT : clamp(MBOX_FINE_LOD / lod, 1.0, MBOX_LOD_CUT);
 	bool escaped = false;
 	bool second = false;
 	float dist_first = 0.0;
@@ -435,7 +437,9 @@ float de_mandelbox(vec3 d, float lod, bool track_trap, int exact, out vec4 trap)
 	trap.x = float(ran);
 	trap.y = length(p);
 	float dist = length(z) / abs(dr);
-	if (exact > 0) return dist;
+	// A coarse skin is the level |z| = bailout after that many iterations: |z| alone slopes
+	// across it. A fine one folds within a pixel, where dr has to damp |z|.
+	if (exact > 0) return lod_cut >= MBOX_FINE_CUT ? dist : length(z);
 	if (second) dist = mix(dist, dist_first, blend);
 	// Shader only (the CPU estimators have no level of detail): a point that never escaped is clamped to the surface.
 	return escaped ? dist : min(dist, MBOX_SURFACE_FRACTION * lod);
@@ -484,10 +488,9 @@ float pixel_lod(float t) {
 
 vec3 calc_normal(vec3 p, float t, int exact) {
 	// Half a pixel footprint: finer offsets sample DE noise below the pixel and
-	// turn into grain on the surface. The Amazing Surface passes the iteration
+	// turn into grain on the surface. The Mandelbox kernel passes the iteration
 	// count of the hit: samples stopping at different counts snap the normal.
-	float pixels = fractal_type == 4 ? AMAZING_NORMAL_PIXELS : 0.5;
-	float e = max(max(hit_epsilon(t) * 2.0, pixel_angle * t * pixels), lod_floor);
+	float e = max(max(hit_epsilon(t) * 2.0, pixel_angle * t * 0.5), lod_floor);
 	float lod = pixel_lod(t);
 	vec2 k = vec2(1.0, -1.0);
 	return normalize(
@@ -529,7 +532,7 @@ void fragment() {
 	bool hit = false;
 	bool escaped = false;
 	float t_outside = 0.0;
-	float march_step = fractal_type == 0 || fractal_type == 4 ? MARCH_STEP_LONG : MARCH_STEP;
+	float march_step = MARCH_STEP[fractal_type];
 	bool crossed = false;
 	for (int i = 0; i < 1200; i++) {
 		if (i >= max_steps) break;
@@ -563,9 +566,9 @@ void fragment() {
 		vec3 p = rd * t;
 		vec4 trap;
 		scene(p, pixel_lod(t), true, trap);
-		vec3 n = calc_normal(p, t, fractal_type == 4 ? int(trap.x + 0.5) : 0);
+		vec3 n = calc_normal(p, t, fractal_type >= 3 ? int(trap.x + 0.5) : 0);
 		if (!(dot(n, n) > 0.5)) n = -rd;
-		if (fractal_type == 0) n = faceforward(n, rd, n);
+		if (fractal_type == 0 || fractal_type == 3) n = faceforward(n, rd, n);
 		float ot = clamp(sqrt(trap.w) * 0.6, 0.0, 1.0);
 		if (fractal_type >= 3) ot = mbox_trap_phase(trap);
 		float fres = pow(1.0 - clamp(dot(n, -rd), 0.0, 1.0), 3.0);

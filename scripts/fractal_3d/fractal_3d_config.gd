@@ -4,7 +4,7 @@ class_name Fractal3DConfig extends Resource
 @export_range(1, 4096, 1) var max_steps: int = 480
 @export_range(0.001, 1000.0, 0.001) var max_distance_m: float = 60.0
 @export_range(0.000001, 1.0, 0.000001) var epsilon_m: float = 0.0001
-@export_range(0.1, 10.0, 0.001) var render_scale: float = 0.75
+@export_range(0.1, 10.0, 0.001) var render_scale: float = 1.0
 @export_range(0, 2, 1) var quality_profile: int = 0
 ## Fraction of the free distance in view flown per second.
 @export_range(0.1, 15.0, 0.1) var flight_speed_per_s: float = 1.0

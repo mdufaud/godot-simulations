@@ -14,11 +14,11 @@ extends Node3D
 
 const FRACTAL_NAMES := ["Apollonian", "Infinite Menger", "Jos Leys Kleinian", "Mandelbox", "Amazing Surface"]
 const PALETTE_NAMES := ["Nacre", "Rainbow", "Fire", "Ocean", "Gold"]
-const QUALITY_PROFILE_NAMES := ["Quality · 30 FPS", "Balanced · 45 FPS", "Performance · 60 FPS"]
+const QUALITY_PROFILE_NAMES := ["Quality · 60 FPS", "Balanced · 90 FPS", "Performance · 120 FPS"]
 const QUALITY_PROFILES := [
-	{"target_fps": 30.0, "start_scales": [0.75, 0.75, 0.55, 0.6, 0.6], "scale_floors": [0.6, 0.65, 0.45, 0.5, 0.5], "step_floors": [200, 140, 480, 200, 200], "iteration_floors": [10, 6, 20, 8, 24], "ao_samples": 3, "pixel_tolerance": 0.18},
-	{"target_fps": 45.0, "start_scales": [0.75, 0.75, 0.45, 0.55, 0.55], "scale_floors": [0.5, 0.55, 0.4, 0.45, 0.45], "step_floors": [160, 120, 420, 160, 160], "iteration_floors": [9, 5, 18, 7, 22], "ao_samples": 2, "pixel_tolerance": 0.22},
-	{"target_fps": 60.0, "start_scales": [0.75, 0.75, 0.4, 0.5, 0.5], "scale_floors": [0.45, 0.45, 0.4, 0.4, 0.4], "step_floors": [120, 100, 380, 120, 120], "iteration_floors": [8, 5, 16, 6, 20], "ao_samples": 1, "pixel_tolerance": 0.28},
+	{"target_fps": 60.0, "start_scales": [1.0, 1.0, 0.55, 1.0, 0.85], "scale_floors": [0.6, 0.65, 0.45, 0.5, 0.5], "step_floors": [200, 140, 480, 200, 200], "iteration_floors": [10, 6, 20, 8, 24], "ao_samples": 5, "pixel_tolerance": 0.08},
+	{"target_fps": 90.0, "start_scales": [1.0, 1.0, 0.5, 1.0, 0.7], "scale_floors": [0.5, 0.55, 0.4, 0.45, 0.45], "step_floors": [160, 120, 420, 160, 160], "iteration_floors": [9, 5, 18, 7, 22], "ao_samples": 3, "pixel_tolerance": 0.18},
+	{"target_fps": 120.0, "start_scales": [0.9, 1.0, 0.45, 1.0, 0.6], "scale_floors": [0.45, 0.45, 0.4, 0.4, 0.4], "step_floors": [120, 100, 380, 120, 120], "iteration_floors": [8, 5, 16, 6, 20], "ao_samples": 2, "pixel_tolerance": 0.22},
 ]
 ## Iterations the shader may add past the preset count where their features
 ## are larger than a pixel (its per-fractal loop bounds cap the total).
@@ -112,8 +112,8 @@ var _quality_label: Label
 
 var _antialiasing := Antialiasing.ALWAYS
 var _adaptive := true
-var _render_scale := 0.75
-var _effective_scale := 0.75
+var _render_scale := 1.0
+var _effective_scale := 1.0
 var _effective_steps := 480
 var _effective_iterations := 12
 var _quality_profile := 0
@@ -554,14 +554,9 @@ func _reset_effective_quality(keep_current := false) -> void:
 		_effective_scale = minf(float(cached["scale"]), _render_scale)
 		_effective_steps = mini(int(cached["steps"]), requested_steps)
 		_effective_iterations = mini(int(cached["iterations"]), requested_iterations)
-	elif int(_params.get("fractal_type", 0)) == 2:
-		var profile: Dictionary = QUALITY_PROFILES[_quality_profile]
-		var fractal_type: int = _params.get("fractal_type", 0)
-		_effective_scale = minf(_render_scale, float((profile["start_scales"] as Array)[fractal_type]))
-		_effective_steps = mini(requested_steps, int((profile["step_floors"] as Array)[fractal_type]))
-		_effective_iterations = mini(requested_iterations, int((profile["iteration_floors"] as Array)[2]))
 	else:
-		_effective_scale = _render_scale
+		var start_scales: Array = QUALITY_PROFILES[_quality_profile]["start_scales"]
+		_effective_scale = minf(_render_scale, float(start_scales[int(_params["fractal_type"])]))
 		_effective_steps = requested_steps
 		_effective_iterations = requested_iterations
 	_quality_warmup = QUALITY_WARMUP_FRAMES
