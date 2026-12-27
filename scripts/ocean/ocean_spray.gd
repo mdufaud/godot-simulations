@@ -6,9 +6,13 @@ const UPDATE_LOCAL_SIZE := 64
 const FIXED_STEP_S := 1.0 / 30.0
 const MAX_CATCHUP_STEPS := 8
 const GRAVITY_M_S2 := OceanSolver.GRAVITY
-const EMISSION_RATE_PER_AMOUNT_S := 600.0
+const SPRAY_WIDTH_M := 150.0
+## Birth draws per second in a 64 m square at amount 1; only draws that land on a
+## breaking crest give a droplet, and the window keeps that density.
+const EMISSION_RATE_PER_AMOUNT_S := 30000.0 * (SPRAY_WIDTH_M * SPRAY_WIDTH_M) / (64.0 * 64.0)
+## How far ahead of a level camera the window is centred.
+const VIEW_BIAS_M := 50.0
 const WIND_DRAG_S := 1.0
-const SPRAY_WIDTH_M := 64.0
 const SHADER_PATH := "res://shaders/ocean/ocean_spray_update.comp"
 const DEFORMATION_PATH := "res://shaders/ocean/ocean_deformation.gdshaderinc"
 
@@ -33,8 +37,9 @@ var _rd: RenderingDevice
 var _particle_capacity := 0
 var _physical_ready := false
 var _physical_enabled := false
-var _shore_fields_ready := false
 var _storm_mood := 0.0
+var _camera: Camera3D
+var _view_bias := Vector2.ZERO
 var _simulation_accumulator := 0.0
 var _simulation_tick := 0
 var _tile_lengths := PackedFloat32Array()
@@ -42,7 +47,8 @@ var _map_size := 0
 
 
 func build(displacements: Texture2DArrayRD, normals: Texture2DArrayRD,
-		tile_lengths: PackedFloat32Array, _camera: Camera3D) -> void:
+		tile_lengths: PackedFloat32Array, camera: Camera3D) -> void:
+	_camera = camera
 	_displacements = displacements
 	_normals = normals
 	_tile_lengths = tile_lengths.duplicate()
@@ -57,13 +63,16 @@ func build(displacements: Texture2DArrayRD, normals: Texture2DArrayRD,
 			multimesh.set_instance_transform(i, Transform3D.IDENTITY)
 		_material = ShaderMaterial.new()
 		_material.shader = load("res://shaders/ocean/ocean_spray.gdshader")
+		# The water is transparent-pass too and writes depth: draw the drops after it.
+		_material.render_priority = 1
 		_material.set_shader_parameter("particle_state", _particle_texture)
 		_material.set_shader_parameter("grid_cells", GRID)
+		_material.set_shader_parameter("window_size", SPRAY_WIDTH_M)
 		_instance = MultiMeshInstance3D.new()
 		_instance.multimesh = multimesh
 		_instance.material_override = _material
 		_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_instance.custom_aabb = AABB(Vector3(-110.0, -20.0, -110.0), Vector3(220.0, 80.0, 220.0))
+		_instance.custom_aabb = AABB(Vector3(-180.0, -20.0, -180.0), Vector3(360.0, 80.0, 360.0))
 		add_child(_instance)
 	var scales := PackedVector4Array()
 	for tile in tile_lengths:
@@ -88,6 +97,9 @@ func update_state(camera_position: Vector3, mood: float, sim_time: float) -> voi
 		return
 	global_position = Vector3(camera_position.x, 0.0, camera_position.z)
 	_storm_mood = mood
+	if is_instance_valid(_camera):
+		var forward := -_camera.global_basis.z
+		_view_bias = Vector2(forward.x, forward.z) * VIEW_BIAS_M
 	_material.set_shader_parameter("window_center", Vector2(camera_position.x, camera_position.z))
 	_material.set_shader_parameter("storm_mood", mood)
 	_material.set_shader_parameter("spray_amount", amount)
@@ -108,15 +120,12 @@ func set_physical_enabled(on: bool) -> void:
 
 func init_render(displacements: RID, derivatives: RID, foam_a: RID, foam_b: RID,
 		velocity_fields: RID, map_size: int, tile_lengths: PackedFloat32Array,
-		capacity: int, coast_field: RID = RID(), wake_field: RID = RID(),
-		shore_surface: RID = RID(), shore_foam: RID = RID(),
-		shore_derivative: RID = RID(), breaking_settings: RID = RID(),
-		shore_config: OceanCoastalConfig = null, shore_breaker: RID = RID(),
-		shore_contact: RID = RID()) -> void:
+		capacity: int, wake_field: RID = RID(),
+		breaking_settings: RID = RID()) -> void:
 	free_render()
 	_rd = GpuPreflight.device("OceanSpray")
 	if _rd == null or capacity <= 0 or capacity > COUNT \
-			or not coast_field.is_valid() or not wake_field.is_valid() \
+			or not wake_field.is_valid() \
 			or not breaking_settings.is_valid():
 		return
 	_particle_capacity = capacity
@@ -134,11 +143,7 @@ func init_render(displacements: RID, derivatives: RID, foam_a: RID, foam_b: RID,
 		free_render()
 		return
 	var source_body := source.substr(version_end + 1)
-	var depth_blend := shore_config.surface_depth_blend_m() if shore_config != null else Vector2.ZERO
-	var shader_source := "#version 450\n#define SHORE_BLEND_WIDTH_M %.6f\n#define SHORE_DEPTH_BLEND_M vec2(%.6f, %.6f)\n" % [
-		shore_config.surface_blend_width_m() if shore_config != null else 12.0, depth_blend.x, depth_blend.y] \
-		+ (shore_config.shoal_define() if shore_config != null else "#define SHORE_SHOAL vec2(1.0)\n") \
-		+ OceanLocalSolver.domain_defines() \
+	var shader_source := "#version 450\n" + OceanLocalSolver.domain_defines() \
 		+ FileAccess.get_file_as_string(DEFORMATION_PATH) + "\n" + source_body
 	var spirv := ShaderCache.compile(_rd, "ocean_spray_update", shader_source)
 	if spirv == null or not spirv.compile_error_compute.is_empty():
@@ -160,25 +165,12 @@ func init_render(displacements: RID, derivatives: RID, foam_a: RID, foam_b: RID,
 	uniforms.append(_sampled_texture_uniform(3, _clamp_sampler_rid, foam_a))
 	uniforms.append(_sampled_texture_uniform(4, _clamp_sampler_rid, foam_b))
 	uniforms.append(_sampled_texture_uniform(5, _repeat_sampler_rid, velocity_fields))
-	uniforms.append(_sampled_texture_uniform(6, _clamp_sampler_rid, coast_field))
 	uniforms.append(_sampled_texture_uniform(7, _clamp_sampler_rid, wake_field))
-	_shore_fields_ready = shore_surface.is_valid() and shore_foam.is_valid() \
-		and shore_derivative.is_valid()
-	uniforms.append(_sampled_texture_uniform(8, _clamp_sampler_rid,
-		shore_surface if shore_surface.is_valid() else coast_field))
-	uniforms.append(_sampled_texture_uniform(9, _clamp_sampler_rid,
-		shore_foam if shore_foam.is_valid() else coast_field))
-	uniforms.append(_sampled_texture_uniform(10, _clamp_sampler_rid,
-		shore_derivative if shore_derivative.is_valid() else coast_field))
 	var breaking_uniform := RDUniform.new()
 	breaking_uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 	breaking_uniform.binding = 11
 	breaking_uniform.add_id(breaking_settings)
 	uniforms.append(breaking_uniform)
-	uniforms.append(_sampled_texture_uniform(12, _clamp_sampler_rid,
-		shore_breaker if shore_breaker.is_valid() else coast_field))
-	uniforms.append(_sampled_texture_uniform(13, _clamp_sampler_rid,
-		shore_contact if shore_contact.is_valid() else coast_field))
 	_update_uniform_set_rid = _rd.uniform_set_create(uniforms, _update_shader_rid, 0)
 	if not _update_uniform_set_rid.is_valid():
 		free_render()
@@ -193,8 +185,7 @@ func init_render(displacements: RID, derivatives: RID, foam_a: RID, foam_b: RID,
 func step_render(elapsed: float, simulation_time: float, center: Vector2,
 		wind_velocity: Vector2, current_velocity: Vector2, foam_center: Vector2,
 		foam_domains: Vector3, foam_index: int, breaking_threshold: float,
-		local_centers: Vector4, shore_enabled: bool = false, shore_domain_m: float = OceanShoreSolver.DOMAIN_M,
-		visual_breakers_enabled: bool = false) -> void:
+		wake_center: Vector2) -> void:
 	if not _physical_ready or not _physical_enabled or elapsed <= 0.0:
 		return
 	_simulation_accumulator += elapsed
@@ -209,10 +200,9 @@ func step_render(elapsed: float, simulation_time: float, center: Vector2,
 	pc.encode_float(4, simulation_time - _simulation_accumulator)
 	pc.encode_float(8, _storm_mood)
 	pc.encode_float(12, amount)
-	pc.encode_float(16, center.x)
-	pc.encode_float(20, center.y)
+	pc.encode_float(16, center.x + _view_bias.x)
+	pc.encode_float(20, center.y + _view_bias.y)
 	pc.encode_float(24, SPRAY_WIDTH_M)
-	pc.encode_float(28, shore_domain_m)
 	pc.encode_float(32, wind_velocity.x)
 	pc.encode_float(36, wind_velocity.y)
 	pc.encode_float(40, current_velocity.x)
@@ -220,11 +210,9 @@ func step_render(elapsed: float, simulation_time: float, center: Vector2,
 	pc.encode_float(48, foam_center.x)
 	pc.encode_float(52, foam_center.y)
 	pc.encode_float(56, foam_domains.x)
-	pc.encode_float(60, local_centers.x)
 	pc.encode_float(68, float(foam_index))
-	pc.encode_float(64, local_centers.y)
-	pc.encode_float(72, local_centers.z)
-	pc.encode_float(76, local_centers.w)
+	pc.encode_float(72, wake_center.x)
+	pc.encode_float(76, wake_center.y)
 	pc.encode_float(80, _tile_lengths[0])
 	pc.encode_float(84, _tile_lengths[1])
 	pc.encode_float(88, _tile_lengths[2])
@@ -234,7 +222,6 @@ func step_render(elapsed: float, simulation_time: float, center: Vector2,
 	pc.encode_float(108, WIND_DRAG_S)
 	pc.encode_s32(112, _particle_capacity)
 	pc.encode_s32(116, step_count)
-	pc.encode_s32(120, (3 if visual_breakers_enabled else 1) if shore_enabled and _shore_fields_ready else 0)
 	pc.encode_s32(124, _simulation_tick)
 	_simulation_tick += step_count
 	var cl := _rd.compute_list_begin()
@@ -248,7 +235,6 @@ func step_render(elapsed: float, simulation_time: float, center: Vector2,
 func free_render() -> void:
 	_physical_ready = false
 	_physical_enabled = false
-	_shore_fields_ready = false
 	if _material != null:
 		_material.set_shader_parameter("persistent_particles", false)
 	_particle_texture.texture_rd_rid = RID()
@@ -279,7 +265,6 @@ func free_render() -> void:
 func _exit_tree() -> void:
 	_physical_ready = false
 	_physical_enabled = false
-	_shore_fields_ready = false
 	_particle_texture.texture_rd_rid = RID()
 	if _material != null:
 		_material.set_shader_parameter("persistent_particles", false)
@@ -307,6 +292,12 @@ func _exit_tree() -> void:
 static func _free_resource_snapshot(device: RenderingDevice, resources: Array[RID]) -> void:
 	for rid in resources:
 		device.free_rid(rid)
+
+
+## Linear radiance lighting the droplets: sun share plus sky.
+func set_light(radiance: Vector3) -> void:
+	if _material != null:
+		_material.set_shader_parameter("spray_light", radiance)
 
 
 func set_sun_direction(direction: Vector3) -> void:
@@ -358,6 +349,9 @@ func _set_particle_capacity(capacity: int) -> void:
 		return
 	_instance.multimesh.visible_instance_count = clampi(capacity, 0, COUNT)
 	_material.set_shader_parameter("particle_capacity", clampi(capacity, 0, COUNT))
+	# A material bound while the texture was empty keeps reading zeros.
+	_material.set_shader_parameter("particle_state", null)
+	_material.set_shader_parameter("particle_state", _particle_texture)
 
 
 func _create_particle_state(capacity: int) -> RID:

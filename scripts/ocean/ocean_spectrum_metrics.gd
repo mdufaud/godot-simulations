@@ -6,6 +6,18 @@ const TAU := PI * 2.0
 const K_SAMPLES := 128
 const ANGLE_SAMPLES := 64
 const MIN_WAVELENGTH_M := OceanConfig.MIN_WAVELENGTH_M
+## The wind tail above this multiple of the peak frequency carries the tail gain.
+const TAIL_ONSET_RATIO := 2.5
+const TAIL_FULL_RATIO := 5.0
+const TAIL_GAIN_MIN := 0.6
+const TAIL_GAIN_MAX := 3.0
+## Folding area that renders as the whitecap law, measured 8..33 m/s.
+const BREAKING_AREA_PER_WHITECAP := 1.6
+const STRAIN_SAMPLES := 16384
+const STRAIN_SEED := 0x0cea4
+## Jacobian deficit threshold that no surface reaches: foam off.
+const NO_BREAKING_THRESHOLD := -1000.0
+static var _strain_normals := PackedFloat32Array()
 static var _swell_grid_mutex := Mutex.new()
 static var _swell_grid_key := PackedFloat64Array()
 static var _swell_grid := {}
@@ -19,11 +31,79 @@ static func jonswap_peak_frequency(wind_speed_m_s: float, fetch_m: float) -> flo
 	return 22.0 * pow(GRAVITY * GRAVITY / (wind_speed_m_s * fetch_m), 1.0 / 3.0)
 
 
+## Slope variance of the ripples too short for the simulated cascades: the
+## Cox-Munk clean-surface law minus what they resolve.
+static func capillary_slope_variance(wind_speed_m_s: float, resolved: float) -> float:
+	return maxf(0.003 + 0.00512 * wind_speed_m_s - resolved, 0.001)
+
+
+## Cox-Munk mean square slope of a slick surface: what the simulated band
+## (down to MIN_WAVELENGTH_M) resolves.
+static func slick_slope_variance(wind_speed_m_s: float) -> float:
+	return 0.008 + 0.00156 * wind_speed_m_s
+
+
+## Gain on the wind tail so the resolved slope meets the slick law. Slope
+## variance is linear in it, so the moments at gain 1 give it directly.
+static func solve_tail_gain(moments: Dictionary, wind_speed_m_s: float) -> float:
+	var tail: float = moments.get("tail_slope_variance", 0.0)
+	if tail <= 1.0e-9:
+		return 1.0
+	var rest: float = float(moments.slope_variance) - tail
+	return clampf((slick_slope_variance(wind_speed_m_s) - rest) / tail, TAIL_GAIN_MIN, TAIL_GAIN_MAX)
+
+
+## Callaghan et al. 2008, two branches meeting at 10.18 m/s, fitted up to
+## 23.09 m/s. Holthuijsen et al. 2012 find no further growth in a hurricane.
+static func whitecap_coverage(wind_speed_m_s: float) -> float:
+	var wind := minf(wind_speed_m_s, 23.09)
+	if wind <= 10.18:
+		return 3.18e-5 * pow(maxf(wind - 3.7, 0.0), 3.0)
+	return 4.82e-6 * pow(wind + 1.98, 3.0)
+
+
+## Fraction of the surface that must fold for the foam to cover the law.
+static func breaking_area(wind_speed_m_s: float) -> float:
+	return whitecap_coverage(wind_speed_m_s) * BREAKING_AREA_PER_WHITECAP
+
+
+## Jacobian value below which `fraction` of a Gaussian strain field with this
+## covariance (xx, zz, xz, xx*zz, xx*xz, zz*xz) folds.
+static func breaking_threshold(covariance: PackedFloat64Array, fraction: float) -> float:
+	if fraction <= 0.0:
+		return NO_BREAKING_THRESHOLD
+	if _strain_normals.is_empty():
+		var random := RandomNumberGenerator.new()
+		random.seed = STRAIN_SEED
+		_strain_normals.resize(STRAIN_SAMPLES * 3)
+		for i in STRAIN_SAMPLES * 3:
+			_strain_normals[i] = random.randfn()
+	var l00 := sqrt(maxf(covariance[0], 1.0e-12))
+	var l10 := covariance[3] / l00
+	var l20 := covariance[4] / l00
+	var l11 := sqrt(maxf(covariance[1] - l10 * l10, 1.0e-12))
+	var l21 := (covariance[5] - l20 * l10) / l11
+	var l22 := sqrt(maxf(covariance[2] - l20 * l20 - l21 * l21, 0.0))
+	var jacobians := PackedFloat32Array()
+	jacobians.resize(STRAIN_SAMPLES)
+	for i in STRAIN_SAMPLES:
+		var x := _strain_normals[i * 3]
+		var y := _strain_normals[i * 3 + 1]
+		var z := _strain_normals[i * 3 + 2]
+		var xx := l00 * x
+		var zz := l10 * x + l11 * y
+		var xz := l20 * x + l21 * y + l22 * z
+		jacobians[i] = (1.0 + xx) * (1.0 + zz) - xz * xz
+	jacobians.sort()
+	return jacobians[clampi(int(fraction * STRAIN_SAMPLES), 0, STRAIN_SAMPLES - 1)]
+
+
 static func compute(solver) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	var swell_alpha: float = _swell_alpha_scale(solver)
+	var tail_gain: float = solver.tail_gain()
 	for cascade in int(solver.num_cascades()):
-		result.append(_compute_cascade(solver, cascade, swell_alpha))
+		result.append(_compute_cascade(solver, cascade, swell_alpha, -1.0, true, tail_gain))
 	return result
 
 
@@ -38,8 +118,10 @@ static func unscaled_moments(solver, height_gain: float = 1.0) -> Dictionary:
 	var moment_1 := 0.0
 	var moment_2 := 0.0
 	var strain_covariance := PackedFloat64Array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+	var tail_slope_variance := 0.0
 	for cascade in int(solver.num_cascades()):
 		var band: Dictionary = _compute_cascade(solver, cascade, swell_alpha, height_gain, false)
+		tail_slope_variance += float(band.tail_slope_variance)
 		total_variance += float(band.height_variance_m2)
 		wind_variance += float(band.wind_variance_m2)
 		swell_variance += float(band.swell_variance_m2)
@@ -58,6 +140,7 @@ static func unscaled_moments(solver, height_gain: float = 1.0) -> Dictionary:
 		"significant_height_m": 4.0 * sqrt(maxf(total_variance, 0.0)),
 		"stokes_m_s": stokes,
 		"slope_variance": slope_variance,
+		"tail_slope_variance": tail_slope_variance,
 		"strain_covariance": strain_covariance,
 		"m0": moment_0,
 		"m1": moment_1,
@@ -84,11 +167,12 @@ static func compute_swell_alpha_scale(solver) -> float:
 
 
 static func _compute_cascade(solver, cascade: int, swell_alpha: float,
-		height_gain: float = -1.0, apply_master_scale: bool = true) -> Dictionary:
+		height_gain: float = -1.0, apply_master_scale: bool = true,
+		tail_gain: float = 1.0) -> Dictionary:
 	if height_gain < 0.0:
 		height_gain = maxf(float(solver.effective_height_gain()), 0.0)
 	var wind: Dictionary = _integrate_component(solver, cascade, true,
-		height_gain, 1.0, apply_master_scale)
+		height_gain, 1.0, apply_master_scale, tail_gain)
 	var swell: Dictionary = _integrate_component(solver, cascade, false,
 		height_gain, swell_alpha, apply_master_scale)
 	var variance: float = float(wind.variance) + float(swell.variance)
@@ -109,6 +193,7 @@ static func _compute_cascade(solver, cascade: int, swell_alpha: float,
 		"swell_variance_m2": float(swell.variance),
 		"significant_height_m": 4.0 * sqrt(maxf(variance, 0.0)),
 		"slope_variance": maxf(slope, 0.0),
+		"tail_slope_variance": float(wind.get("tail_slope", 0.0)),
 		"stokes_m_s": stokes,
 		"strain_covariance": strain_covariance,
 		"m0": moment_0,
@@ -118,7 +203,8 @@ static func _compute_cascade(solver, cascade: int, swell_alpha: float,
 
 
 static func _integrate_component(solver, cascade: int, is_wind: bool,
-		height_gain: float, alpha_scale: float, apply_master_scale: bool) -> Dictionary:
+		height_gain: float, alpha_scale: float, apply_master_scale: bool,
+		tail_gain: float = 1.0) -> Dictionary:
 	if not is_wind:
 		return _integrate_swell(solver, cascade, height_gain, alpha_scale, apply_master_scale)
 	var tile_length: float = float(solver.tile_lengths[cascade])
@@ -153,6 +239,7 @@ static func _integrate_component(solver, cascade: int, is_wind: bool,
 	var variance := 0.0
 	var wavelength_sum := 0.0
 	var slope_variance := 0.0
+	var tail_slope := 0.0
 	var stokes := Vector2.ZERO
 	var moment_0 := 0.0
 	var moment_1 := 0.0
@@ -162,6 +249,9 @@ static func _integrate_component(solver, cascade: int, is_wind: bool,
 	for radial_index in K_SAMPLES:
 		var k: float = exp(log(k_min) + (float(radial_index) + 0.5) * log_step)
 		var radial_width: float = k * log_step
+		var omega: float = _dispersion_and_derivative(k, depth).x
+		var tail_weight: float = smoothstep(TAIL_ONSET_RATIO, TAIL_FULL_RATIO, omega / wind_peak)
+		var tail_scale: float = 1.0 + (tail_gain - 1.0) * tail_weight
 		for angle_index in ANGLE_SAMPLES:
 			var theta: float = (float(angle_index) + 0.5) * angle_step
 			var kx: float = k * sin(theta)
@@ -170,7 +260,7 @@ static func _integrate_component(solver, cascade: int, is_wind: bool,
 				continue
 			var dispersion: Vector2 = _dispersion_and_derivative(k, depth)
 			var density := _wind_density(k, theta, dispersion.x, wind_peak, wind_speed,
-				wind_legacy_swell, spread, detail, wind_direction, wind_alpha, depth, gamma)
+				wind_legacy_swell, spread, detail, wind_direction, wind_alpha, depth, gamma) * tail_scale
 			var gain: float = 1.0 + (height_gain - 1.0) * exp(-k * 9.549)
 			var energy: float = density * dispersion.y * radial_width * angle_step \
 				* maxf(gain * gain, 0.0)
@@ -189,6 +279,7 @@ static func _integrate_component(solver, cascade: int, is_wind: bool,
 			moment_2 += raw_energy * long_weight * long_weight
 			wavelength_sum += energy * TAU / k
 			slope_variance += energy * k * k
+			tail_slope += energy * k * k * tail_weight
 			var exp_depth: float = exp(-2.0 * k * depth)
 			var finite_depth_stokes: float = 1.0 + 2.0 * exp_depth \
 				/ pow(maxf(1.0 - exp_depth, 1.0e-6), 2.0)
@@ -203,6 +294,7 @@ static func _integrate_component(solver, cascade: int, is_wind: bool,
 	return {
 		"variance": variance,
 		"slope": slope_variance,
+		"tail_slope": tail_slope,
 		"stokes": stokes,
 		"wavelength_sum": wavelength_sum,
 		"strain_covariance": strain_covariance,
@@ -339,7 +431,7 @@ static func _wind_density(k: float, theta: float, omega: float, peak_frequency: 
 	var spectrum: float = _tma_spectrum(omega, peak_frequency, alpha, depth, gamma)
 	var directional: float = _hasselmann_directional_spread(
 		omega, peak_frequency, wind_speed, swell, theta - wind_direction)
-	var direction: float = lerpf(0.5 / PI, directional, 1.0 - spread * 0.9)
+	var direction: float = lerpf(_cosine_squared_spread(theta - wind_direction), directional, 1.0 - spread * 0.9)
 	var detail_factor: float = exp(-(1.0 - detail) * (1.0 - detail) * k * k)
 	return spectrum * direction * detail_factor
 
@@ -362,6 +454,12 @@ static func _longuet_higgins_normalization(spread_power: float) -> float:
 static func _longuet_higgins_function(spread_power: float, theta: float) -> float:
 	return _longuet_higgins_normalization(spread_power) \
 		* pow(absf(cos(theta * 0.5)), 2.0 * spread_power)
+
+
+## Pierson-Neumann-James cosine-squared spreading: nothing travels against the wind.
+static func _cosine_squared_spread(theta: float) -> float:
+	var forward := maxf(cos(theta), 0.0)
+	return 2.0 / PI * forward * forward
 
 
 static func _hasselmann_directional_spread(omega: float, peak_frequency: float,

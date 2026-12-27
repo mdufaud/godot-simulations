@@ -1,0 +1,56 @@
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    uint i = uint(cell_index(p));
+    uint target = (1u - control.flags.x) * pixel_count() + i;
+    vec4 result = water[target];
+#if SHORE_SIM_SURFACE
+    vec2 world = world_position(p);
+    float mask = sea_weight(world, bed[i]);
+    float weight = params.misc.z == 0 ? 1.0 : 0.5;
+    // The rate diverges towards mask 1: the forced ring holds the target exactly.
+    float blend = params.boundary.x > 0.5 ? min(weight * SHORE_RELAXATION_RATE_HZ * mask * mask
+        / max(1.0 - mask, 1.0e-4) * control.clock.w, 1.0) : 0.0;
+    if (params.boundary.x > 0.5 && mask > 0.999) blend = 1.0;
+    float before = result.x;
+    bool completes = params.misc.z != 0 && control.counts.z != 0u;
+    // The long wave the display removes: the target of this very state.
+    vec3 incoming = blend > 0.0 || completes ? offshore(world, bed[i]) : vec3(0.0);
+    if (blend > 0.0) {
+        float depth = max(incoming.x - bed[i], 0.0);
+        // Invariants along the travel direction: u + 2c comes from the drawn wave,
+        // u - 2c stays the solver's, so returning water leaves freely.
+        DrawnPoint wave = offshore_wave;
+        vec2 n = wave.field.heading;
+        float still_depth = max(-bed[i], 0.0);
+        float rest = sqrt(params.domain.z * still_depth);
+        vec2 flow = velocity(result);
+        float going = dot(incoming.yz, n) + 2.0 * sqrt(params.domain.z * depth);
+        float returning = dot(flow, n) - 2.0 * sqrt(params.domain.z * max(result.x, 0.0));
+        returning = mix(returning, -2.0 * rest, smoothstep(2.5, 4.5, still_depth));
+        float c = max(going - returning, 0.0) * 0.25;
+        float h = c * c / params.domain.z;
+        vec3 wanted = vec3(h, h * n * 0.5 * (going + returning));
+        result.xyz = mix(result.xyz, wanted, blend);
+        foam[target].xy *= result.x / max(before, 1.0e-8);
+        // Tracer = (cover, cover * age) * depth: a drawn front only adds cover and makes it young.
+        float laid = wave.foam * smoothstep(0.0, 0.3, mask);
+        if (result.x > params.domain.w && laid > 0.02) {
+            float cover = clamp(foam[target].x / result.x, 0.0, 1.0);
+            float age = clamp(foam[target].y / max(foam[target].x, 1.0e-8), 0.0, 1.0);
+            cover = max(cover, laid);
+            age *= exp(-drawn_renewed(wave.roller) * smoothstep(0.0, 0.3, mask) * drawn_params[3].z * weight * control.clock.w);
+            foam[target].xy = vec2(cover, cover * age) * result.x;
+        }
+    }
+    float budget_weight = params.misc.z == 0 ? 0.5 : 1.0;
+    balance[i].y += budget_weight * (result.x - before) * params.domain.y * params.domain.y;
+    water[target] = result;
+    if (completes) {
+        completed[pixel_count() + i] = vec4(result.xyz, incoming.x);
+        completed_foam[pixel_count() + i] = foam[target];
+        completed_drift[pixel_count() + i] = drift[target];
+    }
+#endif
+}

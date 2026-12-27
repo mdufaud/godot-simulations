@@ -181,9 +181,9 @@ func _apply_environment() -> void:
 		return
 	_applied_mood = _mood
 	var env := world_env.environment
-	var cold_zenith := Color(0.045, 0.075, 0.075)
-	var cold_horizon := Color(0.18, 0.24, 0.21)
-	var cold_haze := Color(0.13, 0.17, 0.15)
+	var cold_zenith := Color(0.17, 0.21, 0.23)
+	var cold_horizon := Color(0.56, 0.63, 0.61)
+	var cold_haze := Color(0.42, 0.49, 0.47)
 	sun.light_energy = lerpf(_look.sun_energy, _look.sun_energy * 0.55, _mood)
 	sun.light_color = _look.sun_color.lerp(Color(0.72, 0.76, 0.78), _mood)
 	sky_material.set_shader_parameter("zenith_color", _look.sky_zenith.lerp(cold_zenith, _mood))
@@ -191,10 +191,12 @@ func _apply_environment() -> void:
 	sky_material.set_shader_parameter("haze_color", _look.haze_color.lerp(cold_haze, _mood))
 	sky_material.set_shader_parameter("sun_color",
 		_look.sun_disk_color.lerp(Color(0.26, 0.34, 0.42), _mood))
-	sky_material.set_shader_parameter("energy", lerpf(_look.sky_energy, 0.62, _mood))
+	sky_material.set_shader_parameter("energy", lerpf(_look.sky_energy, 0.85, _mood))
 	sky_material.set_shader_parameter("storm_mood", _mood)
+	# An overcast dome darkens steadily from the horizon to the zenith.
+	sky_material.set_shader_parameter("gradient_height", lerpf(0.34, 0.45, _mood))
 	env.ambient_light_sky_contribution = lerpf(1.0, 0.58, _mood)
-	env.tonemap_exposure = lerpf(_look.exposure, maxf(_look.exposure * 0.82, 0.82), _mood)
+	env.tonemap_exposure = _look.exposure
 	surface_fog_density = lerpf(_look.fog_density, maxf(_look.fog_density, 0.001), _mood)
 	surface_fog_color = _look.fog_color.lerp(Color(0.1, 0.15, 0.17), _mood)
 	if not underwater:

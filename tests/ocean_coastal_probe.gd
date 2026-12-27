@@ -2,8 +2,6 @@ extends RefCounted
 
 ## Regression probes for the island coastal base (milestone A of the ocean
 ## handoff). Modes:
-##  - "island_spectrum": entering Island Beach must not recalibrate the FFT
-##    spectrum (depth, spectral moments, displacement field at equal time).
 ##  - "seam": ring injection must honor source_depth_m for orbital velocity,
 ##    pack every cascade that passes the wavelength cutoff, and deliver the
 ##    incident wave across the rim with <=5% amplitude rupture and <=5%
@@ -42,8 +40,6 @@ static var _init_ok := false
 
 static func run(tree: SceneTree, check: Callable, mode: String) -> void:
 	match mode:
-		"island_spectrum":
-			await _island_spectrum(tree, check)
 		"seam":
 			await _seam(tree, check)
 		"dispersion":
@@ -60,59 +56,6 @@ static func run(tree: SceneTree, check: Callable, mode: String) -> void:
 			await _breaking_diffusion(tree, check)
 		_:
 			check.call(false, "ocean_coastal_probe: unknown mode %s" % mode)
-
-
-static func _island_spectrum(tree: SceneTree, check: Callable) -> void:
-	var demo: Node = (load(SCENE_PATH) as PackedScene).instantiate()
-	demo.quality.fallback_tier = OceanQualityProfile.Tier.LOW
-	tree.root.add_child(demo)
-	if not await _wait_scene(tree, demo):
-		check.call(false, "island_spectrum: open ocean did not initialize")
-		_release_scene(tree, demo)
-		return
-	demo.apply_preset(1)
-	await _frames(tree, 4)
-	demo.set_frozen(true)
-	demo.set_process(false)
-	demo.set_physics_process(false)
-	var open := _sea_state(demo)
-	var open_field: PackedFloat32Array = await _fresh_displacement(tree, demo)
-	demo.set_process(true)
-	demo.set_physics_process(true)
-	demo.set_scene_mode(1, false)
-	if not await _wait_scene(tree, demo):
-		check.call(false, "island_spectrum: island mode did not initialize")
-		_release_scene(tree, demo)
-		return
-	demo.set_frozen(true)
-	demo.set_process(false)
-	demo.set_physics_process(false)
-	var island := _sea_state(demo)
-	var island_field: PackedFloat32Array = await _fresh_displacement(tree, demo)
-	check.call(is_equal_approx(island.depth, open.depth),
-		"entering Island Beach recalibrated the FFT spectrum depth (%.3f m -> %.3f m)"
-			% [open.depth, island.depth])
-	check.call(absf(island.period - open.period) < 1.0e-9,
-		"entering Island Beach changed the effective swell period (%.6f s -> %.6f s)"
-			% [open.period, island.period])
-	check.call(absf(island.m0 - open.m0) < 1.0e-9 and absf(island.m1 - open.m1) < 1.0e-9
-		and absf(island.m2 - open.m2) < 1.0e-9,
-		"entering Island Beach changed the spectral moments (m0 %.9f -> %.9f)"
-			% [open.m0, island.m0])
-	var max_diff := 0.0
-	for i in open_field.size():
-		max_diff = maxf(max_diff, absf(open_field[i] - island_field[i]))
-	check.call(max_diff < 0.002,
-		"FFT displacement field changed on island entry at equal time (max diff %.6f)" % max_diff)
-	print("OCEAN ISLAND SPEC open_depth=%.3f island_depth=%.3f field_diff=%.6f m0=%.9f period=%.6f" % [
-		open.depth, island.depth, max_diff, open.m0, open.period])
-	demo.set_process(true)
-	demo.set_physics_process(true)
-	demo.set_scene_mode(0, false)
-	if await _wait_scene(tree, demo):
-		check.call(is_equal_approx(demo.solver.water_depth, open.depth),
-			"return to Open Ocean did not restore the spectrum depth (%.3f)" % demo.solver.water_depth)
-	_release_scene(tree, demo)
 
 
 static func _seam(tree: SceneTree, check: Callable) -> void:
@@ -773,34 +716,6 @@ static func _world(x: int, y: int) -> Vector2:
 	return (Vector2(x, y) + Vector2(0.5, 0.5)) * CELL - Vector2.ONE * DOMAIN * 0.5
 
 
-static func _sea_state(demo: Node) -> Dictionary:
-	var moments: Dictionary = demo.solver.physical_moments()
-	return {
-		"depth": float(demo.solver.water_depth),
-		"period": float(demo.solver.effective_swell_period()),
-		"m0": float(moments.get("m0", 0.0)),
-		"m1": float(moments.get("m1", 0.0)),
-		"m2": float(moments.get("m2", 0.0)),
-	}
-
-
-static func _fresh_displacement(_tree: SceneTree, demo: Node) -> PackedFloat32Array:
-	RenderingServer.call_on_render_thread(func():
-		demo.solver.initialized = false
-		demo.solver.init_render()
-	)
-	await RenderingServer.frame_post_draw
-	await _frames(Engine.get_main_loop() as SceneTree, 2)
-	RenderingServer.call_on_render_thread(demo.solver.step_render.bind(DT, DT, Vector2.ZERO))
-	await RenderingServer.frame_post_draw
-	var n: int = demo.solver.map_size
-	var bytes: PackedByteArray = await TextureReadback.new().read_layer(
-		demo.solver.get_displacement_tex_rid(), 0, n * n * 8)
-	var image := Image.create_from_data(n, n, false, Image.FORMAT_RGBAH, bytes)
-	image.convert(Image.FORMAT_RGBAF)
-	return image.get_data().to_float32_array()
-
-
 static func _wait_scene(tree: SceneTree, demo: Node) -> bool:
 	var deadline := Time.get_ticks_msec() + 45000
 	while Time.get_ticks_msec() < deadline:
@@ -841,20 +756,22 @@ static func run_dispersive_convergence(tree: SceneTree, check: Callable, anderso
 		check.call(false, "dispersive convergence: medium quality did not initialize")
 		await _release_scene(tree, demo)
 		return
+	demo.set_process(true)
 	demo.set_capture_scene(1)
 	demo.set_capture_view("coast")
 	var coast_ready := false
-	for _frame in 180:
+	for _frame in 900:
 		await RenderingServer.frame_post_draw
 		if demo.solver.initialized and demo.solver.shore_enabled \
 				and demo.solver.shore_solver._initialized:
 			coast_ready = true
 			break
+	demo.set_process(false)
 	if not coast_ready:
 		check.call(false, "dispersive convergence: island coast did not initialize")
 		await _release_scene(tree, demo)
 		return
-	demo.apply_preset(3)
+	demo.apply_preset(4)
 	demo.set_capture_height_gain(5.0)
 	demo.set_capture_time(0.0)
 	demo.set_time_scale(1.0)

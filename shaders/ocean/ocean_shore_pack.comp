@@ -42,9 +42,18 @@ void main() {
         float local_k = local_wave_number(omega, params.physical.x, k);
         float shoal = sqrt(ring_group_velocity(k, params.physical.z)
             / max(ring_group_velocity(local_k, params.physical.x), 1.0e-6));
+#if SHORE_SIM_SURFACE
+        // Target = the displayed long waves: no shoaling, deep-water celerity.
+        local_k = k;
+        shoal = 1.0;
+#endif
         height = mul_complex(a + b, current_phase) * shoal;
         vec2 traveling = mul_complex(a - b, current_phase) * shoal;
+#if SHORE_SIM_SURFACE
+        float depth_average = omega / k;
+#else
         float depth_average = omega / max(local_k * params.tiles.w, 1.0e-8);
+#endif
         horizontal = traveling * (depth_average * world_k.x / k);
         vertical_z = traveling * (depth_average * world_k.y / k);
         float current_frequency = dot(world_k, control.forcing.yz);

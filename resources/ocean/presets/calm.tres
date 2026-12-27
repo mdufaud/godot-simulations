@@ -1,6 +1,7 @@
 [gd_resource type="Resource" script_class="OceanPreset" format=3 uid="uid://ocean_preset_calm"]
 
 [ext_resource type="Script" path="res://scripts/ocean/ocean_preset.gd" id="1_preset"]
+[ext_resource type="Resource" path="res://resources/ocean/surf/gentle.tres" id="2_surf"]
 
 [resource]
 script = ExtResource("1_preset")
@@ -23,7 +24,8 @@ wind_wave_height_m = 0.18
 wind_wave_length_m = 4.5
 crest_bias = 0.34
 crest_gain = 1.75
-whitecap = 0.55
+foam_coverage = 0.0
 foam_amount = 0.0
-foam_persistence = 1.6
+foam_persistence = 2.0
 spray_amount = 0.0
+surf = ExtResource("2_surf")

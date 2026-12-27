@@ -1,133 +1,62 @@
 #define PI 3.141592653589793
 #define GRAVITY 9.81
 
-layout(rgba16f, set = 0, binding = 0) readonly uniform image2DArray offshore_displacement;
-layout(rgba16f, set = 0, binding = 1) readonly uniform image2DArray offshore_velocity;
-layout(rgba32f, set = 0, binding = 2) readonly uniform image2DArray local_state_source;
-layout(rgba32f, set = 0, binding = 3) writeonly uniform image2DArray local_state_target;
-layout(rgba16f, set = 0, binding = 4) writeonly uniform image2D local_output;
-layout(rgba32f, set = 0, binding = 8) readonly uniform image2DArray local_state_previous;
-layout(rgba32f, set = 0, binding = 9) readonly uniform image2DArray local_state_current;
+// Surface height and velocity potential of the waves that bodies make, over the flat sea bed.
+layout(rg32f, set = 0, binding = 0) readonly uniform image2D wake_source;
+layout(rg32f, set = 0, binding = 1) writeonly uniform image2D wake_target;
+layout(rgba16f, set = 0, binding = 2) writeonly uniform image2D wake_output;
 
-layout(std430, set = 0, binding = 5) restrict buffer ButterflyBuffer {
+layout(std430, set = 0, binding = 3) restrict buffer ButterflyBuffer {
     vec4 butterfly[];
 };
-layout(std430, set = 0, binding = 6) restrict buffer FFTBuffer {
+layout(std430, set = 0, binding = 4) restrict buffer FFTBuffer {
     vec2 fft_data[];
 };
-layout(std430, set = 0, binding = 7) readonly restrict buffer WakeImpulseBuffer {
+layout(std430, set = 0, binding = 5) readonly restrict buffer WakeImpulseBuffer {
     vec4 wake_impulses[MAX_IMPULSES];
 };
-layout(std430, set = 0, binding = 10) readonly restrict buffer PressureForceBuffer {
+layout(std430, set = 0, binding = 6) readonly restrict buffer PressureForceBuffer {
     vec4 pressure_forces[MAX_IMPULSES];
 };
+layout(rg32f, set = 0, binding = 7) readonly uniform image2D wake_newest;
 
 layout(push_constant, std430) uniform LocalParams {
-    vec4 grid;
-    vec4 domain;
-    vec4 time;
-    vec4 ocean;
-    vec4 terrain;
-    vec4 render;
-    ivec4 cfg;
+    vec4 grid; // domain length, water depth, time step or display blend, shortest wavelength
+    vec4 centers; // newest state, state before it
+    vec4 motion; // current, centre of the window being written
+    ivec4 cfg; // impulses, pressures, forward FFT, start from rest
 } lp;
 
 #define FFT_IDX(p_x, p_y, p_layer, p_half) \
-    (((uint(lp.cfg.x) * 2u + uint(p_half)) * LOCAL_SPECTRA + uint(p_layer)) \
+    ((uint(p_half) * LOCAL_SPECTRA + uint(p_layer)) \
         * LOCAL_N * LOCAL_N + uint(p_y) * LOCAL_N + uint(p_x))
 
 vec2 world_at(ivec2 id) {
-    return lp.render.xy + ((vec2(id) + 0.5) / float(LOCAL_N) - 0.5) * lp.grid.x;
+    return lp.motion.zw + ((vec2(id) + 0.5) / float(LOCAL_N) - 0.5) * lp.grid.x;
 }
 
-vec4 sample_displacement(int cascade, float tile, vec2 world) {
-    float n = lp.grid.z;
-    vec2 uv = world / tile;
-    vec2 f = uv - floor(uv);
-    vec2 grid = f * n - 0.5;
-    ivec2 i0 = ivec2(floor(grid));
-    vec2 t = grid - vec2(i0);
-    ivec2 dims = ivec2(int(n));
-    ivec2 w0 = (i0 + dims) % dims;
-    ivec2 w1 = (i0 + dims + ivec2(1)) % dims;
-    vec4 c00 = imageLoad(offshore_displacement, ivec3(w0.x, w0.y, cascade));
-    vec4 c10 = imageLoad(offshore_displacement, ivec3(w1.x, w0.y, cascade));
-    vec4 c01 = imageLoad(offshore_displacement, ivec3(w0.x, w1.y, cascade));
-    vec4 c11 = imageLoad(offshore_displacement, ivec3(w1.x, w1.y, cascade));
-    return mix(mix(c00, c10, t.x), mix(c01, c11, t.x), t.y);
-}
-
-vec4 sample_velocity(int cascade, float tile, vec2 world) {
-    float n = lp.grid.w;
-    vec2 uv = world / tile;
-    vec2 f = uv - floor(uv);
-    vec2 grid = f * n - 0.5;
-    ivec2 i0 = ivec2(floor(grid));
-    vec2 t = grid - vec2(i0);
-    ivec2 dims = ivec2(int(n));
-    ivec2 w0 = (i0 + dims) % dims;
-    ivec2 w1 = (i0 + dims + ivec2(1)) % dims;
-    vec4 c00 = imageLoad(offshore_velocity, ivec3(w0.x, w0.y, cascade));
-    vec4 c10 = imageLoad(offshore_velocity, ivec3(w1.x, w0.y, cascade));
-    vec4 c01 = imageLoad(offshore_velocity, ivec3(w0.x, w1.y, cascade));
-    vec4 c11 = imageLoad(offshore_velocity, ivec3(w1.x, w1.y, cascade));
-    return mix(mix(c00, c10, t.x), mix(c01, c11, t.x), t.y);
-}
-
-vec4 sample_local_state(int bank, vec2 world, vec2 center) {
-    float n = float(LOCAL_N);
+bool state_cells(vec2 world, vec2 center, out ivec2 low, out ivec2 high, out vec2 between) {
     vec2 uv = (world - center) / lp.grid.x + 0.5;
-    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
-        return vec4(0.0);
-    }
-    vec2 grid = uv * n - 0.5;
-    ivec2 i0 = ivec2(floor(grid));
-    vec2 t = grid - vec2(i0);
-    ivec2 max_index = ivec2(int(n) - 1);
-    ivec2 w0 = clamp(i0, ivec2(0), max_index);
-    ivec2 w1 = clamp(i0 + ivec2(1), ivec2(0), max_index);
-    vec4 c00 = imageLoad(local_state_source, ivec3(w0.x, w0.y, bank));
-    vec4 c10 = imageLoad(local_state_source, ivec3(w1.x, w0.y, bank));
-    vec4 c01 = imageLoad(local_state_source, ivec3(w0.x, w1.y, bank));
-    vec4 c11 = imageLoad(local_state_source, ivec3(w1.x, w1.y, bank));
-    return mix(mix(c00, c10, t.x), mix(c01, c11, t.x), t.y);
+    vec2 grid = uv * float(LOCAL_N) - 0.5;
+    ivec2 cell = ivec2(floor(grid));
+    between = grid - vec2(cell);
+    low = clamp(cell, ivec2(0), ivec2(LOCAL_N_I - 1));
+    high = clamp(cell + 1, ivec2(0), ivec2(LOCAL_N_I - 1));
+    return all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)));
 }
 
-float bathymetry(vec2 world) {
-    if (lp.grid.x < 100.0) {
-        return lp.terrain.x;
-    }
-    float distance_squared = dot(world - lp.render.xy, world - lp.render.xy);
-    return clamp(lp.terrain.x - (lp.terrain.x - lp.terrain.z)
-        * exp(-distance_squared / (2.0 * lp.terrain.y * lp.terrain.y)),
-        lp.terrain.z, lp.terrain.x);
+// GLSL cannot pass an image with a format to a function.
+#define DEFINE_STATE_SAMPLER(p_name, p_state) \
+vec2 p_name(vec2 world, vec2 center) { \
+    ivec2 low; \
+    ivec2 high; \
+    vec2 between; \
+    if (!state_cells(world, center, low, high, between)) { \
+        return vec2(0.0); \
+    } \
+    return mix(mix(imageLoad(p_state, low).xy, imageLoad(p_state, ivec2(high.x, low.y)).xy, between.x), \
+        mix(imageLoad(p_state, ivec2(low.x, high.y)).xy, imageLoad(p_state, high).xy, between.x), between.y); \
 }
 
-float depth_band(int index) {
-    const float bands[5] = float[5](1.0, 4.0, 16.0, 64.0, 80.0);
-    return index == 4 ? max(lp.terrain.x, 2.0)
-        : min(bands[index], max(lp.terrain.x, 2.0));
-}
-
-vec3 depth_selection(float depth) {
-    float h = clamp(depth, 1.0, max(lp.terrain.x, 2.0));
-    for (int i = 0; i < 4; i++) {
-        float lower_depth = depth_band(i);
-        float upper_depth = depth_band(i + 1);
-        if (upper_depth <= lower_depth) {
-            continue;
-        }
-        if (h <= upper_depth) {
-            float t = (h - lower_depth) / (upper_depth - lower_depth);
-            return vec3(float(i), float(i + 1), t);
-        }
-    }
-    return vec3(4.0, 4.0, 0.0);
-}
-
-vec4 sample_depth_blended_state(vec2 world, vec2 center) {
-    vec3 selection = depth_selection(bathymetry(world));
-    vec4 a = sample_local_state(int(selection.x), world, center);
-    vec4 b = sample_local_state(int(selection.y), world, center);
-    return mix(a, b, selection.z);
-}
+DEFINE_STATE_SAMPLER(source_state, wake_source)
+DEFINE_STATE_SAMPLER(newest_state, wake_newest)

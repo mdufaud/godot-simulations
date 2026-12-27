@@ -246,7 +246,7 @@ func _wave_metrics(generation: int) -> Dictionary:
 			else:
 				derivative.append(image.get_data().to_float32_array())
 	var metrics: Dictionary = CaptureMetrics.measure(
-		displacement, derivative, map_size, _solver.tile_lengths, clampf(_solver.whitecap, 0.05, 0.95))
+		displacement, derivative, map_size, _solver.tile_lengths, OceanSolver.BREAKING_STRETCH_ONSET)
 	metrics["spectral_references"] = _solver.spectral_references()
 	if metrics.has("error"):
 		_fail(metrics.error, generation)
@@ -315,21 +315,24 @@ func _coast_metrics(generation: int) -> Dictionary:
 		if _current(generation) and _solver.shore_solver.enabled:
 			var shore: OceanShoreSolver = _solver.shore_solver
 			progress.control = shore._rd.buffer_get_data(shore._buffers.control, 0, 96)
-			progress.disp_diagnostic = shore._rd.buffer_get_data(shore._buffers.disp_diagnostic)
+			if shore._buffers.has("disp_diagnostic"):
+				progress.disp_diagnostic = shore._rd.buffer_get_data(shore._buffers.disp_diagnostic)
 	)
 	await RenderingServer.frame_post_draw
 	if not _current(generation):
 		return {}
 	var control: PackedByteArray = progress.control
 	var diagnostic: PackedFloat32Array = progress.disp_diagnostic.to_float32_array()
-	if diagnostic.size() != grid * grid * 4:
+	# The simulated surface runs no dispersive solve.
+	var dispersive := not config.sim_surface_enabled
+	if dispersive and diagnostic.size() != grid * grid * 4:
 		_fail("incomplete shore dispersion diagnostic readback", generation)
 		return {}
 	var max_dominance_ratio := 0.0
 	var dominance_ratio_rows := 0
 	var worst_residual := -INF
 	var worst_residual_cell := {}
-	for cell_z in grid:
+	for cell_z in grid if dispersive else 0:
 		var row_exceeds_ratio := false
 		for cell_x in grid:
 			var i := cell_z * grid + cell_x
@@ -346,58 +349,25 @@ func _coast_metrics(generation: int) -> Dictionary:
 					"physical_bed_gradient": diagnostic[offset + 2], "dominance_ratio": dominance_ratio}
 		if row_exceeds_ratio:
 			dominance_ratio_rows += 1
-	var visual_fields := {}
-	if config.visual_breakers_enabled:
-		for field in ["breaker", "contact"]:
-			var rid: RID = _solver.get_shore_breaker_texture_rid() if field == "breaker" \
-				else _solver.get_shore_contact_texture_rid()
-			var bytes := await _read_layer(rid, 0, generation)
-			if not _current(generation):
-				return {}
-			if bytes.size() != grid * grid * 8:
-				_fail("incomplete coastal visual field readback", generation)
-				return {}
-			var image := Image.create_from_data(grid, grid, false, Image.FORMAT_RGBAH, bytes)
-			image.convert(Image.FORMAT_RGBAF)
-			var values := image.get_data().to_float32_array()
-			var maxima := PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
-			var active := 0
-			for index in range(0, values.size(), 4):
-				for channel in 4:
-					if not is_finite(values[index + channel]):
-						_fail("non-finite coastal visual field", generation)
-						return {}
-					maxima[channel] = maxf(maxima[channel], values[index + channel])
-				if values[index + (3 if field == "breaker" else 2)] > 0.01:
-					active += 1
-			visual_fields[field] = {"max_channels": Array(maxima), "active_cells": active}
 	return {"enabled": true, "grid": grid,
-		"propagation_method": "shallow_water" if config.visual_breakers_enabled else "dispersive_boussinesq",
-		"crest_method": "fft_surface" if config.visual_breakers_enabled else "heightfield",
-		"foam_transport_method": "fft_velocity_semi_lagrangian" if config.visual_breakers_enabled else "shallow_water_tracer",
-		"sand_drying_time_constant_s": ShoreSolver.SAND_DRYING_S if config.visual_breakers_enabled else null,
-		"visual_fields": visual_fields,
-		"contact_retention_s": config.contact_retention_s,
+		"propagation_method": "dispersive_boussinesq",
+		"crest_method": "drawn_profile",
+		"foam_transport_method": "shallow_water_tracer",
 		"cell_m": config.domain_m / float(grid),
-		"surface_blend_width_m": config.surface_blend_width_m(),
-		"surface_depth_blend_m": [config.surface_depth_blend_m().x, config.surface_depth_blend_m().y],
-		"surface_parameterization": "fft_lateral" if config.visual_breakers_enabled else "tapered_fft",
 		"fft_foam_texture_size_px": _solver.foam_near_size,
-		"breaker_max_radius_m": config.breaker_max_radius_m,
-		"breaker_min_profile_width_m": config.BREAKER_MIN_PROFILE_CELLS * config.domain_m / grid,
 		"requested_height_gain": _solver.height_gain,
 		"applied_height_gain": _solver.effective_height_gain(),
 		"animated_crest_gpu_ms": null,
 		"breaking_dissipation": {"enabled": config.eddy_coefficient > 0.0,
 			"eddy_coefficient": config.eddy_coefficient,
-			"splitting": "after_rk2" if config.visual_breakers_enabled else "rk_stages",
+			"splitting": "rk_stages",
 			"gpu_ms": _solver.get_timings().get("coast_viscosity", null)},
-		"surface_query_method": "fft_surface" if config.visual_breakers_enabled else "underlying_heightfield",
+		"surface_query_method": "drawn_waves_and_heightfield",
 		"physical_time_s": control.decode_float(0) if control.size() == 96 else null,
 		"revision": control.decode_u32(24) if control.size() == 96 else null,
 		"backlog_s": control.decode_float(4) + control.decode_float(8) if control.size() == 96 else null,
 		"signal_m_s": control.decode_float(52) if control.size() == 96 else null,
-		"dispersion": {"enabled": false, "residual": null} if config.visual_breakers_enabled else {"enabled": true, "maximum_iterations": config.dispersive_iterations,
+		"dispersion": {"enabled": true, "maximum_iterations": config.dispersive_iterations,
 			"last_substep_total_iterations": (control.decode_u32(28) >> 8) if control.size() == 96 else null,
 			"last_substep_residual": control.decode_float(92) if control.size() == 96 else null,
 			"converged": control.decode_float(92) <= config.dispersive_tolerance if control.size() == 96 else null,
@@ -408,7 +378,7 @@ func _coast_metrics(generation: int) -> Dictionary:
 			"reference_kh_limit": config.DISPERSIVE_VALID_KH_MAX,
 			"worst_residual_cell": worst_residual_cell,
 			"max_dominance_ratio": max_dominance_ratio,
-			"dominance_ratio_ge_1_rows": dominance_ratio_rows},
+			"dominance_ratio_ge_1_rows": dominance_ratio_rows} if dispersive else {"enabled": false},
 		"max_flow_speed_m_s": max_speed, "max_depth_m": max_depth,
 		"max_eta_m": max_eta if wet > 0 else null,
 		"max_eta_depth_m": surface_values[(max_eta_cell.y * grid + max_eta_cell.x) * 4 + 3] if wet > 0 else null,

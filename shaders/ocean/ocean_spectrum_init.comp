@@ -29,6 +29,12 @@ float longuet_higgins_function(float s, float theta) {
     return longuet_higgins_normalization(s) * pow(abs(cos(theta * 0.5)), 2.0 * s);
 }
 
+// Pierson-Neumann-James cosine-squared spreading: nothing travels against the wind.
+float cosine_squared_spread(float theta) {
+    float forward = max(cos(theta), 0.0);
+    return 2.0 / PI * forward * forward;
+}
+
 float hasselmann_directional_spread(float w, float w_p, float wind_speed, float swell, float theta) {
     float p = w / w_p;
     float s = (w <= w_p)
@@ -73,8 +79,11 @@ vec2 spectrum_amplitude(ivec2 id) {
     float gamma = clamp(params.art_a.z, 1.0, 7.0);
     float s = tma_spectrum(w, params.spectrum_a.z, params.spectrum_a.y,
         params.spectrum_b.y, gamma);
+    // Short wind waves follow the wind's slope law; the gain is solved on the CPU.
+    s *= mix(1.0, params.foam_p.z,
+        smoothstep(TAIL_ONSET_RATIO, TAIL_FULL_RATIO, w / params.spectrum_a.z));
     float detail = params.spectrum_b.w;
-    float d = mix(0.5 / PI,
+    float d = mix(cosine_squared_spread(theta - params.spectrum_b.x),
         hasselmann_directional_spread(w, params.spectrum_a.z, params.spectrum_a.w,
             params.spectrum_b.z, theta - params.spectrum_b.x),
         1.0 - params.spectrum_c.x * 0.9) * exp(-(1.0 - detail) * (1.0 - detail) * k * k);

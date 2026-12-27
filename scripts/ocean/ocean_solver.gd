@@ -23,6 +23,10 @@ const FOAM_NOISE_TEXTURE := preload("res://resources/ocean/foam_detail.png")
 ## into black back-faces faster than foam can cover them.
 const CHOP_PER_CASCADE: PackedFloat32Array = [1.0, 1.0, 0.78]
 const TILE_LENGTHS: PackedFloat32Array = [2039.0, 111.0, 25.0]
+## Min-stretch onset of the breaking mask: cascade normals, shore foam and spray.
+const BREAKING_STRETCH_ONSET := 0.7
+## Share of the active foam left behind as residue each second, whatever its half-life.
+const RESIDUE_PER_ACTIVE_S := 0.06
 const JONSWAP_MAX_HEIGHT_GAIN := 3.0
 const JONSWAP_BASE_HEIGHT_KNEE_M := 8.0
 const JONSWAP_BASE_HEIGHT_LIMIT_M := 10.0
@@ -67,6 +71,7 @@ var velocity_solver := OceanVelocitySolver.new()
 var local_solver := OceanLocalSolver.new()
 var shore_solver := OceanShoreSolver.new()
 var shore_enabled := false
+var _water_sampler := RID()
 var shore_bathymetry := PackedFloat32Array()
 var _wake_mutex := Mutex.new()
 var _wake_impulses: Dictionary = {}
@@ -90,7 +95,15 @@ var height_gain := 1.0
 ## Overall amplitude multiplier; 1.0 preserves the spectral energy.
 ## Requires mark_spectrum_dirty().
 var amplitude_scale := 1.0
-var whitecap := 0.82
+## Multiplier on the wind's whitecap law: 1 follows it, 0 leaves the open sea bare.
+var foam_coverage := 1.0:
+	set(value):
+		foam_coverage = value
+		_spectral_mutex.lock()
+		_update_foam_threshold()
+		_spectral_mutex.unlock()
+## Jacobian value under which the near field foams, derived from the spectrum.
+var foam_threshold := SpectrumMetrics.NO_BREAKING_THRESHOLD
 var foam_amount := 3.5
 var foam_persistence := 5.0
 ## Accumulated sim time, pushed by the controller every frame.
@@ -115,9 +128,9 @@ var short_cascade_half_rate := false
 ## Production (FFT) wave model only: the tutorial keeps its own per-cascade
 ## ping-pong.
 var foam_near_enabled := true
-## Foam source of a fully breaking shoal wave, in the Jacobian-deficit units of
-## the spectral whitecaps (a strong whitecap is ~0.3): 1.0 buried the shoal.
-const LOCAL_BREAKING_SOURCE := 0.35
+const COAST_SETTLE_S := 14.0
+const COAST_SETTLE_STEP_S := 1.0 / 30.0
+const COAST_SETTLE_STEPS_PER_FRAME := 20
 var foam_near_size := 2048
 var foam_near_domain := 256.0
 ## Update the near feedback every Nth frame (Performance profile: 2).
@@ -164,11 +177,22 @@ var _render_center := Vector2.ZERO
 var _published_foam_state := {"center": Vector2.ZERO, "index": 0, "time": 0.0, "step": 0}
 var _foam_state_mutex := Mutex.new()
 var _spectral_mutex := Mutex.new()
+## Taken after _spectral_mutex, never before it.
+var _moments_mutex := Mutex.new()
 var _foam_near_read_index := 0
 var _foam_near_dt := 0.0
 var _near_center_prev := Vector2.ZERO
 var _foam_noise_rd := RID()
 var _foam_sampler := RID()
+## RenderingServer texture marking where solids cut the water, and its window
+## (centre x, centre z, size in metres, 1 when live), for the near-field foam.
+var contact_mask := RID()
+var contact_window := Vector4.ZERO
+var _coast_settled := true
+## water_sim() as the resources were built.
+var _coast_water := false
+var _foam_near_idle := false
+var _coast_time_s := -INF
 var _foam_reset_pending := false
 var _foam_near_reset_pending := false
 var _cascade_dirty: Array[bool] = []
@@ -178,8 +202,9 @@ var _timing_store := GpuTimingStore.new()
 
 
 static func shader_header(map_n: int) -> String:
-	return "#version 450\n#define MAP_SIZE %du\n#define MAP_SIZE_I %d\n#define MIN_WAVELENGTH_M %.8f\n#define NUM_SPECTRA %du\n\n" % [
+	return "#version 450\n#define MAP_SIZE %du\n#define MAP_SIZE_I %d\n#define MIN_WAVELENGTH_M %.8f\n#define NUM_SPECTRA %du\n#define TAIL_ONSET_RATIO %.4f\n#define TAIL_FULL_RATIO %.4f\n\n" % [
 		map_n, map_n, MIN_WAVELENGTH_M, NUM_SPECTRA,
+		SpectrumMetrics.TAIL_ONSET_RATIO, SpectrumMetrics.TAIL_FULL_RATIO,
 	]
 
 
@@ -248,24 +273,64 @@ func estimate_vram_bytes() -> int:
 		+ shore_solver.estimate_vram_bytes()
 
 
+## The coast water is simulated: every reader goes through ocean_water.gdshaderinc.
+func water_sim() -> bool:
+	return shore_enabled and shore_solver.config.sim_surface_enabled
+
+
+## Bindings of ocean_water_bindings.comp. Render thread, after init_render.
+func water_uniforms() -> Array[RDUniform]:
+	var uniforms: Array[RDUniform] = []
+	for rid: RID in [shore_solver.get_water_state_rid(), shore_solver.get_water_shape_rid(),
+			shore_solver.get_water_cover_rid(), shore_solver.get_far_bed_rid()]:
+		var uniform := RDUniform.new()
+		uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
+		uniform.binding = 20 + uniforms.size()
+		uniform.add_id(_water_sampler)
+		uniform.add_id(rid)
+		uniforms.append(uniform)
+	uniforms.append(_buffer_uniform(24, _buffers["water_params"]))
+	for index in 2:
+		var uniform := RDUniform.new()
+		uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
+		uniform.binding = 25 + index
+		uniform.add_id(_water_sampler)
+		uniform.add_id(shore_solver.get_drawn_texture_rid(index))
+		uniforms.append(uniform)
+	uniforms.append(_buffer_uniform(27, shore_solver.get_drawn_table_rid()))
+	return uniforms
+
+
+## Source a compute reader prepends; empty unless water_sim().
+func water_source() -> String:
+	if not water_sim():
+		return ""
+	return FileAccess.get_file_as_string(SHADER_DIR + "ocean_water.gdshaderinc") \
+		+ FileAccess.get_file_as_string(SHADER_DIR + "ocean_water_bindings.comp") \
+		+ FileAccess.get_file_as_string(SHADER_DIR + "ocean_drawn_wave.gdshaderinc")
+
+
+func _write_water_params_render() -> void:
+	var window := shore_solver.get_window()
+	var bytes := PackedFloat32Array([window.x, window.y, window.z, window.w,
+		shore_solver.get_far_domain_m(), _render_time, 0.0, 0.0]).to_byte_array()
+	_rd.buffer_update(_buffers["water_params"], 0, bytes.size(), bytes)
+
+
 func get_shore_texture_rid() -> RID:
-	return shore_solver.get_texture_rid() if shore_enabled else local_solver.get_coast_texture_rid()
+	return shore_solver.get_texture_rid() if shore_enabled else local_solver.get_wake_texture_rid()
+
+
+func get_shore_drift_texture_rid() -> RID:
+	return shore_solver.get_drift_texture_rid() if shore_enabled else local_solver.get_wake_texture_rid()
 
 
 func get_shore_foam_texture_rid() -> RID:
-	return shore_solver.get_foam_texture_rid() if shore_enabled else local_solver.get_coast_texture_rid()
-
-
-func get_shore_derivative_texture_rid() -> RID:
-	return shore_solver.get_derivative_texture_rid() if shore_enabled else local_solver.get_coast_texture_rid()
+	return shore_solver.get_foam_texture_rid() if shore_enabled else local_solver.get_wake_texture_rid()
 
 
 func get_shore_breaker_texture_rid() -> RID:
-	return shore_solver.get_breaker_texture_rid() if shore_enabled else local_solver.get_coast_texture_rid()
-
-
-func get_shore_contact_texture_rid() -> RID:
-	return shore_solver.get_contact_texture_rid() if shore_enabled else local_solver.get_coast_texture_rid()
+	return shore_solver.get_breaker_texture_rid() if shore_enabled else local_solver.get_wake_texture_rid()
 
 
 ## Queue world-space query points for the next step. Results land one frame
@@ -325,7 +390,9 @@ func set_foam_distance(distance: float) -> void:
 ## dispatch per cascade; phases stay stable thanks to the fixed seeds).
 func mark_spectrum_dirty() -> void:
 	local_solver.request_reset()
-	shore_solver.reset(false)
+	# The drawn waves that force a simulated coast do not read the spectrum.
+	if not water_sim():
+		shore_solver.reset()
 	_spectral_mutex.lock()
 	_spectral_references = SpectrumMetrics.compute(self)
 	_update_breaking_settings()
@@ -430,23 +497,27 @@ func init_render() -> void:
 	if not velocity_solver.init_render(_spectrum_tex, map_size, tile_lengths, water_depth):
 		free_render()
 		return
-	if not local_solver.init_render(_displacement_tex, velocity_solver.get_texture_rid(),
-			map_size, tile_lengths, OceanQualityProfile.COAST_SIZE[quality_tier],
-			OceanQualityProfile.WAKE_SIZE[quality_tier], water_depth):
+	if not local_solver.init_render(OceanQualityProfile.WAKE_SIZE[quality_tier], water_depth):
 		free_render()
 		return
 	if shore_enabled:
 		shore_solver.source_depth_m = OceanShoreSolver.RING_DEPTH_M
 		shore_solver.spectrum_depth_m = water_depth
 		if not shore_solver.init_render(_spectrum_tex, map_size, tile_lengths,
-				quality_tier, shore_bathymetry, _derivative_tex, _displacement_tex,
-				velocity_solver.get_texture_rid()):
+				quality_tier, shore_bathymetry, _derivative_tex):
 			free_render()
 			return
 
+	var water_define := "#define OCEAN_WATER_SIM\n" if water_sim() else ""
+	if water_sim():
+		var clamp_state := RDSamplerState.new()
+		clamp_state.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+		clamp_state.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+		_water_sampler = _rd.sampler_create(clamp_state)
+		_buffers["water_params"] = _rd.storage_buffer_create(32)
+		_write_water_params_render()
 	if not _compile_stage_render("foam_near", defines
-			+ "#define LOCAL_BREAKING_SOURCE %.4f\n" % LOCAL_BREAKING_SOURCE + deformation
-			+ FileAccess.get_file_as_string(SHADER_DIR + "ocean_foam_near.comp")):
+			+ deformation + FileAccess.get_file_as_string(SHADER_DIR + "ocean_foam_near.comp")):
 		return
 	_foam_mip_count = int(log(float(foam_near_size)) / log(2.0)) + 1
 	_foam_near_tex_a = _create_foam_array()
@@ -457,6 +528,11 @@ func init_render() -> void:
 	if not _compile_stage_render("foam_mipmap", defines
 			+ FileAccess.get_file_as_string(SHADER_DIR + "ocean_foam_mipmap.comp")):
 		return
+	_buffers["foam_solids"] = _rd.storage_buffer_create(16)
+	var mask_rd := RenderingServer.texture_get_rd_texture(contact_mask) if contact_mask.is_valid() else RID()
+	if not mask_rd.is_valid():
+		mask_rd = local_solver.get_wake_texture_rid()
+		contact_mask = RID()
 	for index in 2:
 		var output := get_foam_near_tex_rid(index)
 		for layer in 3:
@@ -472,9 +548,10 @@ func init_render() -> void:
 						_sampled_texture_uniform(0, _derivative_tex),
 						_sampled_texture_uniform(1, get_foam_near_tex_rid(1 - index)),
 						_image_uniform(2, view),
-						_sampled_texture_uniform(3, local_solver.get_coast_texture_rid()),
 						_sampled_texture_uniform(4, local_solver.get_wake_texture_rid()),
 						_sampled_texture_uniform(5, _displacement_tex),
+						_sampled_texture_uniform(9, mask_rd),
+						_buffer_uniform(11, _buffers["foam_solids"]),
 					]
 					_uniform_sets[stage] = _rd.uniform_set_create(uniforms, _shaders["foam_near"], 0)
 					_pipelines[stage] = _rd.compute_pipeline_create(_shaders["foam_near"])
@@ -485,10 +562,15 @@ func init_render() -> void:
 				previous_view = view
 	_foam_near_read_index = 0
 	_foam_near_dt = 0.0
+	_coast_water = water_sim()
+	_foam_near_idle = false
+	_coast_settled = not _coast_water
+	_coast_time_s = -INF
 
 	# GPU point queries: two tiny buffers plus one dispatch per submitted
 	# batch; results come back through buffer_get_data_async.
-	if not _compile_stage_render("query", defines + shore_solver.config.shoal_define() + deformation
+	if not _compile_stage_render("query", defines
+			+ water_define + deformation + water_source()
 			+ FileAccess.get_file_as_string(SHADER_DIR + "ocean_query.comp")):
 		return
 	_buffers["query_in"] = _rd.storage_buffer_create(MAX_QUERY_POINTS * 8)
@@ -499,11 +581,10 @@ func init_render() -> void:
 		_image_uniform(2, _displacement_tex),
 		_image_uniform(3, _derivative_tex),
 		_sampled_texture_uniform(4, velocity_solver.get_texture_rid()),
-		_sampled_texture_uniform(5, local_solver.get_coast_texture_rid()),
 		_sampled_texture_uniform(6, local_solver.get_wake_texture_rid()),
-		_sampled_texture_uniform(7, get_shore_texture_rid()),
-		_sampled_texture_uniform(8, get_shore_derivative_texture_rid()),
 	]
+	if water_sim():
+		query_uniforms.append_array(water_uniforms())
 	_uniform_sets["query"] = _rd.uniform_set_create(
 		query_uniforms, _shaders["query"], 0)
 	_query_has_pending = false
@@ -523,6 +604,30 @@ func init_render() -> void:
 
 	_frame = 0
 	initialized = true
+
+
+## A coast starts at rest: it first runs through the seconds before now, many steps a frame, so its surf is already there.
+func coast_settling() -> bool:
+	return initialized and shore_enabled and not _coast_settled
+
+
+func _step_coast_render(delta: float, impulses: PackedVector4Array, pressures: PackedVector4Array) -> void:
+	var foam := foam_amount if foam_feedback_enabled else 0.0
+	var foam_decay := 0.693 / maxf(foam_persistence, 0.05)
+	if _coast_settled:
+		shore_solver.step_render(delta, _render_time, current_velocity_m_s, foam, foam_decay, impulses, pressures)
+		return
+	# The coast keeps its own clock: it has to end on the very time of the display.
+	_coast_time_s = maxf(_coast_time_s, _render_time - COAST_SETTLE_S)
+	shore_solver.profiling = false
+	for step in COAST_SETTLE_STEPS_PER_FRAME:
+		var step_s := minf(_render_time - _coast_time_s, COAST_SETTLE_STEP_S)
+		_coast_time_s += step_s
+		_coast_settled = _render_time - _coast_time_s < 1.0e-4
+		shore_solver.step_render(step_s, _coast_time_s, current_velocity_m_s,
+			foam, foam_decay, PackedVector4Array())
+		if _coast_settled:
+			break
 
 
 func _compile_stage_render(stage: String, source: String) -> bool:
@@ -569,6 +674,10 @@ func step_render(delta: float, step_time: float = -1.0, step_center: Vector2 = V
 			if i < num_cascades() - 1 or not short_cascade_half_rate \
 					or _frame % 2 == 0 or _cascade_dirty[i]:
 				cascade_list.append(i)
+	# A coast never reads cascade 0: its layers stay as cleared.
+	if _coast_water:
+		cascade_list.erase(0)
+		_cascade_dirty[0] = false
 
 	if profiling:
 		_rd.capture_timestamp("ocean/start")
@@ -615,23 +724,31 @@ func step_render(delta: float, step_time: float = -1.0, step_center: Vector2 = V
 		if shore_enabled:
 			shore_solver.source_depth_m = OceanShoreSolver.RING_DEPTH_M
 			shore_solver.spectrum_depth_m = water_depth
-			shore_solver.whitecap_threshold = whitecap
+			shore_solver.whitecap_threshold = BREAKING_STRETCH_ONSET
 			shore_solver.profiling = profiling
 			var incident_angle := swell_direction_rad if _breaking_settings.w > 0.5 else wind_direction
 			shore_solver.incident_direction = Vector2(cos(incident_angle), sin(incident_angle))
-			shore_solver.step_render(delta, _render_time, current_velocity_m_s,
-				foam_amount if foam_feedback_enabled else 0.0,
-				0.693 / maxf(foam_persistence, 0.05),
-				impulses, pressures)
+			_step_coast_render(delta, impulses, pressures)
 		else:
 			local_solver.step_render(delta, _render_time, _render_center,
 				current_velocity_m_s, impulses, pressures)
 		if profiling:
 			_rd.capture_timestamp("ocean/coast" if shore_enabled else "ocean/local")
+	var solids := PackedFloat32Array([contact_window.x, contact_window.y, contact_window.z,
+		contact_window.w if contact_mask.is_valid() else 0.0]).to_byte_array()
+	_rd.buffer_update(_buffers["foam_solids"], 0, solids.size(), solids)
+	if water_sim():
+		_write_water_params_render()
+	var near_idle := _coast_water and wind_speed <= OceanCoastalConfig.COAST_WHITECAP_WIND_ONSET_M_S
+	# Cleared on the way out, so the field starts clean when the wind comes back.
+	if near_idle and not _foam_near_idle:
+		_clear_foam_fields()
+		_foam_near_read_index = 0
+	_foam_near_idle = near_idle
 	cl = _rd.compute_list_begin()
 	# Near-field feedback once per (stride) frames, on the accumulated dt.
 	_foam_near_dt += delta
-	if foam_near_enabled:
+	if foam_near_enabled and not near_idle:
 		if _frame % maxi(foam_near_stride, 1) == 0:
 			var near_stage := "foam_near_ab" if _foam_near_read_index == 0 \
 				else "foam_near_ba"
@@ -655,9 +772,7 @@ func step_render(delta: float, step_time: float = -1.0, step_center: Vector2 = V
 	_frame += 1
 	_foam_state_mutex.lock()
 	_published_foam_state = {"center": _near_center_prev, "index": _foam_near_read_index,
-		"time": _render_time, "step": _frame, "local_centers": Vector4(
-			local_solver.coast_center().x, local_solver.coast_center().y,
-			local_solver.wake_center().x, local_solver.wake_center().y)}
+		"time": _render_time, "step": _frame, "wake_center": local_solver.wake_center()}
 	_foam_state_mutex.unlock()
 
 
@@ -683,7 +798,7 @@ func _dispatch_pending_queries() -> void:
 		in_bytes.encode_float(i * 8 + 4, points[i].y)
 	_rd.buffer_update(_buffers["query_in"], 0, in_bytes.size(), in_bytes)
 	var pc := PackedByteArray()
-	pc.resize(96)
+	pc.resize(80)
 	pc.encode_float(0, tile_lengths[0])
 	pc.encode_float(4, tile_lengths[1])
 	pc.encode_float(8, tile_lengths[2])
@@ -691,23 +806,12 @@ func _dispatch_pending_queries() -> void:
 	pc.encode_s32(16, num_cascades())
 	pc.encode_s32(20, points.size())
 	pc.encode_s32(24, 1 if physical_features_enabled else 0)
-	var coast_center: Vector2 = local_solver.coast_center()
 	var wake_center: Vector2 = local_solver.wake_center()
-	pc.encode_float(32, coast_center.x)
-	pc.encode_float(36, coast_center.y)
 	pc.encode_float(40, wake_center.x)
 	pc.encode_float(44, wake_center.y)
-	pc.encode_float(48, OceanLocalSolver.COAST_DOMAIN_M)
 	pc.encode_float(52, OceanLocalSolver.WAKE_DOMAIN_M)
 	pc.encode_float(64, current_velocity_m_s.x)
 	pc.encode_float(68, current_velocity_m_s.y)
-	var shore_depth_blend := shore_solver.config.surface_depth_blend_m()
-	pc.encode_float(72, shore_depth_blend.x)
-	pc.encode_float(76, shore_depth_blend.y)
-	pc.encode_float(80, 1.0 if shore_enabled else 0.0)
-	pc.encode_float(84, shore_solver.config.domain_m)
-	pc.encode_float(88, shore_solver.config.surface_blend_width_m())
-	pc.encode_float(92, 1.0 if shore_solver.config.visual_breakers_enabled else 0.0)
 	var cl := _rd.compute_list_begin()
 	_dispatch(cl, "query", pc, 1, 1, 1)
 	_rd.compute_list_end()
@@ -771,8 +875,8 @@ func query_render() -> void:
 		_dispatch_pending_queries()
 
 
-func local_centers() -> Vector4:
-	return foam_state().get("local_centers", Vector4(OceanLocalSolver.COAST_CENTER.x, OceanLocalSolver.COAST_CENTER.y, 0.0, 0.0))
+func wake_center() -> Vector2:
+	return foam_state().get("wake_center", Vector2.ZERO)
 
 
 func add_wake_impulse(body_id: int, position: Vector2, impulse: Vector2) -> void:
@@ -829,6 +933,8 @@ func free_render() -> void:
 			_rd.free_rid(tex)
 	if _foam_sampler.is_valid():
 		_rd.free_rid(_foam_sampler)
+	if _water_sampler.is_valid():
+		_rd.free_rid(_water_sampler)
 	for stage in _pipelines:
 		if _pipelines[stage].is_valid():
 			_rd.free_rid(_pipelines[stage])
@@ -847,6 +953,7 @@ func free_render() -> void:
 	_foam_near_tex_b = RID()
 	_foam_noise_rd = RID()
 	_foam_sampler = RID()
+	_water_sampler = RID()
 	_cascade_dirty.clear()
 
 
@@ -951,10 +1058,20 @@ func physical_moments() -> Dictionary:
 		swell, spread, detail, wind_direction, swell_height_m, effective_swell_period(),
 		swell_direction_rad, swell_spread, map_size,
 		tile_lengths[0], tile_lengths[1], tile_lengths[2]])
+	_moments_mutex.lock()
 	if key != _moment_key:
 		_physical_moments = SpectrumMetrics.unscaled_moments(self)
 		_moment_key = key
-	return _physical_moments
+	var moments := _physical_moments
+	_moments_mutex.unlock()
+	return moments
+
+
+## Gain the wind tail needs at amplitude 1; 1 for the tutorial waves.
+func tail_gain() -> float:
+	if wave_model != WaveModel.FFT:
+		return 1.0
+	return SpectrumMetrics.solve_tail_gain(physical_moments(), wind_speed)
 
 
 func _soft_limit(value: float, knee: float, limit: float) -> float:
@@ -1033,16 +1150,15 @@ func _pack_near_push_constant(dt: float, layer: int = 0) -> PackedByteArray:
 	var foam_growth := maxf(foam_amount, 0.0) * 7.5 \
 		if foam_feedback_enabled else 0.0
 	pc.encode_float(16, dt * 0.693 / maxf(foam_persistence, 0.05))
-	pc.encode_float(20, dt * maxf(0.693 / maxf(foam_persistence * 0.5, 0.02),
-		1.15 * maxf(0.5, 10.0 - foam_amount)))
-	pc.encode_float(24, dt * 0.693 / maxf(foam_persistence, 0.05) * 0.35)
+	pc.encode_float(20, dt * 1.15 * maxf(0.5, 10.0 - foam_amount))
+	pc.encode_float(24, dt * RESIDUE_PER_ACTIVE_S)
 	pc.encode_float(28, dt * foam_growth)
 	pc.encode_float(32, foam_field_domains()[layer])
 	pc.encode_float(36, dt)
 	pc.encode_float(40, 1.0)
 	pc.encode_float(44, float(foam_near_size))
 	var enabled_mask := 0
-	for i in num_cascades():
+	for i in range(1 if _coast_water else 0, num_cascades()):
 		enabled_mask |= 1 << i
 	pc.encode_s32(48, layer)
 	pc.encode_s32(52, enabled_mask)
@@ -1051,24 +1167,34 @@ func _pack_near_push_constant(dt: float, layer: int = 0) -> PackedByteArray:
 	pc.encode_float(64, tile_lengths[0])
 	pc.encode_float(68, tile_lengths[1])
 	pc.encode_float(72, tile_lengths[2])
-	pc.encode_float(76, clampf(whitecap, 0.05, 0.95))
+	spectral_references()
+	pc.encode_float(76, foam_threshold)
 	pc.encode_float(80, _render_time)
-	pc.encode_float(84, 0.0)
+	pc.encode_float(84, wind_direction)
 	# Waves travel world (cos θ, sin θ): the FFT texture axes swap into world
 	# axes, the same convention the rain and spray layers already follow.
 	var drift := foam_drift_velocity()
 	pc.encode_float(88, drift.x)
 	pc.encode_float(92, drift.y)
-	var coast_center: Vector2 = local_solver.coast_center()
 	var wake_center: Vector2 = local_solver.wake_center()
-	pc.encode_float(96, coast_center.x)
-	pc.encode_float(100, coast_center.y)
 	pc.encode_float(104, wake_center.x)
 	pc.encode_float(108, wake_center.y)
-	pc.encode_float(112, OceanLocalSolver.COAST_DOMAIN_M)
 	pc.encode_float(116, OceanLocalSolver.WAKE_DOMAIN_M)
 	pc.encode_float(120, 1.0 if physical_features_enabled else 0.0)
+	pc.encode_float(124, wind_speed)
 	return pc
+
+
+## Direction (solver convention), peak period and height of whichever system,
+## swell or wind sea, carries more energy.
+func dominant_wave() -> Dictionary:
+	var moments := physical_moments()
+	var swell_leads := float(moments.get("swell_variance_m2", 0.0)) > float(moments.get("wind_variance_m2", 0.0))
+	var period := effective_swell_period() if swell_leads else TAU / SpectrumMetrics.jonswap_peak_frequency(
+		maxf(wind_speed, 0.5), maxf(fetch_km, 0.1) * 1000.0)
+	return {"direction_rad": swell_direction_rad if swell_leads else wind_direction,
+		"period_s": period,
+		"significant_height_m": float(moments.get("significant_height_m", 0.0)) * maxf(amplitude_scale, 0.0)}
 
 
 func foam_drift_velocity() -> Vector2:
@@ -1092,6 +1218,19 @@ func _update_breaking_settings() -> void:
 		var dispersion: Vector2 = SpectrumMetrics._dispersion_and_derivative(k, maxf(water_depth, 0.01))
 		k = maxf(k - (dispersion.x - omega) / maxf(dispersion.y, 1e-8), 1e-6)
 	_breaking_settings = Vector4(swell_direction_rad, omega / k, 0.0, dominance)
+	_update_foam_threshold()
+
+
+## Call with _spectral_mutex held.
+func _update_foam_threshold() -> void:
+	if _spectral_references.is_empty():
+		return
+	var covariance := PackedFloat64Array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+	for reference in _spectral_references:
+		for index in 6:
+			covariance[index] += reference.strain_covariance[index]
+	foam_threshold = SpectrumMetrics.breaking_threshold(covariance,
+		SpectrumMetrics.breaking_area(wind_speed) * foam_coverage)
 
 
 ## k-space boundary between cascade i and i+1: the finer cascade takes over at
@@ -1126,8 +1265,9 @@ func _pack_push_constant(cascade: int, step_time: float = -1.0) -> PackedByteArr
 	pc.encode_float(36, k_min)
 	pc.encode_float(40, _k_max(cascade))
 	pc.encode_float(44, eff_chop)
-	pc.encode_float(48, whitecap)
+	pc.encode_float(48, BREAKING_STRETCH_ONSET)
 	pc.encode_float(52, amplitude)
+	pc.encode_float(56, tail_gain())
 	pc.encode_float(60, sim_time if step_time < 0.0 else step_time)
 	pc.encode_s32(64, cascade)
 	pc.encode_s32(68, 1000 + cascade * 7919)

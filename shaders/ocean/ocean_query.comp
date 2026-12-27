@@ -15,23 +15,17 @@ layout(std430, set = 0, binding = 1) restrict buffer QueryOut {
 layout(rgba16f, set = 0, binding = 2) restrict uniform image2DArray displacement_map;
 layout(rgba16f, set = 0, binding = 3) restrict uniform image2DArray derivative_map;
 layout(set = 0, binding = 4) uniform sampler2DArray velocity_map;
-layout(set = 0, binding = 5) uniform sampler2D coast_map;
 layout(set = 0, binding = 6) uniform sampler2D wake_map;
-layout(set = 0, binding = 7) uniform sampler2D shore_map;
-layout(set = 0, binding = 8) uniform sampler2D shore_derivative_map;
-
 layout(push_constant, std430) uniform QueryParams {
     vec4 tiles;   // tile length cascade 0, 1, 2, map_size
     ivec4 cfg;    // num_cascades, point_count, unused, unused
     vec4 centers;
     vec4 domains;
     vec4 current;
-    vec4 shore;
 } qp;
 
 vec4 local_surface(vec2 world) {
-    return ocean_local_sample(coast_map, qp.centers.xy, qp.domains.x, world)
-        + ocean_local_sample(wake_map, qp.centers.zw, qp.domains.y, world);
+    return ocean_local_sample(wake_map, qp.centers.zw, qp.domains.y, world);
 }
 
 // Bilinear fetch on the cascade torus; wraps any world distance.
@@ -69,6 +63,29 @@ vec4 sample_derivative(int cascade, float tile, vec2 world) {
     return mix(mix(c00, c10, t.x), mix(c01, c11, t.x), t.y);
 }
 
+#ifdef OCEAN_WATER_SIM
+// The open sea as the display draws it: no coast warp, choppiness scaled at the rest point.
+void sample_surface(vec2 world, out vec2 displacement, out float height,
+        out vec4 deformation, out vec2 height_gradient) {
+    displacement = vec2(0.0);
+    height = 0.0;
+    deformation = vec4(0.0);
+    height_gradient = vec2(0.0);
+    // Not cascade 0: a coast never draws its swell.
+    for (int cascade = 1; cascade < qp.cfg.x; cascade++) {
+        vec4 map_value = sample_displacement(cascade, qp.tiles[cascade], world);
+        vec4 differential = sample_derivative(cascade, qp.tiles[cascade], world);
+        displacement += map_value.xz;
+        height += map_value.y;
+        deformation += differential;
+        height_gradient += vec2(differential.w, map_value.w);
+    }
+    OceanWater water = water_at(world);
+    float chop = ocean_water_chop(water.weight, water.thickness);
+    displacement *= chop;
+    deformation = vec4(deformation.xyz * chop, deformation.z * chop);
+}
+#else
 void sample_surface(vec2 world, out vec2 displacement, out float height,
         out vec4 deformation, out vec2 height_gradient) {
     displacement = vec2(0.0);
@@ -84,35 +101,8 @@ void sample_surface(vec2 world, out vec2 displacement, out float height,
         height_gradient += vec2(differential.w, map_value.w);
     }
     deformation.w = deformation.z;
-    if (qp.shore.x > 0.5 && qp.shore.w < 0.5) {
-        float width = qp.shore.z > 0.0 ? qp.shore.z : 12.0;
-        float weight = ocean_shore_surface_weight(shore_map, world, qp.shore.y, width, qp.current.zw);
-        vec2 weight_gradient = ocean_shore_surface_weight_gradient(shore_map, world, qp.shore.y, width, qp.current.zw);
-        float lateral_weight = qp.shore.w > 0.5 ? 0.0 : weight;
-        mat2 jacobian = ocean_shore_jacobian(deformation.xyz, displacement, lateral_weight,
-            qp.shore.w > 0.5 ? vec2(0.0) : weight_gradient);
-        displacement *= 1.0 - lateral_weight;
-        vec2 position = world + displacement;
-        vec4 shore = ocean_local_sample(shore_map, vec2(0.0), qp.shore.y, position);
-        vec2 shore_gradient = ocean_shore_gradient(shore_map, position, qp.shore.y);
-        height_gradient = (1.0 - weight) * height_gradient
-            + weight * vec2(dot(jacobian[0], shore_gradient), dot(jacobian[1], shore_gradient))
-            + (shore.x - height) * weight_gradient;
-        height = mix(height, shore.x, weight);
-        deformation = vec4(jacobian[0].x - 1.0, jacobian[1].y - 1.0,
-            jacobian[0].y, jacobian[1].x);
-    } else if (qp.shore.x > 0.5) {
-        vec2 position = world + displacement;
-        float weight = ocean_shore_weight(position, qp.shore.y,
-            qp.shore.z > 0.0 ? qp.shore.z : 12.0);
-        if (weight > 0.0) {
-            float still_depth = -ocean_local_sample(shore_derivative_map, vec2(0.0),
-                qp.shore.y, position).w;
-            height_gradient *= ocean_shoal_slope(height, still_depth, SHORE_SHOAL, weight);
-            height = ocean_shoal_height(height, still_depth, SHORE_SHOAL, weight);
-        }
-    }
 }
+#endif
 
 bool finite_vec2(vec2 value) {
     return !any(isnan(value)) && !any(isinf(value));
@@ -142,24 +132,15 @@ bool usable_jacobian(vec4 deformation, out float a, out float b,
         && maximum_eigenvalue / minimum_eigenvalue <= 50.0;
 }
 
-void main() {
-    int index = int(gl_GlobalInvocationID.x);
-    if (index >= qp.cfg.y) {
-        return;
-    }
-    vec2 p = query_points[index];
-    query_results[index * 2 + 1] = vec4(0.0);
-
-    // Invert the summed horizontal displacement with damped Newton steps. The
-    // residual cannot drop below the float32 spacing of world positions (about
-    // 1 mm past 8 km), so the tolerance grows with the query's distance.
-    float tolerance = max(0.001, 3.6e-7 * max(abs(p.x), abs(p.y)));
-    vec2 g = p;
-    float height = 0.0;
-    vec2 height_gradient = vec2(0.0);
-    for (int iteration = 0; iteration < 8; iteration++) {
+// Damped Newton inversion of the summed horizontal displacement, from g.
+void invert(vec2 p, float tolerance, bool measured, inout vec2 g) {
+    vec2 best = g;
+    float best_length = 1e9;
+    for (int iteration = 0; iteration < 20; iteration++) {
         vec2 displacement;
         vec4 deformation;
+        float height;
+        vec2 height_gradient;
         sample_surface(g, displacement, height, deformation, height_gradient);
         vec2 residual = g + displacement - p;
         float residual_length = length(residual);
@@ -172,8 +153,37 @@ void main() {
                 || !usable_jacobian(deformation, a, b, c, determinant)) {
             break;
         }
+        if (residual_length < best_length) {
+            best_length = residual_length;
+            best = g;
+        }
         if (residual_length < tolerance) {
             break;
+        }
+        // The chop varies over a shoal in ways the analytic jacobian leaves out:
+        // Newton stalls on it, so step with the measured one.
+        if (measured) {
+            const float STEP_M = 0.04;
+            vec2 sides[4];
+            for (int side = 0; side < 4; side++) {
+                vec2 offset = (side < 2 ? vec2(STEP_M, 0.0) : vec2(0.0, STEP_M)) * (side % 2 == 0 ? 1.0 : -1.0);
+                vec2 moved;
+                float ignored_height;
+                vec4 ignored_deformation;
+                vec2 ignored_gradient;
+                sample_surface(g + offset, moved, ignored_height, ignored_deformation, ignored_gradient);
+                sides[side] = offset + moved;
+            }
+            vec2 column_x = (sides[0] - sides[1]) / (2.0 * STEP_M);
+            vec2 column_y = (sides[2] - sides[3]) / (2.0 * STEP_M);
+            a = column_x.x;
+            c = column_x.y;
+            b = column_y.y;
+            deformation.w = column_y.x;
+            determinant = a * b - c * deformation.w;
+            if (abs(determinant) < 0.02) {
+                break;
+            }
         }
         vec2 correction = vec2(
             (b * residual.x - deformation.w * residual.y) / determinant,
@@ -209,9 +219,99 @@ void main() {
             damping *= 0.5;
         }
         if (!accepted) {
-            break;
+            if (!measured) {
+                break;
+            }
+            // Stalled on a kink of the baked field: a half fixed-point step
+            // leaves it.
+            g -= 0.5 * residual;
         }
     }
+    if (measured) {
+        g = best;
+    }
+}
+
+vec2 residual_at(vec2 p, vec2 g) {
+    vec2 moved;
+    float height;
+    vec4 deformation;
+    vec2 height_gradient;
+    sample_surface(g, moved, height, deformation, height_gradient);
+    return g + moved - p;
+}
+
+#ifdef OCEAN_WATER_SIM
+// The drawn wave where it rules, the simulation near the sand, the wind sea riding on both.
+void query_water(int index, vec2 p) {
+    float tolerance = max(0.001, 3.6e-7 * max(abs(p.x), abs(p.y)));
+    vec2 g = p;
+    invert(p, tolerance, false, g);
+    if (length(residual_at(p, g)) >= tolerance) {
+        // The chop varies over the shoals in ways the strain leaves out: measure the jacobian.
+        tolerance = 0.03;
+        invert(p, tolerance, true, g);
+    }
+    vec2 displacement;
+    vec4 deformation;
+    float ripple;
+    vec2 ripple_gradient;
+    sample_surface(g, displacement, ripple, deformation, ripple_gradient);
+    OceanWater water = water_at(p);
+    float fade = ocean_water_short_fade(water.thickness, water.foam);
+    DrawnPoint wave = drawn_at_world(p, water_sea.y);
+    float height = mix(water.eta, wave.height, water.weight) + ripple * fade;
+    if (length(g + displacement - p) >= tolerance || !finite_float(height) || ocean_water_is_dry(water, height)) {
+        query_results[index * 2] = vec4(0.0);
+        return;
+    }
+    const float STEP_M = 0.25;
+    vec2 wave_slope = (vec2(drawn_at_world(p + vec2(STEP_M, 0.0), water_sea.y).height,
+        drawn_at_world(p + vec2(0.0, STEP_M), water_sea.y).height) - wave.height) / STEP_M;
+    mat2 jacobian = mat2(vec2(1.0 + deformation.x, deformation.z),
+        vec2(deformation.w, 1.0 + deformation.y));
+    // A plunging face is steeper than anything that floats on it can lean.
+    vec2 slope = clamp(mix(water.slope, wave_slope, water.weight), vec2(-1.0), vec2(1.0))
+        + ocean_shore_world_gradient(jacobian, ripple_gradient) * fade;
+    if (qp.cfg.z != 0) {
+        vec3 orbital = vec3(0.0);
+        for (int cascade = 1; cascade < qp.cfg.x; cascade++) {
+            orbital += textureLod(velocity_map, vec3(g / qp.tiles[cascade], float(cascade)), 0.0).xyz;
+        }
+        // Water of a simple wave over the still depth, and the rise of a shape that travels.
+        float still = max(wave.field.depth, 0.05);
+        float push = 2.0 * (sqrt(9.81 * max(still + wave.height, 0.0)) - sqrt(9.81 * still));
+        vec2 heading = wave.field.heading;
+        vec3 drawn = vec3(heading.x * push, -drawn_speed(still) * dot(wave_slope, heading), heading.y * push);
+        vec3 simulated = vec3(water.velocity.x,
+            water.eta_rate + dot(water.velocity, water.slope), water.velocity.y);
+        query_results[index * 2 + 1] = vec4(mix(simulated, drawn, water.weight) + orbital * fade
+            + vec3(qp.current.x, 0.0, qp.current.y) * water.weight, 1.0);
+    }
+    query_results[index * 2] = vec4(height, slope.x, slope.y, 1.0);
+}
+#endif
+
+void main() {
+    int index = int(gl_GlobalInvocationID.x);
+    if (index >= qp.cfg.y) {
+        return;
+    }
+    vec2 p = query_points[index];
+    query_results[index * 2 + 1] = vec4(0.0);
+#ifdef OCEAN_WATER_SIM
+    query_water(index, p);
+    return;
+#endif
+
+    // Invert the summed horizontal displacement with damped Newton steps. The
+    // residual cannot drop below the float32 spacing of world positions (about
+    // 1 mm past 8 km), so the tolerance grows with the query's distance.
+    float tolerance = max(0.001, 3.6e-7 * max(abs(p.x), abs(p.y)));
+    vec2 g = p;
+    float height = 0.0;
+    vec2 height_gradient = vec2(0.0);
+    invert(p, tolerance, false, g);
     vec2 displacement;
     vec4 deformation;
     sample_surface(g, displacement, height, deformation, height_gradient);
@@ -229,19 +329,7 @@ void main() {
     }
     mat2 jacobian = mat2(vec2(a, c), vec2(deformation.w, b));
     vec2 gradient = ocean_shore_world_gradient(jacobian, height_gradient);
-    float shore_weight = qp.shore.x > 0.5 ? ocean_shore_surface_weight(shore_map, g, qp.shore.y,
-        qp.shore.z > 0.0 ? qp.shore.z : 12.0, qp.current.zw) : 0.0;
-    vec4 shore = vec4(0.0);
-    if (shore_weight > 0.0) {
-        shore = ocean_local_sample(shore_map, vec2(0.0), qp.shore.y, p);
-        float bed_height = ocean_local_sample(shore_derivative_map, vec2(0.0), qp.shore.y, p).w;
-        bool dry = qp.shore.w > 0.5 ? height <= bed_height + 0.002 : shore.w <= 0.002;
-        if (shore_weight > 0.999 && dry) {
-            query_results[index * 2] = vec4(0.0);
-            return;
-        }
-    }
-    if (qp.cfg.z != 0 && qp.shore.x < 0.5) {
+    if (qp.cfg.z != 0) {
         vec4 local = local_surface(p);
         float epsilon = 0.25;
         gradient += vec2(local_surface(p + vec2(epsilon, 0.0)).x
@@ -253,18 +341,6 @@ void main() {
             + vec3(local.y, 0.0, local.z);
         for (int cascade = 0; cascade < qp.cfg.x; cascade++) {
             velocity += textureLod(velocity_map, vec3(g / qp.tiles[cascade], float(cascade)), 0.0).xyz;
-        }
-        query_results[index * 2 + 1] = vec4(velocity, 1.0);
-    } else if (qp.cfg.z != 0) {
-        vec3 velocity = vec3(qp.current.x, 0.0, qp.current.y);
-        for (int cascade = 0; cascade < qp.cfg.x; cascade++) {
-            velocity += textureLod(velocity_map, vec3(g / qp.tiles[cascade], float(cascade)), 0.0).xyz;
-        }
-        if (qp.shore.w < 0.5) {
-            vec2 shore_gradient = ocean_shore_gradient(shore_map, p, qp.shore.y);
-            float height_rate = ocean_local_sample(shore_derivative_map, vec2(0.0), qp.shore.y, p).z;
-            vec3 shore_velocity = vec3(shore.y, height_rate + dot(shore.yz, shore_gradient), shore.z);
-            velocity = mix(velocity, shore_velocity, shore_weight);
         }
         query_results[index * 2 + 1] = vec4(velocity, 1.0);
     }

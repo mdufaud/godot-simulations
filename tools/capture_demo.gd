@@ -16,6 +16,7 @@ const DEFAULT_FRAMES := 120
 var _frames := DEFAULT_FRAMES
 var _every := 0
 var _shots := PackedInt32Array()
+var _movie: FileAccess
 var _out := ""
 var _size := Vector2i(1280, 720)
 var _scene_path := ""
@@ -511,6 +512,9 @@ func _run() -> void:
 	elif _demo.has_method("capture_metadata"):
 		print(_demo.capture_metadata(final_numbered) + _timing_suffix())
 	await _grab(final_numbered)
+	if _movie != null:
+		_movie.close()
+		OS.delay_msec(1500)
 	print("CAPTURE DONE target=%s frames=%d" % [_scene_path, waited])
 	quit(0)
 
@@ -748,6 +752,9 @@ func _quality_tier(value: String) -> int:
 func _grab(path: String, mirror_path: String = "") -> void:
 	await RenderingServer.frame_post_draw
 	var image := root.get_texture().get_image()
+	if not OS.get_environment("MOVIE").is_empty():
+		_film(image)
+		return
 	if _demo.has_method("capture_image_metrics"):
 		print(_demo.capture_image_metrics(image))
 	image.save_png(path)
@@ -755,6 +762,20 @@ func _grab(path: String, mirror_path: String = "") -> void:
 		image.save_png(mirror_path)
 	print("CAPTURE SHOT ", path)
 	print("CAPTURE TIMING shot=%s%s" % [path, _timing_suffix()])
+
+
+## MOVIE=<file.mp4>: raw frames go straight to ffmpeg, a PNG per frame costs 0.7 s.
+## No B-frames: they are blurrier than the others and make fine foam pulse every fourth frame.
+func _film(image: Image) -> void:
+	image.convert(Image.FORMAT_RGB8)
+	if _movie == null:
+		var pipe := OS.execute_with_pipe("ffmpeg", ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+			"-s", "%dx%d" % [image.get_width(), image.get_height()], "-r", OS.get_environment("FPS") if OS.has_environment("FPS") else "30", "-i", "-",
+			"-c:v", "libx264", "-preset", "veryfast", "-bf", "0", "-crf", OS.get_environment("CRF") if OS.has_environment("CRF") else "20",
+			"-maxrate", "24M", "-bufsize", "24M", "-pix_fmt", "yuv420p", OS.get_environment("MOVIE")])
+		assert(not pipe.is_empty(), "ffmpeg did not start")
+		_movie = pipe["stdio"]
+	_movie.store_buffer(image.get_data())
 
 
 func _numbered(frame: int) -> String:

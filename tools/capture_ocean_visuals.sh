@@ -40,7 +40,7 @@ exec 9>>"$PROJECT_DIR/.godot/import.lock"
 flock -s 9
 
 state_names=(calm breeze swell storm)
-presets=(0 1 2 3)
+presets=(0 1 2 4)
 moods=(0 0 0 1)
 IFS=',' read -r -a states <<< "${STATES:-calm,breeze,swell,storm}"
 IFS=',' read -r -a views <<< "${VIEWS:-overhead,low_crest,horizon}"

@@ -18,7 +18,7 @@ uniform float spray_breaking_threshold = 0.2;
 uniform vec4 map_scales[CASCADES];
 uniform int grid_cells;
 uniform vec2 window_center = vec2(0.0);
-uniform float window_size = 168.0;
+uniform float window_size = 150.0;
 uniform float storm_mood = 0.0;
 uniform float spray_amount = 0.0;
 uniform int particle_capacity = 0;
@@ -28,7 +28,8 @@ uniform float sim_time = 0.0;
 uniform float min_pixel_size = 0.75;
 uniform vec3 sun_direction = vec3(0.0, 1.0, 0.0);
 uniform vec2 wind_direction = vec2(1.0, 0.0);
-uniform vec3 spray_color : source_color = vec3(0.64, 0.78, 0.77);
+uniform vec3 spray_color : source_color = vec3(0.86, 0.9, 0.9);
+uniform vec3 spray_light = vec3(0.8);
 
 varying float particle_alpha;
 varying vec2 particle_uv;
@@ -96,11 +97,12 @@ void vertex() {
 			/ max(velocity_lifetime.w, 1e-4);
 		float lifetime_fade = smoothstep(0.0, 0.08, age_fraction)
 			* (1.0 - smoothstep(0.78, 1.0, age_fraction));
-		particle_alpha = lifetime_fade * seed_size.z * 0.65;
+		// The gate is how hard the crest broke: a weak one still throws visible drops.
+		particle_alpha = lifetime_fade * smoothstep(0.0, 0.25, seed_size.z) * 0.6;
 		particle_uv = UV * 2.0 - 1.0;
 		vec3 center = position_age.xyz;
 		vec3 center_view = (VIEW_MATRIX * vec4(center, 1.0)).xyz;
-		float size = seed_size.y;
+		float size = seed_size.y * 0.55;
 		float distance_to_camera = max(-center_view.z, 0.001);
 		float pixel_world = 2.0 * distance_to_camera
 			/ (VIEWPORT_SIZE.y * PROJECTION_MATRIX[1][1]);
@@ -111,11 +113,15 @@ void vertex() {
 		vec2 spray_axis = normalize(mix(vec2(0.0, 1.0), projected_wind, 0.55));
 		vec2 spray_side = vec2(spray_axis.y, -spray_axis.x);
 		vec2 billboard = spray_side * particle_uv.x * size
-			+ spray_axis * particle_uv.y * size * 3.4;
-		particle_alpha *= 1.0 - smoothstep(62.0, 122.0, distance_to_camera);
+			+ spray_axis * particle_uv.y * size * 1.6;
+		particle_alpha *= 1.0 - smoothstep(100.0, 170.0, distance_to_camera);
 		billboard *= pixel_size / max(size, 0.001);
 		POSITION = PROJECTION_MATRIX
 			* vec4(center_view + vec3(billboard, 0.0), 1.0);
+		// A dead drop must not rasterize: thousands would overdraw where they fell.
+		if (particle_alpha < 0.002) {
+			POSITION = vec4(2.0, 2.0, 2.0, 1.0);
+		}
 		}
 	} else {
 	int ix = int(INSTANCE_ID) % grid_cells;
@@ -179,8 +185,8 @@ void vertex() {
 		mix(0.18, 0.62, spindrift)));
 	vec2 spray_side = vec2(spray_axis.y, -spray_axis.x);
 	vec2 billboard = spray_side * particle_uv.x * size
-		+ spray_axis * particle_uv.y * size * mix(2.6, 5.4, spindrift);
-	float horizon_fade = 1.0 - smoothstep(62.0, 122.0, distance_to_camera);
+		+ spray_axis * particle_uv.y * size * mix(4.0, 7.0, spindrift);
+	float horizon_fade = 1.0 - smoothstep(100.0, 170.0, distance_to_camera);
 	particle_alpha *= horizon_fade;
 	billboard *= pixel_size / max(size, 0.001);
 	POSITION = PROJECTION_MATRIX * vec4(center_view + vec3(billboard, 0.0), 1.0);
@@ -193,6 +199,6 @@ void fragment() {
 		discard;
 	}
 	float soft = exp(-3.8 * radius) - exp(-3.8);
-	ALBEDO = spray_color * soft * particle_alpha;
+	ALBEDO = spray_color * spray_light;
 	ALPHA = soft * particle_alpha;
 }

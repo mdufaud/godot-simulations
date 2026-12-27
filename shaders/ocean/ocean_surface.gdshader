@@ -7,29 +7,39 @@
 
 shader_type spatial;
 #include "res://shaders/ocean/ocean_deformation.gdshaderinc"
+#include "res://shaders/ocean/ocean_water.gdshaderinc"
+#define OCEAN_LIGHT_FIELD
+#include "res://shaders/ocean/ocean_sky_radiance.gdshaderinc"
 // Reading hint_screen_texture/hint_depth_texture moves this material into the
 // transparent pass, which does not write depth by default: waves stopped
 // occluding each other (horizon and other waves visible through every crest).
 // depth_draw_always restores self-occlusion; the depth_texture we sample only
 // holds the opaque pass, so the refraction guard is unaffected.
-render_mode world_vertex_coords, cull_disabled, shadows_disabled, depth_draw_always;
+render_mode world_vertex_coords, cull_disabled, depth_draw_always;
 
 #define REFLECTANCE 0.02
 #define MAX_CASCADES 3
+#define GLINT_OCTAVES 4
 
 uniform vec4 water_color : source_color = vec4(0.013, 0.062, 0.098, 1.0);
 uniform vec4 foam_color : source_color = vec4(0.71, 0.78, 0.81, 1.0);
-uniform float roughness_base : hint_range(0.0, 1.0) = 0.2;
 uniform float normal_strength : hint_range(0.0, 2.0) = 1.0;
 uniform float foam_strength : hint_range(0.0, 3.0) = 1.0;
 uniform float sss_strength : hint_range(0.0, 3.0) = 1.0;
-uniform vec3 sun_direction = vec3(0.0, 1.0, 0.0);
 uniform vec2 wind_direction = vec2(1.0, 0.0);
 uniform float sun_disk_radius = 0.00436;
-uniform float sun_path_width = 0.009;
-uniform float sun_glitter_strength = 0.7;
-uniform float sky_reflection_strength = 0.75;
-uniform float storm_mood = 0.15;
+uniform float sun_glitter_strength = 1.0;
+uniform float sky_reflection_strength = 1.0;
+// Clear-water absorption per metre, red first; the look scales it by turbidity.
+uniform vec3 water_absorption_per_m = vec3(0.35, 0.07, 0.03);
+uniform float water_turbidity = 1.0;
+// Grey particle scattering per metre of path at turbidity 1.
+uniform float particle_scatter_per_m = 0.12;
+uniform float capillary_slope_variance = 0.01;
+// Slope variance of the micro normal map at unit strength.
+uniform float micro_texture_variance = 0.1;
+uniform vec3 underwater_fog_color : source_color = vec3(0.05, 0.19, 0.24);
+uniform float underwater_fog_density = 0.03;
 // Simulation clock pushed by the controller, so freeze/time_scale also stop
 // the micro-relief and foam breakup instead of only the FFT field.
 uniform float sim_time = 0.0;
@@ -47,20 +57,20 @@ uniform sampler2DArray normals : filter_linear, repeat_enable;
 uniform sampler2DArray derivatives : filter_linear, repeat_enable;
 uniform bool fft_surface = true;
 uniform bool local_waves_enabled = false;
-uniform sampler2D coast_field : filter_linear, repeat_disable;
 uniform sampler2D wake_field : filter_linear, repeat_disable;
-uniform vec4 local_centers = vec4(0.0, 20.0, 0.0, 0.0);
-uniform vec2 local_domains = vec2(256.0, 64.0);
-uniform bool shore_enabled = false;
+uniform vec2 wake_center = vec2(0.0);
+uniform float wake_domain = 64.0;
+#ifdef OCEAN_SIM
+uniform bool swe_mode = false;
+uniform sampler2D swe_foam : filter_linear, repeat_disable;
+// cover * metres the foam was carried since it was laid.
+uniform sampler2D swe_drift : filter_linear, repeat_disable;
+// (cover, its share, reach in metres) of the filter of a coarse mesh.
+varying vec3 swe_mesh_cover;
+#endif
 uniform sampler2D shore_field : filter_linear, repeat_disable;
-uniform sampler2D shore_foam : filter_linear, repeat_disable;
 uniform sampler2D shore_breaker : filter_linear, repeat_disable;
-uniform sampler2D shore_contact : filter_linear, repeat_disable;
-uniform float shore_blend_width_m = 12.0;
-uniform vec2 shore_depth_blend_m = vec2(0.0);
 uniform float shore_domain = 160.0;
-uniform bool shore_visual_breakers_enabled = false;
-uniform vec2 shore_shoal = vec2(0.35, 0.5);
 // Camera-centred near-field foam coverage. Each layer has its own domain and
 // the layers are blended radially so the coverage remains world anchored.
 uniform sampler2DArray foam_near_a : filter_linear_mipmap_anisotropic, repeat_disable;
@@ -70,33 +80,35 @@ uniform vec3 foam_domains = vec3(256.0, 1024.0, 4096.0);
 uniform float foam_near_index = 0.0;
 uniform bool foam_near_enabled = false;
 // Locally generated seamless detail used by shore and interaction foam.
-uniform sampler2D foam_detail : filter_linear_mipmap_anisotropic, repeat_enable, hint_default_white;
 uniform sampler2D foam_pattern : filter_linear_mipmap_anisotropic, repeat_enable, hint_default_white;
-uniform sampler2D micro_normal : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2D micro_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+// Ripple octaves only the sun glint sees: tile size and share of the capillary variance.
+uniform vec4 glint_tiles_m = vec4(31.0, 12.7, 4.9, 0.9);
+uniform vec4 glint_weights = vec4(0.35, 0.35, 0.2, 0.1);
+uniform float significant_height_m = 2.0;
 uniform vec2 micro_normal_scales = vec2(0.085, 0.23);
 uniform float micro_normal_strength = 0.42;
 uniform float micro_normal_fade_start = 70.0;
 uniform float micro_normal_fade_end = 360.0;
 uniform float detail_distance_m = 1500.0;
 uniform float ultra_detail = 0.0;
+uniform bool foam_milk_wide = true;
+uniform vec2 coast_whitecap_wind_m_s;
 uniform sampler2D cloud_reflection : filter_linear, repeat_disable, hint_default_black;
 uniform bool cloud_reflection_enabled = true;
-uniform vec3 sky_zenith : source_color = vec3(0.055, 0.18, 0.43);
-uniform vec3 sky_horizon : source_color = vec3(0.95, 0.43, 0.18);
-uniform vec3 sun_glow_color : source_color = vec3(1.0, 0.42, 0.14);
-uniform float sun_glow_strength = 0.0;
+// Per-pixel tap counts, set by the quality tier.
+uniform int cloud_taps = 16;
+uniform int glint_octaves = GLINT_OCTAVES;
+// Four jittered taps per ripple layer instead of the sampler's footprint alone.
+uniform bool micro_supersample = true;
 // P0-C.3: exponential aerial convergence of the far water toward the sky
 // (per look; 6e-4 overcast, ~2.5e-4 tropical, 1/m).
 uniform float aerial_density = 0.00025;
-uniform sampler2D interaction_foam : filter_linear, repeat_disable, hint_default_black;
-uniform vec2 interaction_center = vec2(0.0);
-uniform float interaction_size = 128.0;
 
 uniform sampler2D depth_texture : hint_depth_texture, filter_linear;
 uniform sampler2D screen_texture : hint_screen_texture, filter_linear_mipmap;
 uniform float refraction_strength = 0.05;
 uniform vec4 color_shallow : source_color = vec4(0.1, 0.32, 0.36, 1.0);
-uniform float beers_law = 0.35;
 // Which side of the interface the viewer is on. Driven by the controller's
 // water-height probe: FRONT_FACING can NOT answer this, see fragment().
 uniform bool camera_underwater = false;
@@ -104,33 +116,117 @@ uniform bool camera_underwater = false;
 varying vec2 world_uv;
 varying vec2 interaction_world_xz;
 varying float wave_height;
+#ifdef OCEAN_SIM
+// Height without the heaps of foam, and speed of these heaps: painted where the mesh lifts them.
+varying vec2 heap_flow;
+#endif
 varying float foam_factor;
+// 0 where the near lace is resolved, 1 once the pattern has stepped up an octave.
+varying float foam_far;
 varying float fresnel;
 varying float crest_factor;
-// P3-A: crest signal summed over the two simulated cascades (0.65/0.35) —
-// subsurface scattering follows every breaking crest, not one cascade's.
-varying float sss_crest_factor;
-varying float glitter_factor;
-varying float filtered_roughness;
+varying float sun_alpha;
+varying vec3 glint_normal;
+varying float glint_weight;
+varying float crest_thickness;
 varying vec3 geometry_weights;
 varying vec3 spectral_displacement;
-varying float shore_roll_foam;
-varying float shoal_slope;
 uniform vec3 cascade_slope_variance = vec3(0.0);
+// Gusts: relative swing of the short-wave slope, and the speed the patches travel at.
+uniform float gust_amplitude = 0.0;
+uniform float gust_speed_m_s = 0.0;
+
+// Short-wave slope factor of the gust over a point: patches of 80 to 400 m,
+// stretched along the wind, the small ones running through the large ones.
+float gust_factor(vec2 wind_space, float time_s) {
+	vec2 moved = wind_space - vec2(gust_speed_m_s * time_s, 0.0);
+	float large = ocean_value_noise(moved / vec2(400.0, 260.0));
+	float small = ocean_value_noise((moved - vec2(0.3 * gust_speed_m_s * time_s, 0.0))
+		/ vec2(130.0, 80.0) + large * 1.5 + 19.0);
+	return 1.0 + gust_amplitude * clamp((large + small - 1.0) * 2.5, -1.0, 1.0);
+}
 
 float cascade_wavelength(int index) {
 	return index == 0 ? cascade_wavelengths.x
 		: (index == 1 ? cascade_wavelengths.y : cascade_wavelengths.z);
 }
 
-// Low-sun afterglow: a warm band hugging the horizon on the sun's side.
-float sun_glow_weight(vec3 direction) {
-	vec2 flat_direction = normalize(direction.xz + vec2(1e-5, 0.0));
-	vec2 flat_sun = normalize(sun_direction.xz + vec2(1e-5, 0.0));
-	float toward = 0.5 + 0.5 * dot(flat_direction, flat_sun);
-	return pow(toward, 4.0) * exp(-max(direction.y, 0.0) * 4.5)
-		* sun_glow_strength * (1.0 - storm_mood);
+#ifdef OCEAN_SIM
+uniform sampler2D drawn_profile : filter_linear, repeat_disable;
+uniform sampler2D drawn_travel : filter_linear, repeat_disable;
+uniform vec4 drawn_params[5];
+uniform vec4 drawn_waves[32];
+#include "res://shaders/ocean/ocean_drawn_wave.gdshaderinc"
+#include "res://shaders/ocean/ocean_drawn_lumps.gdshaderinc"
+// Share of the wave's (push, height) that this mesh can still carry.
+varying vec2 drawn_mesh;
+#endif
+
+#ifdef OCEAN_SIM
+// (sea weight, surface, still depth, depth of the water). The solver holds weight 1 on the outer ring of its
+// window, so beyond it the sea is simply open.
+vec4 swe_state(vec2 world) {
+	if (max(abs(world.x), abs(world.y)) >= shore_domain * 0.5) {
+		return vec4(1.0, 0.0, 100.0, 100.0);
+	}
+	vec4 sea = ocean_shore_roll(shore_breaker, world, shore_domain);
+	return vec4(sea.x, sea.y, -sea.w, max(sea.y - sea.w, 0.0));
 }
+
+#endif
+#ifdef OCEAN_SIM
+// Cover of the solver as it is drawn. A front fills its cells one after the other: the contour of a thin
+// cover jumps from cell to cell, that of half a cover glides.
+float foam_shown(float cover) {
+	return smoothstep(0.14, 0.6, cover);
+}
+
+// (cover, cover * age) spread over a cell each way: through one bilinear tap a front speeds up and slows
+// down once per cell.
+vec4 foam_laid(vec2 world) {
+	float reach = 0.5 * shore_domain / float(textureSize(swe_foam, 0).x);
+	return 0.25 * (ocean_shore_roll(swe_foam, world + vec2(reach, reach), shore_domain)
+		+ ocean_shore_roll(swe_foam, world + vec2(-reach, reach), shore_domain)
+		+ ocean_shore_roll(swe_foam, world + vec2(reach, -reach), shore_domain)
+		+ ocean_shore_roll(swe_foam, world - vec2(reach, reach), shore_domain));
+}
+
+// No foam has no age: read as new it outlines the patch.
+float foam_laid_age(vec4 laid) {
+	return mix(1.0, clamp(laid.y / max(laid.x, 1e-4), 0.0, 1.0), smoothstep(0.0, 0.02, laid.x));
+}
+
+// Where the lace seen at `world` comes from, in both phases of the drift, and the share of the second.
+struct FoamHome {
+	vec2 a;
+	vec2 b;
+	float share_b;
+};
+
+// SHORE_DRIFT_PERIOD_S of the solver, whose state is shown half a step late.
+const float FOAM_DRIFT_PERIOD_S = 2.4;
+
+FoamHome foam_home(vec2 world) {
+	vec4 drift = ocean_shore_roll(swe_drift, world, shore_domain);
+	FoamHome home;
+	home.a = world - drift.xy;
+	home.b = world - drift.zw;
+	home.share_b = smoothstep(0.0, 0.5, abs(fract((sim_time - 0.017) / FOAM_DRIFT_PERIOD_S) - 0.5));
+	return home;
+}
+
+// Speed of the tumbling foam: at the front that of a bore over this depth, or of the water itself in the
+// uprush. As it ages it falls back to the speed of the water, that of the lace it turns into.
+float foam_front_speed(vec2 world, vec2 heading, float depth, float age) {
+	float reach = 1.5 * shore_domain / float(textureSize(shore_field, 0).x);
+	vec2 flow = 0.25 * (ocean_shore_roll(shore_field, world + vec2(reach, reach), shore_domain).yz
+		+ ocean_shore_roll(shore_field, world + vec2(-reach, reach), shore_domain).yz
+		+ ocean_shore_roll(shore_field, world + vec2(reach, -reach), shore_domain).yz
+		+ ocean_shore_roll(shore_field, world - vec2(reach, reach), shore_domain).yz);
+	float going = dot(flow, heading);
+	return mix(max(going, 0.8 * sqrt(9.81 * clamp(depth, 0.0, 2.0))), going, smoothstep(0.03, 0.14, age));
+}
+#endif
 
 void vertex() {
 	// Geomorph (GPU Gems 2 ch. 2): the outer 30% of every clipmap level slides
@@ -155,34 +251,24 @@ void vertex() {
 		VIEWPORT_SIZE.y * abs(PROJECTION_MATRIX[1][1]), 1.0);
 
 	world_uv = VERTEX.xz;
-	float shore_vertex_weight = shore_enabled ? ocean_shore_surface_weight(shore_field, world_uv,
-		shore_domain, shore_blend_width_m, shore_depth_blend_m) : 0.0;
-	// Each cascade fades with distance in proportion to its tile length: storm
-	// swell (cascade 0, ~1 km tile) must stay visible for kilometres or the far
-	// sea collapses into a flat mirror that merges with the sky. P0-C (cause
-	// C6): the skirt shares the last ring's 32 m lattice, which carries
-	// lambda >= 64 m — the swell octave is representable all the way out, so
-	// the silhouette cascade keeps a fade floor instead of dying at 2.1 km.
-	// The floor applies to every vertex including the skirt, so the join stays
-	// crack-free by construction; aerial_density dissolves the far termination.
-	float dist = length(VERTEX - CAMERA_POSITION_WORLD);
+	// Cascades fade by the footprint of what samples them, never by their tile
+	// length: the vertex lattice here, the pixel in fragment().
 	vec3 displacement = vec3(0.0);
 	geometry_weights = vec3(0.0);
 	for (int i = 0; i < num_cascades; i++) {
-		if (shore_vertex_weight >= 1.0 && !shore_visual_breakers_enabled) {
-			continue;
-		}
 		if (geometry_cascade >= 0 && i != geometry_cascade) {
 			continue;
 		}
+#ifdef OCEAN_SIM
+		if (i == 0) {
+			continue;
+		}
+#endif
 		vec4 scales = map_scales[i];
-		float tile = 1.0 / max(scales.x, 1e-6);
-		float fade = min(exp(-(dist - max(tile * 0.7, 60.0)) * 2.5 / max(tile, 80.0)), 1.0);
 		float wavelength = cascade_wavelength(i);
-		float geometry_footprint = cell;
-		float geometry_filter = 1.0 - smoothstep(wavelength * 0.18,
-			wavelength * 0.48, geometry_footprint);
-		float contribution = fade * geometry_filter;
+		// The morph carries the cell to the next level's at the ring edge: no cracks.
+		float contribution = 1.0 - smoothstep(wavelength * 0.18,
+			wavelength * 0.48, cell * (1.0 + morph));
 		// Below ~0.5% the cascade moves vertices by millimetres: skip the
 		// texture fetch entirely (outer clipmap rings, dead cascades).
 		if (contribution < 0.005) {
@@ -193,36 +279,58 @@ void vertex() {
 			* scales.z * contribution;
 	}
 	spectral_displacement = displacement;
-	shore_roll_foam = 0.0;
-	shoal_slope = 1.0;
-	if (shore_enabled) {
-		displacement.xz *= shore_visual_breakers_enabled ? 1.0 : 1.0 - shore_vertex_weight;
+	if (local_waves_enabled) {
 		vec2 position = world_uv + displacement.xz;
-		float weight = shore_visual_breakers_enabled
-			? ocean_shore_surface_weight(shore_field, position, shore_domain,
-				shore_blend_width_m, shore_depth_blend_m) : shore_vertex_weight;
-		float shoal_weight = shore_visual_breakers_enabled
-			? ocean_shore_weight(position, shore_domain, shore_blend_width_m) : 0.0;
-		if (shoal_weight > 0.0) {
-			vec4 shore = ocean_local_sample(shore_field, vec2(0.0), shore_domain, position);
-			shoal_slope = ocean_shoal_slope(displacement.y, shore.w - shore.x,
-				shore_shoal, shoal_weight);
-			displacement.y = ocean_shoal_height(displacement.y, shore.w - shore.x,
-				shore_shoal, shoal_weight);
-		}
-		if (shore_visual_breakers_enabled && weight > 0.0) {
-			vec4 roll = ocean_shore_roll(shore_breaker, position, shore_domain);
-			shore_roll_foam = roll.w * weight;
-		} else if (!shore_visual_breakers_enabled) {
-			vec4 shore = ocean_local_sample(shore_field, vec2(0.0), shore_domain, position);
-			displacement.y = mix(displacement.y, shore.x, weight);
-		}
-	} else if (local_waves_enabled) {
-		vec2 position = world_uv + displacement.xz;
-		displacement.y += ocean_local_sample(coast_field, local_centers.xy,
-			local_domains.x, position).x + ocean_local_sample(wake_field,
-			local_centers.zw, local_domains.y, position).x;
+		displacement.y += ocean_local_sample(wake_field, wake_center, wake_domain, position).x;
 	}
+#ifdef OCEAN_SIM
+	if (swe_mode) {
+		vec4 sea = swe_state(world_uv);
+		DrawnPoint wave = drawn_eval(world_uv, sim_time);
+		float mesh_cell = cell * (1.0 + morph);
+		drawn_mesh = 1.0 - smoothstep(vec2(1.0, 6.0), vec2(3.0, 20.0), vec2(mesh_cell));
+		wave.shift *= drawn_mesh.x;
+		wave.height *= drawn_mesh.y;
+		vec3 ripple = displacement;
+		displacement.xz = ripple.xz * ocean_water_chop(sea.x, sea.w) + wave.shift * sea.x;
+		vec2 at = world_uv + displacement.xz;
+		sea = swe_state(at);
+		// A mesh coarser than the simulation sees a steep front as teeth: filter to the cell.
+		float texel = shore_domain / float(textureSize(shore_breaker, 0).x);
+		float spread = cell * (1.0 + morph);
+		float coarse = smoothstep(2.0 * texel, 4.0 * texel, spread);
+		float reach = spread * coarse;
+		swe_mesh_cover = vec3(0.0, 0.0, reach);
+		if (reach > 0.0) {
+			sea = vec4(0.0);
+			for (int y = -1; y <= 1; y++) {
+				for (int x = -1; x <= 1; x++) {
+					vec2 tap = at + vec2(float(x), float(y)) * reach;
+					float share = float((2 - abs(x)) * (2 - abs(y))) / 16.0;
+					sea += swe_state(tap) * share;
+					swe_mesh_cover.x += ocean_shore_roll(swe_foam, tap, shore_domain).x * share;
+				}
+			}
+			swe_mesh_cover.y = coarse;
+		}
+		float fade = ocean_water_short_fade(sea.w, ocean_shore_roll(swe_foam, at, shore_domain).x);
+		displacement.y = mix(sea.y, wave.height, sea.x) + ripple.y * fade;
+		// The solver's bore is a smooth step: give its foam the body of a tumbling one.
+		vec4 laid = foam_laid(at);
+		float laid_age = foam_laid_age(laid);
+		heap_flow = vec2(displacement.y, foam_front_speed(at, wave.field.heading, sea.w, laid_age));
+		float heaped = drawn_heaped(foam_shown(laid.x), laid_age, wave.roller, sea.x) * mix(min(sea.w * 0.8, 1.0), wave.roller, sea.x);
+		if (heaped > 0.01) {
+			vec2 footprint = vec2(max(cell, 0.1), 0.0);
+			// Down the face of a front the metres run along the slope.
+			DrawnTurns turns = drawn_turns(at - wave.field.heading * heap_flow.x, wave.field.heading, heap_flow.y,
+				wave.roll, drawn_speed(wave.field.depth), sim_time);
+			float lumps = drawn_lumps(turns, sea.x * smoothstep(0.02, 0.3, wave.roller), vec2(0.0), footprint, footprint.yx, vec2(0.0), footprint, footprint.yx);
+			displacement.y += heaped * 2.0 * drawn_params[2].x * mix(1.0 / drawn_params[4].x, 1.0, sea.x)
+				* (lumps - 0.45);
+		}
+	}
+#endif
 	VERTEX += displacement;
 	interaction_world_xz = world_uv + displacement.xz;
 	wave_height = displacement.y;
@@ -329,35 +437,102 @@ vec2 sample_foam_mean() {
 }
 
 vec4 local_surface(vec2 world) {
-	return ocean_local_sample(coast_field, local_centers.xy, local_domains.x, world)
-		+ ocean_local_sample(wake_field, local_centers.zw, local_domains.y, world);
+	return ocean_local_sample(wake_field, wake_center, wake_domain, world);
 }
 
-float shore_foam_pattern(vec3 position, vec3 dx, vec3 dy, vec3 weights) {
-	float detail = 0.0;
-	if (weights.x > 0.001) {
-		detail += textureGrad(foam_pattern, position.zy, dx.zy, dy.zy).b * weights.x;
-	}
-	if (weights.y > 0.001) {
-		detail += textureGrad(foam_pattern, position.xz, dx.xz, dy.xz).b * weights.y;
-	}
-	if (weights.z > 0.001) {
-		detail += textureGrad(foam_pattern, position.xy, dx.xy, dy.xy).b * weights.z;
-	}
-	return detail;
+// Torn holes and lace as one field over the water: x = deviation, y = its spread
+// once a pixel of `footprint` metres has averaged away what it cannot show,
+// z = bubble lace of mean 1.
+vec3 foam_field(vec2 p, vec2 dx, vec2 dy, float fine_share, float footprint) {
+	// The warp's slope stays well under 1: beyond, it folds the pattern into brush strokes.
+	vec2 q = p + (vec2(ocean_value_noise(p * 0.11), ocean_value_noise(p * 0.11 + 17.0)) - 0.5) * 2.2
+		+ (vec2(ocean_value_noise(p * 0.47 + 5.0), ocean_value_noise(p * 0.47 + 29.0)) - 0.5) * 0.4;
+	mat2 turn_big = mat2(vec2(0.765, 0.644), vec2(-0.644, 0.765));
+	mat2 turn_fine = mat2(vec2(-0.589, 0.808), vec2(-0.808, -0.589));
+	float mean = textureLod(foam_pattern, vec2(0.5),
+		log2(float(textureSize(foam_pattern, 0).x))).b;
+	float big = textureGrad(foam_pattern, turn_big * q / 13.7,
+		turn_big * dx / 13.7, turn_big * dy / 13.7).b - mean;
+	float fine = textureGrad(foam_pattern, turn_fine * q / 4.3 + 0.37,
+		turn_fine * dx / 4.3, turn_fine * dy / 4.3).b - mean;
+	float patches = ocean_value_noise(q * 0.38 + 41.0) - 0.5;
+	vec3 weights = vec3(mix(0.55, 0.4, fine_share), mix(0.3, 0.65, fine_share), mix(0.75, 0.45, fine_share))
+		* (1.0 - smoothstep(vec3(0.2, 0.07, 0.6), vec3(1.2, 0.4, 1.8), vec3(footprint)));
+	float lace = 1.0 + fine / max(mean, 0.01) * (1.0 - smoothstep(0.07, 0.4, footprint));
+	return vec3(dot(weights, vec3(big, fine, patches)),
+		length(weights * vec3(0.3, 0.3, 0.21)), lace);
 }
+
+#ifdef OCEAN_SIM
+float foam_heap(vec2 p) {
+	return ocean_value_noise(p * 0.7 + ocean_value_noise(p * 0.31) * 3.0) * 0.65
+		+ ocean_value_noise(p * 1.9 + 7.0) * 0.35;
+}
+#endif
+
+// The one look of foam, open sea to sand: (opacity, thickness) from the coverage
+// and its age. Holes open as it thins and ages; a fresh dense core has none.
+vec2 foam_shape(float coverage, float fresh_share, vec3 field) {
+	float rank = smoothstep(-2.2, 2.2, field.x / max(field.y, 1e-3));
+	float width = clamp(fwidth(rank), 0.14, 0.5);
+	float level = 1.0 - coverage;
+	// A thin veil round each dense core; both ramps centred, so the mean holds.
+	float veil = clamp(min(coverage, 1.0 - coverage), width, 3.0 * width);
+	float torn = 0.6 * smoothstep(level - width, level + width, rank)
+		+ 0.4 * smoothstep(level - veil, level + veil, rank);
+	// Thin foam is a net of bubbles in the water, of the same mean: the sparser the
+	// coverage the more of it, all of it where patches could not form.
+	torn = mix(min(field.z * coverage, 1.0), torn,
+		mix(0.35, 0.8, coverage) * smoothstep(0.0, 0.12, coverage));
+	float resolved = smoothstep(0.03, 0.12, field.y);
+	float opacity = mix(coverage, torn, resolved);
+	float thickness = mix(coverage, clamp(0.15 + (rank - level) * 1.15, 0.0, 1.0), resolved);
+	// The bubble lace pits only the border of the core, with small sparse holes.
+	// A storm tears its foam: less of it closes up or stays milky.
+	float torn_up = smoothstep(23.0, 32.0, gust_speed_m_s);
+	float core = smoothstep(0.5 + 0.12 * torn_up, 0.86 + 0.1 * torn_up,
+		coverage + 0.24 * (field.z - 1.0) * resolved)
+		* smoothstep(0.45, 0.75, fresh_share);
+	opacity = mix(opacity, 1.0, core);
+	// Milky water under the filaments, where bubbles are still close to the surface.
+	opacity = 1.0 - (1.0 - opacity) * (1.0 - mix(0.24, 0.08, torn_up) * smoothstep(0.06, 0.4, coverage));
+	// The core is opaque, not flat: the lace under it still shows as heaps and dips.
+	return vec2(opacity, mix(thickness, clamp(0.66 + 0.34 * (field.z - 1.0) * resolved, 0.0, 1.0), core));
+}
+
+#ifdef OCEAN_SIM
+#include "res://shaders/ocean/ocean_drawn_foam.gdshaderinc"
+#endif
 
 void fragment() {
-	vec2 shore_position = shore_visual_breakers_enabled ? interaction_world_xz : world_uv;
-	float shore_weight = shore_enabled ? ocean_shore_surface_weight(shore_field, shore_position,
-		shore_domain, shore_blend_width_m, shore_depth_blend_m) : 0.0;
-	vec4 shore = vec4(0.0);
-	if (shore_weight > 0.0) {
-		shore = ocean_local_sample(shore_field, vec2(0.0), shore_domain, interaction_world_xz);
-		if (!shore_visual_breakers_enabled && shore_weight > 0.999 && shore.w <= 0.002) {
+#ifdef OCEAN_SIM
+	bool swe_inside = swe_mode;
+	// Where the solver alone rules, the drawn wave has no weight in anything painted here.
+	DrawnPoint drawn;
+	if (!swe_inside || swe_state(interaction_world_xz).x != 0.0
+			|| max(abs(interaction_world_xz.x), abs(interaction_world_xz.y)) >= shore_domain * 0.5 - 16.0) {
+		drawn = drawn_eval(world_uv, sim_time);
+	} else {
+		drawn = DrawnPoint(drawn_field(world_uv), vec2(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, vec2(0.0));
+	}
+	vec4 swe_sea = vec4(1.0, 0.0, 0.0, 100.0);
+	float swe_cover = 0.0;
+	float swe_fade = 1.0;
+	// Share of the drawn wave too steep for a map seen from above, which holds one foam per place.
+	float drawn_steep = 0.0;
+	if (swe_inside) {
+		swe_sea = swe_state(interaction_world_xz);
+		swe_cover = mix(ocean_shore_roll(swe_foam, interaction_world_xz, shore_domain).x,
+			swe_mesh_cover.x, swe_mesh_cover.y);
+		// Only young foam smothers the ripples: old cover stays full long after the water shows.
+		vec4 smothering = ocean_shore_roll(swe_foam, interaction_world_xz, shore_domain);
+		swe_fade = smoothstep(0.1, 1.5, swe_sea.w) * (1.0 - swe_cover
+			* drawn_young(smothering.y / max(smothering.x, 1e-4)));
+		if (swe_sea.w <= 0.0005 && swe_sea.x < 0.5) {
 			discard;
 		}
 	}
+#endif
 	float map_size = float(textureSize(normals, 0).x);
 	// In fragment() VERTEX is view-space even with world_vertex_coords, and the
 	// view transform is rigid: its length is the true camera-to-pixel distance.
@@ -372,38 +547,41 @@ void fragment() {
 	float breaking_mask = 0.0;
 	float foam_history = 0.0;
 	float foam_fresh = 0.0;
-	float sss_crest_mask = 0.0;
 	vec2 world_dx = dFdx(world_uv);
 	vec2 world_dy = dFdy(world_uv);
 	float pixel_footprint = max(length(world_dx), length(world_dy));
-	vec2 contact_pattern_dx = dFdx(interaction_world_xz) * 1.1;
-	vec2 contact_pattern_dy = dFdy(interaction_world_xz) * 1.1;
+	vec2 gust_axis = normalize(wind_direction);
+	float gust = gust_factor(vec2(dot(world_uv, gust_axis),
+		dot(world_uv, vec2(-gust_axis.y, gust_axis.x))), sim_time);
+	vec2 short_slope = vec2(0.0);
+	float short_weight = 0.0;
 	for (int i = 0; i < num_cascades; i++) {
-		if (shore_weight >= 1.0 && i == 0 && !shore_visual_breakers_enabled) {
-			continue;
-		}
 		if (geometry_cascade >= 0 && i != geometry_cascade) {
 			continue;
 		}
+#ifdef OCEAN_SIM
+		if (i == 0) {
+			continue;
+		}
+#endif
 		vec4 scales = map_scales[i];
+		// The long waves do not feel a gust, the metre ones fully.
+		float cascade_gust = mix(1.0, gust, i == 0 ? 0.0 : (i == 1 ? 0.5 : 1.0));
 		vec3 coords = vec3(world_uv * scales.xy, float(i));
 		float tile = 1.0 / max(scales.x, 1e-6);
-		float cascade_fade = exp(-dist * 0.32 / tile);
-		float distance_fade = min(exp(-(length(world_uv - CAMERA_POSITION_WORLD.xz)
-			- max(tile * 0.7, 60.0)) * 2.5 / max(tile, 80.0)), 1.0);
-		if (fft_surface && (shore_weight < 1.0 || shore_visual_breakers_enabled)) {
+		if (fft_surface) {
 			vec4 differential = texture(derivatives, coords);
 			float geometry_fade = geometry_weights[i];
+			vec2 slope = vec2(differential.w, texture(displacements, coords).a);
 			deformation += differential.xyz * scales.z * geometry_fade;
-			height_gradient += vec2(differential.w, texture(displacements, coords).a)
-			* scales.z * geometry_fade;
+			height_gradient += slope * scales.z * geometry_fade * cascade_gust;
 		}
 		float wavelength = cascade_wavelength(i);
 		float detail_filter = 1.0 - smoothstep(wavelength * 0.22,
 			wavelength * 0.55, pixel_footprint);
-		float normal_weight = distance_fade * detail_filter;
+		float normal_weight = detail_filter;
 		float resolved_weight = max(normal_weight, geometry_weights[i]);
-		unresolved_slope_variance += cascade_slope_variance[i]
+		unresolved_slope_variance += cascade_slope_variance[i] * cascade_gust * cascade_gust
 			* max(1.0 - resolved_weight * resolved_weight, 0.0);
 		// Cheap pass first: the wave physics above stays continuous to the
 		// horizon, but once the cascade's shading contribution is filtered
@@ -415,75 +593,77 @@ void fragment() {
 		float minification = smoothstep(texel_size, texel_size * 4.0, pixel_footprint);
 		vec4 minified = texture_pixel_filtered(normals, coords,
 			world_dx * scales.xy, world_dy * scales.xy);
-		vec4 normal_sample = minified;
-		if (shore_weight < 1.0) {
-			normal_sample = mix(texture_bicubic(normals, coords), minified, minification);
-		}
-		if (shore_weight > 0.0 && i > 0) {
+		vec4 normal_sample = mix(texture_bicubic(normals, coords), minified, minification);
+#ifdef OCEAN_SIM
+		if (swe_inside) {
 			shore_detail_gradient += normal_sample.xy * scales.w * normal_strength
 				* normal_weight;
 		}
+#endif
 		if (fft_surface) {
-			unresolved_gradient += normal_sample.xy * scales.w * normal_strength
+			unresolved_gradient += normal_sample.xy * scales.w * normal_strength * cascade_gust
 				* max(normal_weight - geometry_weights[i], 0.0);
 		}
-		// P1-B.3 (cause C2): stop strangling the short cascades in the shader —
-		// 0.42 -> 0.55 mid, 0.16 -> 0.32 ripple; detail_filter + Toksvig keep
-		// the minification aliased-free.
-		// P0-C.2: per-cascade floors keep the crest modulation alive in far
-		// shading instead of collapsing into a flat mirror (lowered with the
-		// distance de-sharpening: the far sea is allowed to calm down).
-		float far_normal_floor = i == 0 ? 0.06 : (i == 1 ? 0.045 : 0.02);
-		float far_crest_floor = i == 0 ? 0.07 : (i == 1 ? 0.05 : 0.05);
-		gradient += normal_sample.xy * scales.w * normal_strength
-			* max(cascade_fade, far_normal_floor) * detail_filter;
-		peak_mask = max(peak_mask, normal_sample.z * max(cascade_fade, far_crest_floor)
-			* detail_filter);
-		// P3-A: weighted crest sum for the SSS path instead of one cascade.
-		sss_crest_mask += normal_sample.z * max(cascade_fade, far_crest_floor)
-			* detail_filter * (i == 0 ? 0.65 : (i == 1 ? 0.35 : 0.0));
+		gradient += normal_sample.xy * scales.w * normal_strength * detail_filter * cascade_gust;
+		if (i == 2) {
+			short_slope = normal_sample.xy * scales.w * normal_strength * detail_filter * cascade_gust;
+			short_weight = scales.w * normal_strength * detail_filter * cascade_gust;
+		}
+		peak_mask = max(peak_mask, normal_sample.z * detail_filter);
 		breaking_mask = max(breaking_mask,
 			normal_sample.a * detail_filter);
 	}
-	height_gradient *= shoal_slope;
 	if (fft_surface) {
 		gradient = clamp(ocean_world_gradient(deformation, height_gradient, 0.08),
 			vec2(-4.0), vec2(4.0)) * normal_strength;
 		gradient += unresolved_gradient;
 	}
-	if (shore_weight > 0.0) {
-		vec2 weight_gradient = shore_visual_breakers_enabled && shore_weight >= 1.0
-			? vec2(0.0) : ocean_shore_surface_weight_gradient(shore_field, shore_position,
-				shore_domain, shore_blend_width_m, shore_depth_blend_m);
-		mat2 jacobian = ocean_shore_jacobian(deformation, spectral_displacement.xz,
-			shore_visual_breakers_enabled ? 0.0 : shore_weight,
-			shore_visual_breakers_enabled ? vec2(0.0) : weight_gradient);
-		if (shore_visual_breakers_enabled) {
-			weight_gradient = vec2(dot(jacobian[0], weight_gradient), dot(jacobian[1], weight_gradient));
-		}
-		vec2 shore_gradient = shore_visual_breakers_enabled
-			? vec2(0.0)
-			: ocean_shore_gradient(shore_field, interaction_world_xz, shore_domain);
-		vec2 material_gradient = (shore_visual_breakers_enabled ? 1.0 : 1.0 - shore_weight) * height_gradient
-			+ shore_weight * vec2(dot(jacobian[0], shore_gradient), dot(jacobian[1], shore_gradient))
-			+ (shore_visual_breakers_enabled ? 0.0 : shore.x - spectral_displacement.y) * weight_gradient;
-		gradient = ocean_shore_world_gradient(jacobian, material_gradient) * normal_strength
-			+ unresolved_gradient * (shore_visual_breakers_enabled ? 1.0 : 1.0 - shore_weight)
-			+ shore_detail_gradient * (shore_visual_breakers_enabled ? 0.0 : shore_weight) * smoothstep(0.08, 1.2, shore.w);
-		if (!shore_visual_breakers_enabled) {
-			breaking_mask *= 1.0 - shore_weight;
-			peak_mask *= 1.0 - shore_weight;
-			sss_crest_mask *= 1.0 - shore_weight;
-		}
-	} else if (local_waves_enabled && !shore_enabled) {
+	if (short_weight > 0.0) {
+		// A second, turned and rescaled reading of the shortest tile at equal
+		// share keeps its slope variance and breaks its repetition.
+		mat2 turn = mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8));
+		float turned_scale = map_scales[2].x * 0.83;
+		vec2 turned = textureGrad(normals, vec3(turn * world_uv * turned_scale + vec2(0.37, 0.61), 2.0),
+			turn * dFdx(world_uv) * turned_scale, turn * dFdy(world_uv) * turned_scale).xy;
+		gradient += ((transpose(turn) * turned * short_weight + short_slope) * sqrt(0.5) - short_slope);
+	}
+	if (local_waves_enabled) {
 		vec2 position = interaction_world_xz;
 		float epsilon = 0.25;
 		gradient += vec2(local_surface(position + vec2(epsilon, 0.0)).x
 				- local_surface(position - vec2(epsilon, 0.0)).x,
 			local_surface(position + vec2(0.0, epsilon)).x
 				- local_surface(position - vec2(0.0, epsilon)).x) / (2.0 * epsilon);
-		breaking_mask = max(breaking_mask, local_surface(position).w);
 	}
+#ifdef OCEAN_SIM
+	if (swe_inside) {
+		// A weak bore is one cell wide: unfiltered, its flank mirrors the sky as a thin line.
+		float soft = max(3.0 * shore_domain / float(textureSize(shore_field, 0).x), swe_mesh_cover.z);
+		vec2 sim_gradient = 0.25 * (ocean_shore_gradient(shore_field, interaction_world_xz + vec2(soft, soft), shore_domain)
+			+ ocean_shore_gradient(shore_field, interaction_world_xz + vec2(-soft, soft), shore_domain)
+			+ ocean_shore_gradient(shore_field, interaction_world_xz + vec2(soft, -soft), shore_domain)
+			+ ocean_shore_gradient(shore_field, interaction_world_xz - vec2(soft, soft), shore_domain));
+		// The normal of the total drawn displacement, never an average of slopes.
+		vec3 here = vec3(drawn.shift.x, drawn.height, drawn.shift.y);
+		vec3 on_x = dFdx(here);
+		vec3 on_y = dFdy(here);
+		float quad = world_dx.x * world_dy.y - world_dx.y * world_dy.x;
+		float per_quad = abs(quad) > 1e-12 ? 1.0 / quad : 0.0;
+		vec3 along_x = (on_x * world_dy.y - on_y * world_dx.y) * per_quad;
+		vec3 along_z = (on_y * world_dx.x - on_x * world_dy.x) * per_quad;
+		vec3 tangent_x = vec3(1.0, 0.0, 0.0) + drawn_mesh.xyx * along_x;
+		vec3 tangent_z = vec3(0.0, 0.0, 1.0) + drawn_mesh.xyx * along_z;
+		vec3 face_normal = cross(tangent_z, tangent_x);
+		vec2 drawn_gradient = clamp(-face_normal.xz / max(face_normal.y, 0.12), vec2(-6.0), vec2(6.0));
+		drawn_steep = smoothstep(0.7, 1.5, length(drawn_gradient)) * swe_sea.x;
+		float ripple_fade = smoothstep(0.1, 1.4, swe_sea.w);
+		float thin_fade = smoothstep(0.1, 0.6, swe_sea.w) * (1.0 - smoothstep(0.08, 0.35, length(sim_gradient)));
+		gradient = mix(clamp(sim_gradient, vec2(-1.0), vec2(1.0)) + shore_detail_gradient * swe_fade * thin_fade,
+			drawn_gradient + gradient * ripple_fade, swe_sea.x);
+		breaking_mask *= swe_sea.x;
+		peak_mask *= swe_sea.x;
+	}
+#endif
 	// Distance de-sharpening (perf/aliasing trade): the base 250 m to 1.5 km
 	// range is scaled by the quality profile or the detail-distance slider.
 	float detail_distance_scale = max(detail_distance_m / 1500.0, 0.25);
@@ -492,14 +672,13 @@ void fragment() {
 			1500.0 * detail_distance_scale, dist));
 	gradient *= far_sharpness;
 	peak_mask *= far_sharpness;
-	sss_crest_mask *= far_sharpness;
 	float far_foam_blend = 0.0;
-	float coastal_foam_weight = shore_weight;
-	if (shore_visual_breakers_enabled) {
-		float visible_depth = max(wave_height + shore.w - shore.x, 0.0);
-		coastal_foam_weight *= 1.0 - smoothstep(0.15, 1.0, visible_depth);
-	}
-	if (foam_near_enabled && foam_feedback_enabled && (coastal_foam_weight < 1.0 || shore_visual_breakers_enabled)) {
+	bool read_near_foam = foam_near_enabled && foam_feedback_enabled;
+#ifdef OCEAN_SIM
+	// A coast only reads it for the whitecaps of a gale.
+	read_near_foam = read_near_foam && (!swe_mode || gust_speed_m_s > coast_whitecap_wind_m_s.x);
+#endif
+	if (read_near_foam) {
 		vec2 near_coverage = sample_foam_near(world_uv, world_dx, world_dy);
 		foam_history = near_coverage.r;
 		foam_fresh = near_coverage.g;
@@ -511,20 +690,7 @@ void fragment() {
 			foam_fresh = mix(foam_fresh, far_mean.g, far_foam_blend);
 		}
 	}
-	float offshore_foam_coverage = clamp((foam_fresh + foam_history) * foam_strength, 0.0, 1.0);
-	if (shore_weight > 0.0 && foam_feedback_enabled) {
-		vec4 shore_coverage = shore_visual_breakers_enabled
-			? ocean_shore_roll(shore_foam, interaction_world_xz, shore_domain)
-			: ocean_local_sample(shore_foam, vec2(0.0), shore_domain, interaction_world_xz);
-		foam_fresh = shore_visual_breakers_enabled ? max(foam_fresh, shore_coverage.x * shore_weight)
-			: mix(foam_fresh, shore_coverage.x, coastal_foam_weight);
-		foam_history = shore_visual_breakers_enabled ? max(foam_history, shore_coverage.y * shore_weight)
-			: mix(foam_history, shore_coverage.y, coastal_foam_weight);
-	}
 	crest_factor = clamp(peak_mask, 0.0, 1.0);
-	// P3-A + review: overcast storms get no through-crest transmission — the
-	// mood dims the SSS path so crest flanks stop glowing pale cyan.
-	sss_crest_factor = clamp(sss_crest_mask, 0.0, 1.0) * mix(1.0, 0.5, storm_mood);
 
 	vec2 wind = normalize(wind_direction);
 	vec2 across = vec2(-wind.y, wind.x);
@@ -536,11 +702,16 @@ void fragment() {
 	vec2 micro_a_dy = dFdy(wind_uv) * micro_normal_scales.x;
 	vec2 micro_a_filter_dx = micro_a_dx * 0.55;
 	vec2 micro_a_filter_dy = micro_a_dy * 0.55;
-	vec3 micro_a = (
-		texture(micro_normal, micro_a_uv + micro_a_filter_dx + micro_a_filter_dy).rgb
-		+ texture(micro_normal, micro_a_uv + micro_a_filter_dx - micro_a_filter_dy).rgb
-		+ texture(micro_normal, micro_a_uv - micro_a_filter_dx + micro_a_filter_dy).rgb
-		+ texture(micro_normal, micro_a_uv - micro_a_filter_dx - micro_a_filter_dy).rgb) * 0.5 - 1.0;
+	vec3 micro_a;
+	if (micro_supersample) {
+		micro_a = (
+			texture(micro_normal, micro_a_uv + micro_a_filter_dx + micro_a_filter_dy).rgb
+			+ texture(micro_normal, micro_a_uv + micro_a_filter_dx - micro_a_filter_dy).rgb
+			+ texture(micro_normal, micro_a_uv - micro_a_filter_dx + micro_a_filter_dy).rgb
+			+ texture(micro_normal, micro_a_uv - micro_a_filter_dx - micro_a_filter_dy).rgb) * 0.5 - 1.0;
+	} else {
+		micro_a = textureGrad(micro_normal, micro_a_uv, micro_a_dx * 2.0, micro_a_dy * 2.0).rgb * 2.0 - 1.0;
+	}
 	vec2 crossed_uv = vec2(dot(world_uv, normalize(wind + across * 0.65)),
 		dot(world_uv, normalize(across - wind * 0.65)));
 	vec2 micro_b_uv = crossed_uv * micro_normal_scales.y
@@ -549,11 +720,17 @@ void fragment() {
 	vec2 micro_b_dy = dFdy(crossed_uv) * micro_normal_scales.y;
 	vec2 micro_b_filter_dx = micro_b_dx * 0.55;
 	vec2 micro_b_filter_dy = micro_b_dy * 0.55;
-	vec3 micro_b = (
-		texture(micro_normal, micro_b_uv + micro_b_filter_dx + micro_b_filter_dy).rgb
-		+ texture(micro_normal, micro_b_uv + micro_b_filter_dx - micro_b_filter_dy).rgb
-		+ texture(micro_normal, micro_b_uv - micro_b_filter_dx + micro_b_filter_dy).rgb
-		+ texture(micro_normal, micro_b_uv - micro_b_filter_dx - micro_b_filter_dy).rgb) * 0.5 - 1.0;
+	vec3 micro_b;
+	if (micro_supersample) {
+		micro_b = (
+			texture(micro_normal, micro_b_uv + micro_b_filter_dx + micro_b_filter_dy).rgb
+			+ texture(micro_normal, micro_b_uv + micro_b_filter_dx - micro_b_filter_dy).rgb
+			+ texture(micro_normal, micro_b_uv - micro_b_filter_dx + micro_b_filter_dy).rgb
+			+ texture(micro_normal, micro_b_uv - micro_b_filter_dx - micro_b_filter_dy).rgb) * 0.5 - 1.0;
+	} else {
+		micro_b = textureGrad(micro_normal, micro_b_uv, micro_b_dx * 2.0, micro_b_dy * 2.0).rgb * 2.0 - 1.0;
+	}
+	float micro_size_px = float(textureSize(micro_normal, 0).x);
 	float micro_distance_fade = 1.0 - smoothstep(
 		micro_normal_fade_start * detail_distance_scale,
 		micro_normal_fade_end * detail_distance_scale, dist);
@@ -562,122 +739,214 @@ void fragment() {
 		max(length(micro_a_dx), length(micro_a_dy)),
 		max(length(micro_b_dx), length(micro_b_dy))) * max(micro_size.x, micro_size.y);
 	float micro_pixel_fade = 1.0 - smoothstep(6.0, 18.0, micro_texel_footprint);
-	vec2 micro_slope = (micro_a.xy + micro_b.xy * 0.62) * micro_normal_strength
-		* micro_distance_fade * micro_pixel_fade * mix(1.0, 1.18, ultra_detail);
-	float shore_micro = mix(1.0, smoothstep(0.04, 0.65, shore.w), shore_weight);
+	float micro_unit_variance = micro_texture_variance * 1.3844;
+	float micro_amplitude = micro_normal_strength * mix(1.0, 1.18, ultra_detail) * gust;
+	vec2 micro_slope = (micro_a.xy + micro_b.xy * 0.62) * micro_amplitude
+		* micro_distance_fade * micro_pixel_fade;
+	float shore_micro = 1.0;
+#ifdef OCEAN_SIM
+	if (swe_inside) {
+		shore_micro = mix(smoothstep(0.02, 0.4, swe_sea.w), 1.0, swe_sea.x);
+		// Ripples on a steep thin face are seen stretched into bright vertical ticks.
+		float steep = smoothstep(0.08, 0.35, length(ocean_shore_gradient(shore_field, interaction_world_xz,
+			shore_domain)));
+		shore_micro *= mix(smoothstep(0.1, 0.6, swe_sea.w) * (1.0 - steep), 1.0, swe_sea.x);
+	}
+#endif
 	gradient += (wind * micro_slope.x + across * micro_slope.y) * shore_micro;
+	// The sun glint sees the whole capillary budget as real slopes, spread over
+	// ripple octaves; only what the mip chain averages out widens its lobe.
+	float gust_capillary_variance = capillary_slope_variance * gust * gust;
+	float ripple_scale = sqrt(gust_capillary_variance / max(micro_texture_variance, 1e-4));
+	// A slow warp bends the tile grid of the long ripples out of straight lines.
+	vec2 warped_uv = wind_uv + 2.0 * vec2(sin(wind_uv.y * 0.083 + 1.3) + sin(wind_uv.y * 0.037),
+		sin(wind_uv.x * 0.071) + sin(wind_uv.x * 0.029 + 2.1));
+	vec2 warped_dx = dFdx(warped_uv);
+	vec2 warped_dy = dFdy(warped_uv);
+	float lost_fraction = 0.0;
+	vec2 ripple_slope = vec2(0.0);
+	for (int i = 0; i < glint_octaves; i++) {
+		// Each copy of the map is turned its own way so their lines never stack.
+		float angle = 0.31 + 1.65 * float(i);
+		mat2 turn = mat2(vec2(cos(angle), sin(angle)), vec2(-sin(angle), cos(angle)));
+		float scale = 1.0 / glint_tiles_m[i];
+		vec2 uv = turn * warped_uv * scale
+			+ vec2(0.6, -0.8) * sim_time * 0.04 * scale * float(i + 1);
+		vec2 dx = turn * warped_dx * scale;
+		vec2 dy = turn * warped_dy * scale;
+		float major = max(length(dx), length(dy));
+		float minor = abs(dx.x * dy.y - dx.y * dy.x) / max(major, 1e-8);
+		// The sampler is 4x anisotropic.
+		float lod = log2(max(max(minor, major / 4.0) * micro_size_px, 1.0));
+		// Facets are either drawn or folded into the lobe: a half-resolved octave
+		// is only grain.
+		float resolved = 1.0 - smoothstep(1.0, 3.0, lod);
+		// Share of the map's slope variance its mip `lod` no longer holds.
+		float mip_lost = smoothstep(0.5, 4.5, lod);
+		lost_fraction += (1.0 - (1.0 - mip_lost) * resolved * resolved) * glint_weights[i];
+		ripple_slope += transpose(turn) * (textureGrad(micro_normal, uv, dx, dy).rg * 2.0 - 1.0)
+			* sqrt(glint_weights[i]) * resolved;
+	}
+	// Octaves the tier skips only widen the lobe.
+	for (int i = glint_octaves; i < GLINT_OCTAVES; i++) {
+		lost_fraction += glint_weights[i];
+	}
+	vec2 glint_gradient = macro_gradient
+		+ (wind * ripple_slope.x + across * ripple_slope.y) * ripple_scale * shore_micro;
+#ifdef OCEAN_SIM
+	float foam_cover = 0.0;
+	float foam_age = 0.0;
+	// The foam's own coordinate: where it is seen minus the distance it was carried.
+	FoamHome home = FoamHome(interaction_world_xz, interaction_world_xz, 0.0);
+	vec2 seen_dx = dFdx(interaction_world_xz);
+	vec2 seen_dy = dFdy(interaction_world_xz);
+#endif
 	float persistent_foam = clamp(foam_history * foam_strength, 0.0, 1.0);
 	float fresh_foam = clamp(foam_fresh * foam_strength, 0.0, 1.0);
-	vec2 breakup_uv = world_uv * 0.08 - wind * sim_time * 0.003;
+	float coverage = clamp(fresh_foam + persistent_foam, 0.0, 1.0);
+	float fresh_share = fresh_foam / max(fresh_foam + persistent_foam, 1e-3);
+#ifdef OCEAN_SIM
+	if (swe_inside) {
+		// One foam: the solver's tracer inside its window, the drawn front alone beyond.
+		vec4 laid = foam_laid(interaction_world_xz);
+		home = foam_home(interaction_world_xz);
+		float window = 1.0 - smoothstep(shore_domain * 0.5 - 16.0, shore_domain * 0.5 - 4.0,
+			max(abs(interaction_world_xz.x), abs(interaction_world_xz.y)));
+		// Just outside a patch the filtered cover is not nil yet but has no age: read as new it outlines the patch.
+		foam_age = mix(0.15, foam_laid_age(laid), window);
+		foam_cover = mix(clamp(drawn.foam, 0.0, 1.0),
+			foam_shown(mix(laid.x, swe_mesh_cover.x, swe_mesh_cover.y)), window);
+		// The map learns of the foam a moment late: on the wave its own foam counts at once.
+		foam_cover = max(mix(foam_cover, clamp(drawn.foam, 0.0, 1.0), drawn_steep), drawn.foam * swe_sea.x);
+		foam_age = mix(foam_age, min(foam_age, 0.1), max(drawn_steep, drawn_renewed(drawn.roller) * swe_sea.x));
+		// Whitecaps of the wind sea, where it still rules and in a gale only: lone specks are not a sea state.
+		float caps = coverage * swe_sea.x * smoothstep(coast_whitecap_wind_m_s.x, coast_whitecap_wind_m_s.y, gust_speed_m_s);
+		foam_age = mix(mix(0.5, 0.1, fresh_share), foam_age, smoothstep(0.0, 0.1, foam_cover - caps));
+		foam_cover = max(foam_cover, caps);
+		coverage = foam_cover * (1.0 - foam_age);
+	}
+#endif
 	float breakup_detail = max(ultra_detail, step(512.0, map_size));
-	float breakup_bias = mix(2.0, mix(1.0, 2.0,
-		smoothstep(40.0, 180.0, dist)), breakup_detail);
-	float breakup = texture(foam_detail, breakup_uv, breakup_bias).g;
-	float interaction_foam_factor = 0.0;
-	if (foam_feedback_enabled) {
-		vec2 interaction_uv = (interaction_world_xz - interaction_center)
-			/ interaction_size + 0.5;
-		float inside = step(0.0, interaction_uv.x) * step(0.0, interaction_uv.y)
-			* step(interaction_uv.x, 1.0) * step(interaction_uv.y, 1.0);
-		if (inside > 0.0) {
-			float interaction = texture(interaction_foam, interaction_uv).r;
-			if (interaction > 0.0) {
-				// Erode weak contact foam through the lace pattern: a faint
-				// value shows sparse bubbles instead of a grey haze.
-				float lace = textureGrad(foam_pattern, interaction_world_xz * 1.1,
-					contact_pattern_dx, contact_pattern_dy).b;
-				float threshold = 1.0 - clamp(interaction, 0.0, 1.0) * 0.85;
-				interaction_foam_factor = smoothstep(threshold, threshold + 0.3,
-					lace * 0.85 + 0.15) * smoothstep(0.0, 0.08, interaction);
-			}
+	float aeration = coverage;
+	// Across-view size of a pixel on the water: what a pattern can still show.
+	float pixel_width = abs(world_dx.x * world_dy.y - world_dx.y * world_dy.x)
+		/ max(pixel_footprint, 1e-6);
+	float storm = smoothstep(18.0, 28.0, gust_speed_m_s);
+	foam_far = smoothstep(0.0, 1.5, clamp(log2(pixel_width / 0.05), 0.0, 6.0));
+#ifdef OCEAN_SIM
+	foam_factor = 0.0;
+	vec3 foam_tone = vec3(1.0);
+	float foam_milk = 0.0;
+	vec2 foam_relief = vec2(0.0);
+	if (swe_inside && max(abs(interaction_world_xz.x), abs(interaction_world_xz.y)) < shore_domain * 0.5) {
+		// Bubbles still under the surface around young foam: gone in a second or two.
+		const vec2 around[4] = vec2[4](vec2(0.8, 0.0), vec2(-0.8, 0.0), vec2(0.0, 0.8), vec2(0.0, -0.8));
+		for (int tap = foam_milk_wide ? 0 : 4; tap < 5; tap++) {
+			vec4 near_by = ocean_shore_roll(swe_foam, interaction_world_xz + (tap < 4 ? around[tap] : vec2(0.0)),
+				shore_domain);
+			foam_milk += near_by.x * drawn_young(near_by.y / max(near_by.x, 1e-4))
+				* (tap < 4 ? 0.15 : (foam_milk_wide ? 0.4 : 1.0));
 		}
 	}
-	float fresh_visible = fresh_foam;
-	float persistent_visible = persistent_foam;
-	foam_factor = clamp(fresh_visible + persistent_visible, 0.0, 1.0);
-	if (breakup_detail > 0.0) {
-		float lace_scale = mix(0.24, 0.38, ultra_detail);
-		vec2 lace_uv = (world_uv - wind * sim_time * 0.08) * lace_scale;
-		float lace = textureGrad(foam_pattern, lace_uv,
-			world_dx * lace_scale, world_dy * lace_scale).b;
-		float lace_mean = textureLod(foam_pattern, vec2(0.5),
-			log2(float(textureSize(foam_pattern, 0).x))).b;
-		float modulation = (lace - lace_mean) / max(lace_mean, 1.0 - lace_mean)
-			* breakup_detail;
-		foam_factor += modulation * min(foam_factor, 1.0 - foam_factor);
-		offshore_foam_coverage += modulation
-			* min(offshore_foam_coverage, 1.0 - offshore_foam_coverage);
+	if (foam_cover > 0.004) {
+		vec2 heading = drawn.field.heading;
+		vec2 sunward = sun_direction.xz / max(length(sun_direction.xz), 1e-4);
+		DrawnFoamInput look;
+		mat2 to_roll = mat2(vec2(-heading.y, heading.x), vec2(heading));
+		look.roll_dx = mix(seen_dx, world_dx, swe_sea.x) * to_roll;
+		look.roll_dy = mix(seen_dy, world_dy, swe_sea.x) * to_roll;
+		look.cover = foam_cover;
+		look.age = foam_age;
+		look.heaped = drawn_heaped(foam_cover, foam_age, drawn.roller, swe_sea.x) * smoothstep(0.02, 0.4, foam_cover);
+		look.water_depth = swe_sea.w;
+		look.pixel_m = pixel_width;
+		look.distance_m = dist;
+		look.sun_roll = vec2(dot(sunward, vec2(-heading.y, heading.x)), dot(sunward, heading));
+		look.sun_world = sunward;
+		// What the roller leaves behind stays with the water, out at sea as well.
+		look.big = swe_sea.x * smoothstep(0.02, 0.3, drawn.roller);
+		look.lifted = mix(1.0, clamp(wave_height / max(drawn.size * 0.75, 0.3), 0.0, 1.0),
+			swe_sea.x * smoothstep(0.05, 0.4, drawn.roller));
+		// Read down the face, not from above: a hanging lip would draw the lace out into bars.
+		vec2 climb = heading * drawn.height * swe_sea.x;
+		look.lace_a = home.a - climb;
+		look.lace_b = home.b - climb;
+		look.share_b = home.share_b;
+		look.dx = dFdx(interaction_world_xz - climb);
+		look.dy = dFdy(interaction_world_xz - climb);
+		vec2 on_slope = interaction_world_xz - heading * heap_flow.x;
+		look.slope_dx = dFdx(on_slope);
+		look.slope_dy = dFdy(on_slope);
+		look.turns = drawn_turns(on_slope, heading, heap_flow.y,
+			drawn.roll, drawn_speed(drawn.field.depth), sim_time);
+		DrawnFoam foam = drawn_foam_look(look);
+		foam_factor = foam.opacity;
+		foam_tone = foam.tone;
+		foam_relief = foam.relief;
 	}
-	float fresh_visual = fresh_foam * mix(1.0, mix(0.55, 1.45, breakup), breakup_detail);
-	float persistent_visual = persistent_foam * mix(1.0, mix(0.8, 1.2, breakup), breakup_detail);
-	float fresh_aa = max(fwidth(fresh_visual), 0.0005);
-	float persistent_aa = max(fwidth(persistent_visual), 0.0005);
-	float phase = fract(sim_time * 0.5);
-	float other_phase = fract(phase + 0.5);
-	float phase_blend = 1.0 - abs(2.0 * phase - 1.0);
-	vec3 shore_detail_position = vec3(interaction_world_xz.x, wave_height, interaction_world_xz.y) * 0.12;
-	vec2 shore_velocity = shore_visual_breakers_enabled
-		? ocean_local_sample(shore_breaker, vec2(0.0), shore_domain, interaction_world_xz).xz : shore.yz;
-	vec3 flow = vec3(shore_velocity.x, dot(shore_velocity, macro_gradient), shore_velocity.y) * 0.24;
-	flow *= 0.04 / (0.04 + length(flow));
-	vec3 projection_weights = pow(abs(normalize(vec3(-macro_gradient.x, 1.0, -macro_gradient.y))), vec3(4.0));
-	projection_weights /= max(dot(projection_weights, vec3(1.0)), 0.00001);
-	vec3 first_position = shore_detail_position - flow * phase;
-	vec3 second_position = shore_detail_position - flow * other_phase;
-	vec3 first_dx = dFdx(first_position);
-	vec3 first_dy = dFdy(first_position);
-	vec3 second_dx = dFdx(second_position);
-	vec3 second_dy = dFdy(second_position);
-	float shore_detail = 0.0;
-	if (coastal_foam_weight > 0.0 && foam_feedback_enabled) {
-		shore_detail = mix(shore_foam_pattern(second_position, second_dx, second_dy, projection_weights),
-			shore_foam_pattern(first_position, first_dx, first_dy, projection_weights), phase_blend);
+#else
+	foam_factor = 0.0;
+	float thickness = 0.0;
+	float heap = 0.5;
+	if (coverage > 0.004) {
+		vec2 shape = foam_shape(coverage, fresh_share,
+			foam_field(world_uv, world_dx, world_dy, fresh_share, pixel_width));
+		foam_factor = shape.x;
+		// Heaps of 0.5 to 2 m, so a dense sheet is never one flat tone.
+		heap = ocean_value_noise(world_uv * 0.7 + ocean_value_noise(world_uv * 0.31) * 3.0) * 0.65
+			+ ocean_value_noise(world_uv * 1.9 + 7.0) * 0.35;
+		heap = mix(0.5, smoothstep(0.2, 0.8, heap), 1.0 - smoothstep(0.2, 0.8, pixel_width));
+		thickness = shape.y * mix(1.0, 0.45 + 1.1 * heap, 1.0 - smoothstep(0.2, 0.8, pixel_width));
 	}
-	float lace_aa = max(fwidth(shore_detail), 0.02);
-	if (coastal_foam_weight > 0.0 && foam_feedback_enabled) {
-		fresh_visible = smoothstep((shore_visual_breakers_enabled ? 0.08 : 0.022) - fresh_aa,
-			(shore_visual_breakers_enabled ? 0.5 : mix(0.160, 0.135, ultra_detail)) + fresh_aa, fresh_visual);
-		persistent_visible = smoothstep((shore_visual_breakers_enabled ? 0.04 : 0.018) - persistent_aa,
-			(shore_visual_breakers_enabled ? 0.3 : 0.110) + persistent_aa, persistent_visual) * 0.35;
-		float network = smoothstep(0.16 - lace_aa, 0.60 + lace_aa, shore_detail);
-		float dense_front = smoothstep(0.60, 0.95, fresh_foam);
-		if (shore_visual_breakers_enabled) {
-			vec4 contact = ocean_local_sample(shore_contact, vec2(0.0), shore_domain, interaction_world_xz);
-			float front_activity = max(shore_roll_foam, max(contact.z,
-				1.0 - smoothstep(0.03, 0.45, shore.w)));
-			fresh_visible *= mix(0.3, 1.0, front_activity);
-			dense_front *= front_activity;
-		}
-		float shore_visible = fresh_visible * mix(network, 1.0, dense_front * 0.82)
-			+ persistent_visible * network;
-		foam_factor = shore_visual_breakers_enabled
-			? max(offshore_foam_coverage, clamp(shore_visible, 0.0, 1.0) * coastal_foam_weight)
-			: mix(foam_factor, clamp(shore_visible, 0.0, 1.0), coastal_foam_weight);
+	// Relief from the thickness itself, so foam catches the light.
+	vec2 foam_relief = vec2(0.0);
+	float dense = smoothstep(0.75, 1.0, foam_factor);
+	float foam_height = foam_factor * thickness * 0.16 + dense * heap * 0.3;
+	float height_dx = dFdx(foam_height);
+	float height_dy = dFdy(foam_height);
+	float area = world_dx.x * world_dy.y - world_dx.y * world_dy.x;
+	if (breakup_detail > 0.5 && abs(area) > 1e-9) {
+		foam_relief = clamp(vec2(world_dy.y * height_dx - world_dx.y * height_dy,
+			world_dx.x * height_dy - world_dy.x * height_dx) / area, vec2(-0.6), vec2(0.6))
+			* (1.0 - smoothstep(0.08, 0.4, pixel_footprint));
 	}
-	foam_factor = max(foam_factor, interaction_foam_factor);
-	if (shore_visual_breakers_enabled) {
-		float face_up = inversesqrt(1.0 + dot(macro_gradient, macro_gradient));
-		foam_factor *= mix(1.0, mix(0.35, 1.0, smoothstep(0.15, 0.8, face_up)), coastal_foam_weight);
-	}
-	gradient = mix(gradient, macro_gradient,
-		clamp(foam_factor * mix(0.2, 0.8, shore_weight), 0.0, 0.8));
-	// P2: the glitter gets its OWN corridor (wider than the micro-relief one):
-	// decoupling specularity from detail keeps the sun path bright without
-	// dragging micro normals back behind a corridor gate.
-	glitter_factor = mix(0.28, 0.92, smoothstep(0.08, 0.84, peak_mask))
-		* mix(1.0, 1.12, ultra_detail);
-
+#endif
+#ifdef OCEAN_SIM
+	gradient = mix(gradient, macro_gradient, 0.9 * foam_factor);
+#else
+	gradient = mix(gradient, macro_gradient, clamp(foam_factor * 0.2, 0.0, 0.8));
+#endif
 	vec3 world_normal = normalize(vec3(-gradient.x, 1.0, -gradient.y));
 	vec3 roughness_normal = world_normal;
 	vec3 normal_dx = dFdx(roughness_normal);
 	vec3 normal_dy = dFdy(roughness_normal);
 	float normal_variance = min(0.5 * (dot(normal_dx, normal_dx)
 		+ dot(normal_dy, normal_dy)), 1.0);
-	float water_roughness = roughness_base * mix(1.0, 0.82,
-		ultra_detail * (1.0 - 0.45 * storm_mood));
-	filtered_roughness = clamp(sqrt(water_roughness * water_roughness
-		+ min(normal_variance + unresolved_slope_variance, 1.0) * 0.18),
-		water_roughness, 0.65);
+	float micro_resolved = micro_distance_fade * micro_pixel_fade
+		* (1.0 - smoothstep(1.0, 8.0, micro_texel_footprint));
+	float total_slope_variance = cascade_slope_variance.x + cascade_slope_variance.y
+		+ cascade_slope_variance.z;
+#ifdef OCEAN_SIM
+	total_slope_variance -= cascade_slope_variance.x;
+#endif
+	float slope_variance = unresolved_slope_variance * normal_strength * normal_strength
+		+ (1.0 - far_sharpness * far_sharpness)
+			* max(total_slope_variance - unresolved_slope_variance, 0.0)
+		+ max(gust_capillary_variance - micro_unit_variance * micro_amplitude
+			* micro_amplitude * micro_resolved * micro_resolved, 0.001);
+	// alpha^2 = two per-axis variances, i.e. the two-axis total kept here.
+	glint_normal = normalize((VIEW_MATRIX
+		* vec4(-glint_gradient.x, 1.0, -glint_gradient.y, 0.0)).xyz);
+	vec3 glint_dx = dFdx(glint_normal);
+	vec3 glint_dy = dFdy(glint_normal);
+	float glint_variance = slope_variance - max(gust_capillary_variance - micro_unit_variance
+			* micro_amplitude * micro_amplitude * micro_resolved * micro_resolved, 0.001)
+		+ gust_capillary_variance * lost_fraction;
+	// Linear slope change across one pixel: variance d^2 / 12 per axis.
+	sun_alpha = clamp(sqrt(glint_variance + min((dot(glint_dx, glint_dx)
+		+ dot(glint_dy, glint_dy)) * 0.25, 0.18)), max(sun_disk_radius, 0.002), 0.7);
+	glint_weight = 0.0;
+	crest_thickness = 0.0;
 	NORMAL = normalize((VIEW_MATRIX * vec4(world_normal, 0.0)).xyz);
 
 	float depth_raw = texture(depth_texture, SCREEN_UV).r;
@@ -686,19 +955,21 @@ void fragment() {
 	float signed_thickness = scene_depth
 		* (INV_VIEW_MATRIX * vec4(VERTEX / VERTEX.z, 0.0)).y;
 	float water_thickness = max(signed_thickness, 0.0);
-	float contact_width = max(fwidth(water_thickness) * 1.5, 0.005);
-	float shore_contact_weight = shore_visual_breakers_enabled
-		? shore_weight * step(0.00001, depth_raw) * step(0.0, signed_thickness) : 0.0;
-	float contact_edge = smoothstep(0.0, contact_width, water_thickness);
-	foam_factor *= mix(1.0, contact_edge, shore_contact_weight);
-	if (foam_feedback_enabled && shore_contact_weight > 0.0) {
-		float activity = max(shore_roll_foam, max(foam_fresh, foam_history));
-		float rim_detail = textureGrad(foam_pattern, interaction_world_xz * 1.1,
-			contact_pattern_dx, contact_pattern_dy).b;
-		float rim = (1.0 - smoothstep(0.04, 0.12, water_thickness)) * contact_edge
-			* smoothstep(0.025, 0.15, activity) * smoothstep(0.25, 0.7, rim_detail);
-		foam_factor = max(foam_factor, rim * shore_contact_weight);
+#ifdef OCEAN_SIM
+	// The lip of the uprush is finer than a solver cell: it comes from the depth under this pixel.
+	if (swe_inside && swe_sea.x < 0.5) {
+		vec2 going = ocean_shore_roll(shore_field, interaction_world_xz, shore_domain).yz;
+		vec2 origin = mix(home.a, home.b, home.share_b);
+		float torn = ocean_value_noise(origin * 7.0) * 0.65 + ocean_value_noise(origin * 23.0 + 5.0) * 0.35;
+		// The sheet ends in small tongues that go with the water, a few centimetres of beach high.
+		water_thickness = max(water_thickness - (1.0 - smoothstep(0.05, 0.2, swe_sea.w))
+			* (0.018 * ocean_value_noise(origin * 1.6) + 0.008 * ocean_value_noise(origin * 5.3 + 3.0)), 0.0);
+		// Only a sheet that carries foam has a lip: no line of its own on the sand.
+		foam_factor = max(foam_factor, (1.0 - smoothstep(0.004, 0.012 + 0.03 * torn, water_thickness))
+			* smoothstep(0.25, 0.7, dot(going, drawn.field.heading)) * (1.0 - smoothstep(0.08, 0.2, swe_sea.w))
+			* smoothstep(0.03, 0.2, swe_cover) * mix(0.2, 0.75, smoothstep(0.25, 0.75, torn)));
 	}
+#endif
 
 	// Branch on which side of the interface the CAMERA is, never on the triangle
 	// winding. Seen from near water level the far sea is edge-on, so the lee
@@ -707,93 +978,161 @@ void fragment() {
 	// the underside path, whose down-pointing normal kills the diffuse and the
 	// fresnel -> long black bands and black sawtooth at the horizon.
 	if (!camera_underwater) {
-		fresnel = mix(pow(1.0 - max(dot(VIEW, NORMAL), 0.0),
-			5.0 * exp(-2.69 * filtered_roughness))
-			/ (1.0 + 22.7 * pow(filtered_roughness, 1.5)), 1.0, REFLECTANCE);
-		vec3 deep_water = water_color.rgb;
-		vec3 shallow_water = color_shallow.rgb;
-		vec3 base_color = water_color.rgb;
-		vec3 shore_transmission = vec3(0.0);
-		float shore_transparency = 0.0;
-		if (scene_depth < 12.0) {
-			float refraction_fade = mix(1.0, smoothstep(0.0, 0.35, water_thickness), shore_contact_weight);
-			vec2 ref_uv = SCREEN_UV + NORMAL.xy * refraction_strength * refraction_fade / max(dist * 0.2, 1.0);
-			ref_uv = clamp(ref_uv, vec2(0.001), vec2(0.999));
-			float r_raw = texture(depth_texture, ref_uv).r;
-			float r_lin = PROJECTION_MATRIX[3][2] / (r_raw + PROJECTION_MATRIX[2][2]);
-			// Refracted sample in front of the surface (depth closer than the
-			// water plane): fall back to unrefracted (anti-ghosting guard).
-			if (r_lin + VERTEX.z < 0.0) {
-				ref_uv = SCREEN_UV;
-				r_lin = depth_lin;
-			}
-			float water_depth = r_lin + VERTEX.z;
-			float ndv = clamp(dot(VIEW, NORMAL), 0.0, 1.0);
-			float refracted_cosine = sqrt(1.0 - (1.0 - ndv * ndv) / (1.33 * 1.33));
-			water_depth = mix(water_depth, water_thickness / refracted_cosine, shore_contact_weight);
-			float depth_blend = clamp(1.0 - exp(-water_depth * beers_law), 0.0, 1.0);
-			vec3 screen_color = textureLod(screen_texture, ref_uv, pow(depth_blend, 2.5) * 2.5).rgb;
-			vec3 dye = mix(shallow_water, water_color.rgb, pow(depth_blend, 2.5));
-			dye = mix(dye, mix(vec3(1.0), shallow_water, depth_blend), shore_contact_weight);
-			float refraction_weight = 1.0 - depth_blend;
-			base_color = mix(base_color, screen_color * dye, refraction_weight);
-			shore_transmission = screen_color * dye * refraction_weight;
-			shore_transparency = shore_contact_weight * (1.0 - smoothstep(0.05, 0.6, water_thickness));
+		float n_dot_v = clamp(dot(VIEW, NORMAL), 0.0, 1.0);
+		float rms_slope = sqrt(0.5 * slope_variance);
+		// Bruneton 2010: mean Fresnel of a rough sea.
+		fresnel = REFLECTANCE + (1.0 - REFLECTANCE)
+			* pow(1.0 - n_dot_v, 5.0 * exp(-2.69 * rms_slope))
+			/ (1.0 + 22.7 * pow(rms_slope, 1.5));
+
+		vec3 world_ray = normalize((INV_VIEW_MATRIX * vec4(-VIEW, 0.0)).xyz);
+		float refraction_fade = 1.0;
+#ifdef OCEAN_SIM
+		// A thin sheet does not bend the view, and the screen edge has nothing to lend.
+		refraction_fade = smoothstep(0.0, 0.5, water_thickness)
+			* smoothstep(0.0, 0.08, min(SCREEN_UV.y, 1.0 - SCREEN_UV.y));
+#endif
+#ifdef OCEAN_SIM
+		// Only the tilt away from flat water bends the view: the bare view normal shifted the whole bed.
+		vec2 bend = NORMAL.xy - (VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xy;
+#else
+		vec2 bend = NORMAL.xy;
+#endif
+		vec2 ref_uv = SCREEN_UV + bend * refraction_strength * refraction_fade / max(dist * 0.2, 1.0);
+		ref_uv = clamp(ref_uv, vec2(0.001), vec2(0.999));
+		float r_raw = texture(depth_texture, ref_uv).r;
+		float r_lin = PROJECTION_MATRIX[3][2] / (r_raw + PROJECTION_MATRIX[2][2]);
+		// Refracted sample in front of the surface (depth closer than the
+		// water plane): fall back to unrefracted (anti-ghosting guard).
+		if (r_lin + VERTEX.z < 0.0) {
+			ref_uv = SCREEN_UV;
+			r_raw = depth_raw;
+			r_lin = depth_lin;
+		}
+		vec3 transmission = vec3(0.0);
+		vec3 bed_radiance = vec3(0.0);
+		vec3 body_color = water_color.rgb;
+		if (r_raw > 0.0) {
+			float view_path = max(r_lin + VERTEX.z, 0.0) * dist / max(-VERTEX.z, 0.01);
+			float ray_down = -world_ray.y;
+			// Upward rays cross a crest, not a water column over a bed.
+			float depth_m = view_path * mix(1.0, max(ray_down, 0.04), smoothstep(-0.02, 0.02, ray_down));
+			float refracted_cosine = sqrt(1.0 - (1.0 - clamp(ray_down * ray_down, 0.0, 1.0)) / (1.33 * 1.33));
+			// A storm stirs sand into the shallows and every sea carries bubbles under foam.
+			float shallows = 0.0;
+#ifdef OCEAN_SIM
+			shallows = 1.0 - smoothstep(3.0, 10.0, swe_sea.z);
+#endif
+			float churn = smoothstep(13.0, 26.0, gust_speed_m_s);
+			float murk_per_m = churn * mix(0.4, 0.6, shallows) + aeration * mix(0.15, 0.6, churn);
+			transmission = exp(-((water_absorption_per_m + particle_scatter_per_m) * water_turbidity
+				+ murk_per_m) * depth_m * (1.0 + 1.0 / refracted_cosine));
+			// Light scattered in a thin column is turquoise, a deep one the body colour.
+			body_color = mix(color_shallow.rgb, water_color.rgb, 1.0 - exp(-depth_m * 0.2));
+			vec3 murk = mix(vec3(0.15, 0.13, 0.085), vec3(0.07, 0.105, 0.09),
+				smoothstep(0.3, 2.5, depth_m));
+			// Offshore, churned water keeps its own colour over a solid under it.
+			body_color = mix(body_color, water_color.rgb, churn * (1.0 - shallows));
+			body_color = mix(body_color, murk, clamp(churn * shallows * 0.85
+				+ aeration * mix(0.1, 0.45, churn), 0.0, 0.9));
+			bed_radiance = textureLod(screen_texture, ref_uv,
+				pow(1.0 - transmission.g, 2.5) * 2.5).rgb;
 		}
 
 		vec3 reflected_view = normalize(reflect(-VIEW, NORMAL));
 		vec3 reflected_world = normalize((INV_VIEW_MATRIX * vec4(reflected_view, 0.0)).xyz);
-		float sky_height = clamp(reflected_world.y * 1.8, 0.0, 1.0);
-		vec3 reflected_horizon = mix(sky_horizon, sky_zenith, 0.82);
-		vec3 reflected_sky = mix(reflected_horizon, sky_zenith, pow(sky_height, 0.45));
-		float reflected_glow = sun_glow_weight(reflected_world);
-		reflected_sky = mix(reflected_sky, sun_glow_color, clamp(reflected_glow, 0.0, 0.6))
-			+ sun_glow_color * reflected_glow * 0.5;
-		if (cloud_reflection_enabled && reflected_view.z < -0.02) {
-			vec4 cloud_clip = PROJECTION_MATRIX * vec4(reflected_view, 0.0);
-			vec2 cloud_uv = cloud_clip.xy / max(cloud_clip.w, 1e-4) * 0.5 + 0.5;
-			float cloud_edge = min(min(cloud_uv.x, 1.0 - cloud_uv.x),
-				min(cloud_uv.y, 1.0 - cloud_uv.y));
-			float cloud_valid = smoothstep(0.0, 0.16, cloud_edge);
-			// P2: explicit LOD + alpha floor kill the blocky-mip artefacts
-			// (swell_day crenellated blocks top-left).
-			vec4 cloud = textureLod(cloud_reflection,
-				clamp(cloud_uv, vec2(0.001), vec2(0.999)), 2.0);
-			float cloud_mix = smoothstep(0.04, 0.22, cloud.a) * cloud_valid;
-			reflected_sky = mix(reflected_sky, cloud.rgb / max(cloud.a, 0.25), cloud_mix);
+		// A rough far sea never mirrors below the horizon.
+		reflected_world.y = max(reflected_world.y, 0.35 * rms_slope);
+		vec3 reflected_sky = ocean_sky_radiance(normalize(reflected_world), 0.0);
+		// Clouds are looked up without the micro ripples, over the spread of the
+		// slopes: a rough sea mirrors a blurred sky.
+		if (cloud_reflection_enabled) {
+			vec3 smooth_normal = normalize(vec3(-macro_gradient.x, 1.0, -macro_gradient.y));
+			vec3 axis = reflect(world_ray, smooth_normal);
+			axis.y = max(axis.y, max(0.35 * rms_slope, 0.02));
+			axis = normalize(axis);
+			vec3 side = normalize(cross(axis, vec3(0.0, 1.0, 0.0)) + vec3(1e-5, 0.0, 0.0));
+			vec3 lift = cross(side, axis);
+			vec3 cloud_light = vec3(0.0);
+			float cloud_cover = 0.0;
+			for (int i = 0; i < cloud_taps; i++) {
+				float radius = sqrt((float(i) + 0.5) / float(cloud_taps));
+				float angle = float(i) * 2.399963;
+				vec3 direction = normalize(axis + (side * cos(angle) * 0.6
+					+ lift * sin(angle) * 1.6) * radius * rms_slope);
+				vec3 in_view = (VIEW_MATRIX * vec4(direction, 0.0)).xyz;
+				if (in_view.z > -0.02) {
+					continue;
+				}
+				vec4 clip = PROJECTION_MATRIX * vec4(in_view, 0.0);
+				vec2 uv = clip.xy / max(clip.w, 1e-4) * 0.5 + 0.5;
+				float edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+				if (edge <= 0.0) {
+					continue;
+				}
+				vec4 layer = ocean_cloud_layer(textureLod(cloud_reflection, uv, 0.0));
+				float weight = layer.a * smoothstep(0.0, 0.16, edge);
+				cloud_light += layer.rgb * weight;
+				cloud_cover += weight;
+			}
+			reflected_sky = reflected_sky * (1.0 - cloud_cover / float(cloud_taps))
+				+ cloud_light / float(cloud_taps);
 		}
-		// P1-D.1 (cause C7): tint the reflection toward the deep water body —
-		// raw sky in the troughs reads as an empty mirror, not a water column.
-		vec3 reflection_tinted = mix(reflected_sky, deep_water * 1.6, 0.25);
-		vec3 reflection_emission = reflection_tinted * fresnel
-			* sky_reflection_strength * mix(1.0, 1.10, ultra_detail)
-			* (1.0 - foam_factor * 0.72);
 
-		float fresh_ratio = fresh_visible / max(persistent_visible + fresh_visible, 1e-3);
-		// Foam is rougher than open water and fresh foam roughest of all; the
-		// strong mix drowns the specular so foam never reads as a shiny plate.
-		float foam_roughness = mix(0.82, 0.96, fresh_ratio);
-		ROUGHNESS = mix(filtered_roughness, foam_roughness,
-			clamp(foam_factor * 1.1, 0.0, 1.0));
-		vec3 foam_tint = foam_color.rgb * mix(0.96, 1.04, fresh_ratio);
+		vec3 foam_tint = foam_color.rgb * mix(0.96, 1.04, fresh_share);
 		foam_tint = clamp(foam_tint, vec3(0.0), vec3(1.0));
-		ALBEDO = mix(base_color * (1.0 - shore_transparency), foam_tint, foam_factor);
-		// P0-C.3: atmospheric perspective converges the far sea CONTINUOUSLY
-		// toward the sky, never below it — the old horizon_mix band pulled the
-		// distance toward color_shallow*0.8, rendering darker than both the
-		// water and the sky (the "black trough" at the horizon).
-		float aerial = 1.0 - exp(-dist * aerial_density);
-		vec3 horizon_color = mix(sky_horizon, sky_zenith, 0.15);
-		horizon_color = mix(horizon_color, sun_glow_color, clamp(sun_glow_weight(
-			-(INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz), 0.0, 0.85));
-		ALBEDO = mix(ALBEDO, horizon_color, aerial);
-		EMISSION = reflection_emission
-			+ shore_transmission * shore_transparency * (1.0 - fresnel) * (1.0 - foam_factor)
-			+ foam_tint * foam_factor * mix(0.03, 0.09, storm_mood);
-		// P0-C.3 (completion): the haze replaces the OUTGOING radiance, not just
-		// ALBEDO — otherwise the far field keeps mirroring the dark cloud base
-		// at full strength and reads as a black band at the horizon seam.
-		EMISSION *= 1.0 - aerial;
+		ROUGHNESS = sqrt(sun_alpha);
+		SPECULAR = 0.0;
+#ifdef OCEAN_SIM
+		// Never brighter than 0.8 before its own shading.
+		foam_tint = min(foam_tint, vec3(0.8)) * foam_tone;
+#else
+		// A thin film scatters back less than a thick one.
+		foam_tint *= mix(mix(0.72, 0.6, storm), 1.08, smoothstep(0.0, 1.0, thickness))
+			// Hollows between the heaps stay grey even where full sun would clip.
+			* mix(1.0, mix(0.68, 1.0, heap), dense);
+#endif
+#ifdef OCEAN_SIM
+		// A milky layer of bubbles under the surface tints the water light turquoise.
+		float milk = clamp(foam_milk, 0.0, 1.0) * 0.65;
+		body_color = mix(body_color, vec3(0.4, 0.66, 0.66), milk);
+		transmission *= 1.0 - milk;
+#endif
+		ALBEDO = mix(body_color * (1.0 - transmission), foam_tint, foam_factor);
+		EMISSION = (reflected_sky * fresnel * sky_reflection_strength
+			+ bed_radiance * transmission * (1.0 - fresnel)) * (1.0 - foam_factor);
+		glint_weight = sun_glitter_strength * (1.0 - foam_factor);
+		// Sun through a thin crest: water above the mean level, on the face turned
+		// to the viewer while the sun stands behind it.
+		vec2 to_camera = -world_ray.xz / max(length(world_ray.xz), 1e-4);
+		float sun_ahead = clamp(dot(-to_camera, sun_direction.xz
+			/ max(length(sun_direction.xz), 1e-4)), 0.0, 1.0);
+		// Thin water only: the pinched, folding top of a wave, not its flank.
+		float pinch = 1.0 - ((1.0 + deformation.x) * (1.0 + deformation.y)
+			- deformation.z * deformation.z);
+		crest_thickness = smoothstep(0.3, 0.8, wave_height / max(significant_height_m, 0.1))
+			* smoothstep(0.15, 0.6, pinch)
+			* smoothstep(0.06, 0.3, dot(world_normal.xz, to_camera))
+			* sun_ahead * sun_ahead
+			// Light only comes through a crest towards a near-level eye, and only a
+			// sea with metre-high waves has wedges to light.
+			* (1.0 - smoothstep(0.25, 0.6, -world_ray.y))
+			* smoothstep(0.8, 2.0, significant_height_m)
+			* (1.0 - 0.7 * smoothstep(60.0, 220.0, dist));
+		if (dot(foam_relief, foam_relief) > 0.0) {
+			NORMAL = normalize((VIEW_MATRIX * vec4(normalize(world_normal
+				- vec3(foam_relief.x, 0.0, foam_relief.y)), 0.0)).xyz);
+		}
+#ifdef OCEAN_SIM
+		// Sun through the thin top of a wave about to break.
+		crest_thickness = drawn.crest * swe_sea.x * smoothstep(0.02, 0.35, dot(world_normal.xz, to_camera))
+			* (0.3 + 0.7 * sun_ahead) * (1.0 - smoothstep(0.3, 0.7, -world_ray.y));
+		breaking_mask = 0.0;
+#endif
+		// Writing FOG replaces the engine fog for this material: haze exists once.
+		vec2 flat_ray = world_ray.xz / max(length(world_ray.xz), 1e-4);
+		FOG = vec4(ocean_sky_radiance(vec3(flat_ray.x, 0.0, flat_ray.y), 0.0),
+			1.0 - exp(-dist * aerial_density));
 		if (debug_view == 1) {
 			float debug_wavelength = geometry_cascade >= 0
 				? cascade_wavelength(geometry_cascade) : cascade_wavelengths.x;
@@ -829,6 +1168,11 @@ void fragment() {
 			EMISSION = ALBEDO;
 			ROUGHNESS = 1.0;
 		}
+		if (debug_view > 0) {
+			FOG = vec4(0.0);
+			glint_weight = 0.0;
+			crest_thickness = 0.0;
+		}
 	} else {
 		// Viewer submerged: every fragment is the underside of the interface —
 		// refracted view of the air above, grazing angles falling into total
@@ -846,7 +1190,14 @@ void fragment() {
 			ROUGHNESS = 0.2;
 			SPECULAR = 0.1;
 			EMISSION = vec3(0.0);
+			FOG = vec4(underwater_fog_color, 1.0 - exp(-dist * underwater_fog_density));
 		}
+#ifdef OCEAN_SIM
+	ALPHA = 1.0;
+	if (swe_inside && depth_raw > 0.0) {
+		ALPHA = max(smoothstep(0.0, 0.1, water_thickness), foam_factor * smoothstep(0.0, 0.012, water_thickness));
+	}
+#endif
 	if (debug_view == 8) {
 		ALBEDO = vec3(0.0);
 		EMISSION = vec3(foam_factor, clamp(dist / 2000.0, 0.0, 1.0), 1.0);
@@ -856,51 +1207,62 @@ void fragment() {
 	}
 }
 
-float smith_masking_shadowing(float cos_theta, float alpha) {
-	float a = cos_theta / (alpha * sqrt(1.0 - cos_theta * cos_theta));
-	float a_sq = a * a;
-	return a < 1.6 ? (1.0 - 1.259 * a + 0.396 * a_sq) / (3.535 * a + 2.181 * a_sq) : 0.0;
+float smith_lambda(float cos_theta, float alpha) {
+	float cos_sq = max(cos_theta * cos_theta, 1e-6);
+	return 0.5 * (sqrt(1.0 + alpha * alpha * max(1.0 - cos_sq, 0.0) / cos_sq) - 1.0);
 }
 
-float ggx_distribution(float cos_theta, float alpha) {
+// Sea slopes are Gaussian (Cox-Munk): no heavy tail lifting the water between glints.
+float slope_distribution(float cos_theta, float alpha) {
 	float a_sq = alpha * alpha;
-	float d = 1.0 + (a_sq - 1.0) * cos_theta * cos_theta;
-	return a_sq / (PI * d * d);
+	float cos_sq = max(cos_theta * cos_theta, 1e-4);
+	return exp((cos_sq - 1.0) / (cos_sq * a_sq)) / (PI * a_sq * cos_sq * cos_sq);
 }
 
 void light() {
 	if (debug_view != 8) {
-	vec3 area_light = LIGHT;
-	vec3 halfway = normalize(area_light + VIEW);
-	float dot_nl = max(dot(NORMAL, LIGHT), 2e-5);
-	float dot_nv = max(dot(NORMAL, VIEW), 2e-5);
-
-	float broad_roughness = max(ROUGHNESS, sun_path_width * 6.0);
-	float light_mask = smith_masking_shadowing(dot_nl, broad_roughness);
-	float view_mask = smith_masking_shadowing(dot_nv, broad_roughness);
-	float d_ggx = ggx_distribution(max(dot(NORMAL, halfway), 0.0), broad_roughness);
-	float geometric_attenuation = 1.0 / (1.0 + light_mask + view_mask);
-	vec3 narrow_halfway = normalize(LIGHT + VIEW);
-	float narrow_roughness = max(ROUGHNESS * 0.46, 0.026);
-	float narrow_distribution = ggx_distribution(max(dot(NORMAL, narrow_halfway), 0.0),
-		narrow_roughness);
-	float low_sun = 1.0 - smoothstep(0.05, 0.35, sun_direction.y);
-	float narrow_weight = min(glitter_factor * (1.0 + ultra_detail
-		* (0.15 + 0.60 * low_sun) * (1.0 - 0.75 * storm_mood)), 4.0);
-	float path = d_ggx * 0.24 + narrow_distribution * narrow_weight * 0.045;
-	SPECULAR_LIGHT += fresnel * path * geometric_attenuation / (4.0 * dot_nv + 0.1)
-		* ATTENUATION * LIGHT_COLOR / PI * sun_glitter_strength * (1.0 - foam_factor);
-
-	float crest_transmission = smoothstep(0.42, 0.82, sss_crest_factor);
-	float backlight = pow(max(dot(LIGHT, -VIEW), 0.0), 5.0);
-	float thin_face = pow(clamp(0.5 - 0.5 * dot(LIGHT, NORMAL), 0.0, 1.0), 2.0);
-	float sss_height = sss_strength * crest_transmission * backlight * thin_face * 0.18;
-	vec3 sss_tint = mix(vec3(1.0), color_shallow.rgb, 0.45);
-	float wrapped = max(dot_nl * 0.68 + 0.32, 0.0);
-	float lambertian = 0.38 * wrapped;
-	vec3 transmission = sss_height * sss_tint / (1.0 + light_mask)
-		+ vec3(lambertian);
-	DIFFUSE_LIGHT += mix(transmission, foam_color.rgb, foam_factor)
-		* (1.0 - fresnel) * ATTENUATION * LIGHT_COLOR / PI;
+		float dot_nl = dot(NORMAL, LIGHT);
+		float n_l = clamp(dot_nl, 0.0, 1.0);
+		float glint_nl = clamp(dot(glint_normal, LIGHT), 0.0, 1.0);
+		float n_v = clamp(dot(glint_normal, VIEW), 0.02, 1.0);
+		float direct = ATTENUATION;
+		float soft = ATTENUATION;
+		if (LIGHT_IS_DIRECTIONAL) {
+			float cloud = ocean_cloud_shadow(interaction_world_xz);
+			direct = ATTENUATION * cloud * ocean_sun_visibility();
+			soft = mix(0.4, 1.0, ATTENUATION) * mix(0.5, 1.0, cloud);
+		}
+		if (glint_nl > 0.0 && glint_weight > 0.0) {
+			vec3 halfway = normalize(LIGHT + VIEW);
+			float distribution = slope_distribution(clamp(dot(glint_normal, halfway), 0.0, 1.0), sun_alpha);
+			float visibility = 1.0 / (1.0 + smith_lambda(n_v, sun_alpha) + smith_lambda(glint_nl, sun_alpha));
+			float reflectance = REFLECTANCE + (1.0 - REFLECTANCE)
+				* pow(1.0 - clamp(dot(VIEW, halfway), 0.0, 1.0), 5.0);
+			// LIGHT_COLOR already carries PI and D carries 1 / PI.
+			SPECULAR_LIGHT += min(distribution * reflectance * visibility / (4.0 * n_v), 60.0)
+				* glint_weight * direct * LIGHT_COLOR;
+		}
+		// Sunlight filtered by the water it crosses. A low sun has no blue or green
+		// left to give, so what comes through keeps the sun's own colour.
+		vec3 through = mix(color_shallow.rgb * vec3(1.0, 1.0, 0.7),
+			vec3(dot(color_shallow.rgb, vec3(0.2126, 0.7152, 0.0722))),
+			1.0 - smoothstep(0.08, 0.35, sun_direction.y));
+		SPECULAR_LIGHT += through * sss_strength * 0.8 * crest_thickness
+			* (1.0 - fresnel) * (1.0 - foam_factor) * ATTENUATION * ocean_sun_visibility()
+			* LIGHT_COLOR / PI;
+		// Without a sun disk the body keeps a steeper slope response, the only
+		// relief an overcast sea has seen from above.
+		float wrapped = mix(0.38 * max(dot_nl * 0.68 + 0.32, 0.0),
+			0.45 * clamp(0.35 + (dot_nl - sun_direction.y) * 2.5, 0.0, 1.0), 1.0 - ocean_sun_visibility());
+		float body = wrapped * (1.0 - fresnel);
+		// From afar the wave faces are what is left of the relief: lean them harder
+		// about the level sea, lee darker and crest lighter.
+#ifdef OCEAN_SIM
+		float foam_lit = 0.45 + 0.55 * n_l;
+#else
+		float foam_lit = max(0.65 + 0.35 * n_l + 0.9 * foam_far * (dot_nl - sun_direction.y), 0.3);
+#endif
+		float foam_shade = LIGHT_IS_DIRECTIONAL ? mix(0.75, 1.0, soft) : soft;
+		DIFFUSE_LIGHT += mix(body * soft, foam_lit * foam_shade, foam_factor) * LIGHT_COLOR / PI;
 	}
 }

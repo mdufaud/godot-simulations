@@ -70,19 +70,34 @@ const FOAM_NEAR_STRIDE := {
 	Tier.ULTRA: 1,
 }
 
-## Finest cascade steps every other frame on MEDIUM/HIGH/ULTRA (wave periods
-## there are seconds long and phases stay continuous; the foam decay compensates).
+## Finest cascade steps every other frame on MEDIUM (phases stay continuous and
+## the foam decay compensates); at 30 Hz its ripples visibly step on HIGH/ULTRA.
 ## LOW already rotates all cascades, so the flag stays off.
 const SHORT_CASCADE_HALF_RATE := {
 	Tier.LOW: false,
 	Tier.MEDIUM: true,
-	Tier.HIGH: true,
-	Tier.ULTRA: true,
+	Tier.HIGH: false,
+	Tier.ULTRA: false,
 }
 
-const COAST_SIZE := [64, 128, 256, 256]
 const WAKE_SIZE := [128, 128, 256, 256]
 const SPRAY_CAPACITY := [2048, 4096, 8192, 16384]
+## Share of the white-water particles of a surf config.
+const WHITEWATER_SHARE := [0.35, 0.7, 1.0, 1.0]
+
+## Per-pixel cost of the water and sky: cloud mirror taps, sun glint ripples,
+## cloud raymarch steps and buffer scale, reads of the fine cascade the
+## caustics make (0: no caustics).
+const CLOUD_TAPS := [1, 2, 4, 16]
+const GLINT_OCTAVES := [2, 2, 4, 4]
+const MICRO_SUPERSAMPLE := [false, false, false, true]
+const CLOUD_MARCH_STEPS := [64, 96, 160, 192]
+const CLOUD_BUFFER_SCALE := [0.25, 0.25, 0.3, 0.35]
+const CAUSTIC_READS := [0, 1, 1, 2]
+const COAST_MESH_GRID := [128, 192, 256, 256]
+const FOAM_MILK_WIDE := [false, false, true, true]
+const FOAM_SUN_LUMPS := [false, true, true, true]
+const SUN_SHADOWS := [false, true, true, true]
 
 
 ## The tier's knob bundle, keyed for SimQualityState.
@@ -96,6 +111,16 @@ static func values(tier: int) -> Dictionary:
 		foam_near_stride = FOAM_NEAR_STRIDE[tier],
 		short_cascade_half_rate = SHORT_CASCADE_HALF_RATE[tier],
 		surface_detail = 1.0 if tier == Tier.ULTRA else 0.0,
+		cloud_taps = CLOUD_TAPS[tier],
+		glint_octaves = GLINT_OCTAVES[tier],
+		micro_supersample = MICRO_SUPERSAMPLE[tier],
+		cloud_march_steps = CLOUD_MARCH_STEPS[tier],
+		cloud_buffer_scale = CLOUD_BUFFER_SCALE[tier],
+		caustic_reads = CAUSTIC_READS[tier],
+		coast_mesh_grid = COAST_MESH_GRID[tier],
+		foam_milk_wide = FOAM_MILK_WIDE[tier],
+		foam_sun_lumps = FOAM_SUN_LUMPS[tier],
+		sun_shadows = SUN_SHADOWS[tier],
 	}
 
 

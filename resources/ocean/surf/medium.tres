@@ -1,0 +1,12 @@
+[gd_resource type="Resource" script_class="OceanSurfConfig" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/ocean/ocean_surf_config.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+period_s = 8.5
+height_m = 2.1
+height_spread_m = 0.7
+small_every = 4
+lump_height_m = 0.33
+lump_scale = 1.6

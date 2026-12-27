@@ -7,6 +7,13 @@ void main() {
             control.flags.w = 1u;
         }
         control.clock.z += params.step.x;
+#if SHORE_SIM_SURFACE
+        // Too far behind to catch up: jump, so the simulated and drawn water keep one time.
+        if (control.clock.z > SHORE_MAX_BACKLOG_S) {
+            control.clock.z = SHORE_MAX_BACKLOG_S;
+            control.clock.x = params.step.y - control.clock.y - control.clock.z;
+        }
+#endif
         control.forcing.yz = params.current.xy;
         for (int i = 0; i < params.sizes.z; ++i) {
             vec4 e = events[i];

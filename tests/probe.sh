@@ -117,7 +117,6 @@ PROBE_TABLE=(
 	"ocean_capture|240|^TEST PASS ocean_capture$|OCEAN CAPTURE "
 	"ocean_ultra|180|^TEST PASS ocean_ultra$|OCEAN ULTRA "
 	"ocean_single_wave|120|^TEST PASS ocean_single_wave$|OCEAN WAVE "
-	"ocean_island_spectrum|300|^TEST PASS ocean_island_spectrum$|OCEAN ISLAND SPEC "
 	"ocean_island_visual|180|^TEST PASS ocean_island_visual$|OCEAN ISLAND VISUAL "
 	"ocean_seam|600|^TEST PASS ocean_seam$|OCEAN SEAM "
 	"ocean_shore_dispersion|600|^TEST PASS ocean_shore_dispersion$|OCEAN DISP "

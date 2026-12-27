@@ -1,0 +1,16 @@
+[gd_resource type="Resource" script_class="OceanSceneConfig" format=3]
+
+[ext_resource type="Script" path="res://scripts/demos/ocean/ocean_scene_config.gd" id="1"]
+[ext_resource type="Resource" path="res://resources/ocean/presets/breeze.tres" id="2"]
+[ext_resource type="Resource" path="res://resources/ocean/looks/sunset.tres" id="3"]
+
+[resource]
+script = ExtResource("1")
+display_name = "Twin Islands"
+coast = 5
+sea_preset = ExtResource("2")
+look = ExtResource("3")
+camera_target = Vector3(2, 0, 0)
+camera_distance_m = 106.9
+camera_pitch_deg = -14.1
+camera_yaw_deg = -56.0

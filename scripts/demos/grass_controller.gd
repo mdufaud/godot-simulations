@@ -98,7 +98,7 @@ func _ready() -> void:
 	_viewport.set_taa(true)
 	density_modifier = config.density
 	wind_speed = config.wind_speed_mps
-	quality.setup(GrassQualityProfile, "grass_quality_profile", _apply_quality)
+	quality.setup(GrassQualityProfile, "grass_quality_profile", _apply_quality, _apply_cloud_quality)
 	quality.restore()
 	density_modifier = clampf(
 		menu.stored_value("🌿 Grass Properties", "Density",
@@ -155,6 +155,7 @@ func _ready() -> void:
 		_set_palette_color(color_key, _palette_colors[color_key])
 	_set_chromatic_strength(_chromatic_strength)
 	_apply_quality(GrassQualityProfile.values(quality.effective))
+	_apply_cloud_quality()
 	_grass_ready = true
 	orbit_cam.target = Vector3.ZERO
 	orbit_cam.distance = 20.0
@@ -598,6 +599,12 @@ func _set_shadows(enabled: bool) -> void:
 	grass.set_shadows(enabled)
 	sun.shadow_enabled = enabled
 	cloudscape.set_shadows_enabled(enabled)
+
+
+func _apply_cloud_quality() -> void:
+	var values := OceanQualityProfile.values(quality.effective)
+	cloudscape.set_march_steps(values.cloud_march_steps)
+	cloudscape.set_buffer_scale(values.cloud_buffer_scale)
 
 
 ## Before grass.build() the values land on the fields the build reads; density

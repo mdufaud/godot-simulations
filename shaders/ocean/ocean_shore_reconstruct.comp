@@ -18,6 +18,11 @@ void main() {
         bool smooth_wet = min(q.x, min(ql.x, qr.x)) > params.domain.w * 4.0
             && abs(read_bed(left) - z) < params.domain.y * 0.75
             && abs(read_bed(right) - z) < params.domain.y * 0.75;
+#if SHORE_SIM_SURFACE
+        // First order for films under twice the bed step: a linear surface would empty the uphill face.
+        smooth_wet = smooth_wet && min(q.x, min(ql.x, qr.x))
+            > 2.0 * max(abs(read_bed(left) - z), abs(read_bed(right) - z));
+#endif
         vec3 gradient = smooth_wet ? minmod(2.0 * (primitive - pl),
             minmod(0.5 * (pr - pl), 2.0 * (pr - primitive))) : vec3(0.0);
         gradient.x = clamp(gradient.x, -2.0 * q.x, 2.0 * q.x);

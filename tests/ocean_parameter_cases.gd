@@ -27,7 +27,7 @@ const BINDINGS := {
 	"wind_wave_length_m": {"solver": "wind_wave_length_m"},
 	"crest_bias": {"solver": "crest_bias", "menu": "_crest_bias"},
 	"crest_gain": {"solver": "crest_gain", "menu": "_crest_gain"},
-	"whitecap": {"solver": "whitecap", "menu": "_whitecap"},
+	"foam_coverage": {"solver": "foam_coverage", "menu": "_foam_coverage"},
 	"foam_amount": {"solver": "foam_amount", "menu": "_foam_amount"},
 	"foam_persistence": {"solver": "foam_persistence", "menu": "_foam_persistence"},
 	"spray_amount": {"menu": "_spray_amount", "host": "spray.amount"},
@@ -39,6 +39,7 @@ const PRESET_PATHS := [
 	"res://resources/ocean/presets/breeze.tres",
 	"res://resources/ocean/presets/swell.tres",
 	"res://resources/ocean/presets/storm.tres",
+	"res://resources/ocean/presets/gale.tres",
 ]
 
 const CONTROLS := [
@@ -119,7 +120,7 @@ static func unmapped_fields(preset: OceanPreset) -> PackedStringArray:
 	var result := PackedStringArray()
 	for property in _exported_properties(preset):
 		var field: String = property.name
-		if field != "display_name" and not BINDINGS.has(field):
+		if field not in ["display_name", "surf"] and not BINDINGS.has(field):
 			result.append(field)
 	return result
 

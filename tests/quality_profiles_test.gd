@@ -24,7 +24,8 @@ func _profile_table() -> void:
 	_profiles = {
 		OceanQualityProfile: ["fft_size", "foam_near_size", "foam_near_distance",
 			"detail_distance_m", "amortize", "foam_near_stride", "short_cascade_half_rate",
-			"surface_detail"],
+			"surface_detail", "cloud_taps", "glint_octaves", "cloud_march_steps", "cloud_buffer_scale", "micro_supersample", "caustic_reads",
+			"coast_mesh_grid", "foam_milk_wide", "foam_sun_lumps", "sun_shadows"],
 		TerrainQualityProfile: ["grid_n", "mesh_n", "iterations"],
 		NBodyQualityProfile: ["particle_count", "self_gravity", "self_gravity_max"],
 		FluidQualityProfile: ["particle_count", "texture_width", "water_scale"],

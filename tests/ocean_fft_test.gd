@@ -4,7 +4,9 @@ const TextureReadback := preload("res://scripts/core/texture_readback.gd")
 const SpectrumMetrics := preload("res://scripts/ocean/ocean_spectrum_metrics.gd")
 const ParameterProbe := preload("res://tests/ocean_parameter_probe.gd")
 const LOOP_PERIOD := 200.0
-const PRESETS := [0, 1, 2, 3]
+const PRESETS := [0, 1, 2, 3, 4, 5]
+## Preset index to the rendered foam coverage it must land in, 50 to 500 m.
+const COVERAGE_TARGETS := {0: [0.0, 0.001], 1: [0.003, 0.04], 3: [0.04, 0.12], 4: [0.05, 0.15], 5: [0.05, 0.15]}
 const JONSWAP_BASELINE_WRITE_PREFIX := "--jonswap-baseline-write="
 const JONSWAP_BASELINE_COMPARE_PREFIX := "--jonswap-baseline-compare="
 static var JONSWAP_PROBE_POINTS: PackedVector2Array = PackedVector2Array([
@@ -175,17 +177,12 @@ func _run() -> void:
 	await _check_tall_crests(demo)
 	await _check_jonswap_extreme_envelope(demo)
 	await _check_single_wave(demo.solver)
+	await _check_coverage_targets(demo)
 	var dirty_before: Array = demo.solver._cascade_dirty.duplicate()
 	demo.apply_look(1)
 	_check(demo.current_look_index == 1, "Tropical Day look was not applied")
 	_check(demo.solver._cascade_dirty == dirty_before,
 		"changing OceanLookPreset dirtied FFT spectra")
-	var cloud_signature := OceanCloudscape.noise_signature()
-	_check(cloud_signature.seed == OceanCloudscape.CLOUD_SEED
-		and cloud_signature.width == 96
-		and cloud_signature.height == 96
-		and cloud_signature.depth == 48,
-		"cloud noise configuration is not deterministic")
 	_check((demo.LOOKS[0] as OceanLookPreset).cloud_coverage > 0.7
 		and (demo.LOOKS[1] as OceanLookPreset).cloud_coverage < 0.7
 		and (demo.LOOKS[2] as OceanLookPreset).cloud_coverage > 0.9,
@@ -217,12 +214,14 @@ func _run() -> void:
 			"crest ridge is too broad or outside normalized range")
 	_check(states[0].height_rms < states[1].height_rms
 		and states[1].height_rms < states[2].height_rms
-		and states[2].height_rms < states[3].height_rms,
+		and states[2].height_rms < states[4].height_rms,
 		"wave height is not monotonic from Calm to Storm")
+	# Swell is a long, smooth sea: its slope sits near Breeze under half the wind.
 	_check(states[0].slope_rms < states[1].slope_rms
-		and states[1].slope_rms < states[2].slope_rms
+		and states[0].slope_rms < states[2].slope_rms
+		and states[1].slope_rms < states[4].slope_rms
 		and states[1].slope_rms < states[3].slope_rms,
-		"rough seas are smoother than Breeze")
+		"slope does not follow the wind")
 	_check(states[0].foam_mean < 0.0001 and states[0].fresh_mean < 0.0001,
 		"Calm produced open-water foam")
 	# Refonte contract: Calm foam coverage stays under 0.5% of the tiles.
@@ -233,19 +232,19 @@ func _run() -> void:
 		and states[0].foam_coverage_by_layer[1] < 0.001,
 		"Calm produced foam on a simulated cascade")
 	_check(states[0].breaking_coverage < 0.01
-		and states[1].breaking_coverage <= states[2].breaking_coverage
-		and states[1].breaking_coverage <= states[3].breaking_coverage
-		and states[3].breaking_coverage < 0.25,
+		and states[2].breaking_coverage <= states[4].breaking_coverage
+		and states[1].breaking_coverage <= states[4].breaking_coverage
+		and states[4].breaking_coverage < 0.25,
 		"breaking coverage does not separate calm, breeze and rough seas")
 	var swell_state: Dictionary = states[2]
-	var storm_state: Dictionary = states[3]
-	_check(swell_state.dominant_wavelength_m >= 40.0
-		and swell_state.dominant_wavelength_m <= 140.0,
-		"Swell dominant wavelength is %.1f m, expected 40..140 m"
+	var storm_state: Dictionary = states[4]
+	_check(swell_state.dominant_wavelength_m >= 150.0
+		and swell_state.dominant_wavelength_m <= 300.0,
+		"Swell dominant wavelength is %.1f m, expected 150..300 m"
 		% swell_state.dominant_wavelength_m)
-	_check(storm_state.dominant_wavelength_m >= 170.0
-		and storm_state.dominant_wavelength_m <= 300.0,
-		"Storm dominant wavelength is %.1f m, expected 170..300 m"
+	_check(storm_state.dominant_wavelength_m >= 130.0
+		and storm_state.dominant_wavelength_m <= 220.0,
+		"Storm dominant wavelength is %.1f m, expected 130..220 m"
 		% storm_state.dominant_wavelength_m)
 	_check(swell_state.groupiness > 0.20 and storm_state.groupiness > 0.30,
 		"wave groups are too uniform (Swell %.3f, Storm %.3f)"
@@ -254,9 +253,11 @@ func _run() -> void:
 		"Storm extremes are weak or saturated (max/RMS %.2f, max %.2f m)"
 		% [storm_state.long_max_rms, storm_state.long_max_abs])
 	_check(demo.PRESETS[0].foam_amount == 0.0
+		and demo.PRESETS[0].foam_coverage == 0.0
 		and demo.PRESETS[0].spray_amount == 0.0
 		and demo.PRESETS[0].foam_amount < demo.PRESETS[1].foam_amount
-		and demo.PRESETS[1].foam_amount < demo.PRESETS[3].foam_amount,
+		and SpectrumMetrics.whitecap_coverage(demo.PRESETS[1].wind_speed_mps)
+		< SpectrumMetrics.whitecap_coverage(demo.PRESETS[4].wind_speed_mps),
 		"foam presets do not progress from Calm to Storm")
 	_check(storm_state.crosswind_energy > 0.0 and swell_state.crosswind_energy > 0.0,
 		"rough seas lost their directional spread")
@@ -281,7 +282,7 @@ func _run() -> void:
 			unshaped_breeze.primary_crest_coverage * 0.98])
 	_check(absf(shaped_breeze.band_rms[0] / maxf(unshaped_breeze.band_rms[0], 0.001) - 1.0)
 		<= 0.10, "crest_gain changed Breeze RMS by more than 10%%")
-	demo.apply_preset(3)
+	demo.apply_preset(4)
 
 	demo.set_frozen(false)
 	await _sim_seconds(4.0)
@@ -305,7 +306,7 @@ func _run() -> void:
 	_check(storm_periodicity < 0.45,
 		"Storm shows dominant wave repetition below 60 m (%.2f)" % storm_periodicity)
 	# Storm spectral peaks live in the three JONSWAP cascade bands.
-	var peak_windows: Array = [[180.0, 320.0], [12.0, 24.0], [3.0, 8.0]]
+	var peak_windows: Array = [[130.0, 220.0], [12.0, 24.0], [3.0, 8.0]]
 	for cascade in 3:
 		var spectrum_layer := await _read_texture(demo.solver._spectrum_tex, cascade)
 		var peak := _cascade_peak_wavelength(spectrum_layer, demo.solver.map_size,
@@ -315,7 +316,7 @@ func _run() -> void:
 			"Storm cascade %d spectral peak at %.1f m, expected %.0f..%.0f m"
 			% [cascade, peak, window[0], window[1]])
 	for layer in 3:
-		_check(settled_storm.foam_coverage_by_layer[layer] > 0.005,
+		_check(settled_storm.foam_coverage_by_layer[layer] > 0.0001,
 			"Storm has no persistent foam in nested field %d" % layer)
 	_check(settled_storm.foam_mean > 0.001 and settled_storm.foam_mean < 0.25,
 		"Storm persistent coverage mean is outside 0.1..25 percent")
@@ -384,7 +385,7 @@ func _run() -> void:
 		% [fresh_drop, foam_drop])
 	_check(foam_drop > 0.0 and fresh_drop > 0.0,
 		"foam did not decay after injection stopped")
-	demo.apply_preset(3)
+	demo.apply_preset(4)
 	await _check_foam_soak(demo)
 
 	var loop_start: float = demo._sim_time
@@ -405,7 +406,7 @@ func _run() -> void:
 	_check(loop_error > 0.05,
 		"FFT waves still loop after 200 s (RMS error %f — dispersion got requantized)" % loop_error)
 
-	demo.apply_preset(3)
+	demo.apply_preset(4)
 	demo._sim_time = 37.0
 	demo.solver.sim_time = 37.0
 	RenderingServer.call_on_render_thread(demo.solver.step_render.bind(0.0))
@@ -472,22 +473,16 @@ func _run() -> void:
 	for cascade in 3:
 		query_disp.append(_decode_rgba16f(await _read_texture(
 			demo.solver.get_displacement_tex_rid(), cascade), map_n))
-	var coast_n: int = OceanQualityProfile.COAST_SIZE[demo.solver.quality_tier]
 	var wake_n: int = OceanQualityProfile.WAKE_SIZE[demo.solver.quality_tier]
-	var coast_image := Image.create_from_data(coast_n, coast_n, false, Image.FORMAT_RGBAH,
-		await _read_texture(demo.solver.local_solver.get_coast_texture_rid(), 0))
 	var wake_image := Image.create_from_data(wake_n, wake_n, false, Image.FORMAT_RGBAH,
 		await _read_texture(demo.solver.local_solver.get_wake_texture_rid(), 0))
-	var centers: Vector4 = demo.solver.local_centers()
-	var shader_domains: Variant = demo.surface_mat.get_shader_parameter("local_domains")
-	var domains := Vector2(OceanLocalSolver.COAST_DOMAIN_M, OceanLocalSolver.WAKE_DOMAIN_M)
-	_check(shader_domains is Vector2 and shader_domains == domains,
-		"surface local_domains %s is not the local solver's %s" % [shader_domains, domains])
+	var wake_center: Vector2 = demo.solver.wake_center()
+	_check(demo.surface_mat.get_shader_parameter("wake_domain") == OceanLocalSolver.WAKE_DOMAIN_M,
+		"surface wake_domain is not the local solver's")
 	var local_height := func(point: Vector2) -> float:
 		if not demo.solver.physical_features_enabled:
 			return 0.0
-		return _query_local_height(coast_image, Vector2(centers.x, centers.y), domains.x, point) \
-			+ _query_local_height(wake_image, Vector2(centers.z, centers.w), domains.y, point)
+		return _query_local_height(wake_image, wake_center, OceanLocalSolver.WAKE_DOMAIN_M, point)
 	var height_errors: Array[float] = []
 	var slope_errors: Array[float] = []
 	var cascade_contribution: Array[float] = [0.0, 0.0, 0.0]
@@ -670,8 +665,7 @@ func _jonswap_material_state(demo: Node) -> Dictionary:
 	var state := {}
 	for name: StringName in [&"fft_surface", &"map_scales",
 		&"cascade_wavelengths", &"num_cascades",
-		&"foam_domains", &"foam_near_enabled", &"foam_feedback_enabled",
-		&"interaction_size"]:
+		&"foam_domains", &"foam_near_enabled", &"foam_feedback_enabled"]:
 		var value: Variant = material.get_shader_parameter(name)
 		if value == null:
 			value = RenderingServer.shader_get_parameter_default(material.shader.get_rid(), name)
@@ -1369,7 +1363,7 @@ func _check_foam_phases(demo: Node) -> void:
 	if not await _wait_ocean_ready(demo, 20000):
 		_check(false, "foam phase profile did not initialize")
 		return
-	demo.apply_preset(2)
+	demo.apply_preset(3)
 	demo.set_capture_view("low_crest")
 	demo.set_capture_time(20.0)
 	demo.set_capture_wind_direction(0.0)
@@ -1385,10 +1379,43 @@ func _check_foam_phases(demo: Node) -> void:
 		var morphology := _foam_morphology(image.get_data(), 1, OceanConfig.MEASURE_FOAM_THRESHOLD)
 		print("FOAM PHASE tier=%s layer=%d %s" % [OceanQualityProfile.TIER_NAMES[tier], layer, morphology])
 		_check(morphology.mean_coverage >= 0.001 and morphology.mean_coverage <= 0.45,
-			"Swell coverage is empty or excessive on tier %d layer %d" % [tier, layer])
+			"Gale coverage is empty or excessive on tier %d layer %d" % [tier, layer])
 		_check(morphology.fresh.area > 0.0 and morphology.persistent.area > 0.0
 			and morphology.iou < 0.90,
-			"Swell foam phases are absent or indistinguishable on tier %d layer %d" % [tier, layer])
+			"Gale foam phases are absent or indistinguishable on tier %d layer %d" % [tier, layer])
+	demo.orbit_cam.target = camera_state[0]
+	demo.orbit_cam.distance = camera_state[1]
+	demo.orbit_cam.pitch = camera_state[2]
+	demo.orbit_cam.yaw = camera_state[3]
+	demo.orbit_cam.set_enabled(camera_state[4])
+	demo.orbit_cam._update_transform()
+	demo._capture_view_name = camera_state[5]
+	demo.rocks.visible = camera_state[6]
+	demo.set_capture_interaction(camera_state[7])
+
+
+func _check_coverage_targets(demo: Node) -> void:
+	var camera_state: Array = [demo.orbit_cam.target, demo.orbit_cam.distance,
+		demo.orbit_cam.pitch, demo.orbit_cam.yaw, demo.orbit_cam.is_processing(),
+		demo._capture_view_name, demo.rocks.visible, demo._capture_interaction_foam]
+	demo.set_capture_view("foam_aerial")
+	demo.set_capture_foam(true)
+	for preset: int in COVERAGE_TARGETS:
+		demo.apply_preset(preset)
+		demo.set_capture_time(20.0)
+		RenderingServer.call_on_render_thread(demo.solver._clear_foam_fields)
+		await demo.warmup_foam(10.0)
+		var sum := 0.0
+		var pixels := 0
+		for ring: Dictionary in await demo.capture_foam_rings():
+			if ring.pixels > 0:
+				sum += ring.mean_coverage * ring.pixels
+				pixels += ring.pixels
+		var coverage := sum / maxf(pixels, 1.0)
+		var target: Array = COVERAGE_TARGETS[preset]
+		print("COVERAGE preset=%d mean=%.4f target=%s" % [preset, coverage, target])
+		_check(pixels > 1000 and coverage >= target[0] and coverage <= target[1],
+			"preset %d foam coverage %.4f outside %s" % [preset, coverage, target])
 	demo.orbit_cam.target = camera_state[0]
 	demo.orbit_cam.distance = camera_state[1]
 	demo.orbit_cam.pitch = camera_state[2]
@@ -1426,13 +1453,13 @@ func _check_coherence_contracts(demo: Node) -> void:
 	if not await _wait_ocean_ready(demo, 20000):
 		_check(false, "coherence mode timed out waiting for Medium profile")
 		return
-	demo.apply_preset(3)
+	demo.apply_preset(4)
 	demo.set_frozen(true)
 	demo.set_capture_time(20.0)
 	RenderingServer.call_on_render_thread(demo.solver.step_render.bind(0.0, 20.0))
 	await process_frame
 	await _check_single_wave(demo.solver)
-	demo.apply_preset(3)
+	demo.apply_preset(4)
 	demo.set_capture_time(20.0)
 	RenderingServer.call_on_render_thread(demo.solver.step_render.bind(0.0, 20.0))
 	await process_frame
@@ -1441,7 +1468,7 @@ func _check_coherence_contracts(demo: Node) -> void:
 	await _check_composite_derivatives(demo.solver)
 	await _check_nested_foam(demo.solver)
 	await _check_foam_mip_coverage(demo)
-	for preset in [2, 3]:
+	for preset in [2, 4]:
 		for gain in [1.0, 2.0, 3.0]:
 			demo.apply_preset(preset)
 			demo.solver.height_gain = gain
@@ -1548,7 +1575,7 @@ func _check_physical_queries(demo: Node) -> void:
 		_check(false, "query mode timed out waiting for Medium profile")
 		return
 	var solver: OceanSolver = demo.solver
-	demo.apply_preset(3)
+	demo.apply_preset(4)
 	demo.set_capture_time(12.0)
 	demo.set_frozen(true)
 	var current := Vector2(0.2, -0.1)
@@ -1723,7 +1750,7 @@ func _check_centered_mode_coherence(demo: Node) -> void:
 	if not await _wait_ocean_ready(demo, 20000):
 		_check(false, "coherence mode timed out reinitializing Medium profile")
 		return
-	demo.apply_preset(3)
+	demo.apply_preset(4)
 	demo.set_capture_time(20.0)
 	RenderingServer.call_on_render_thread(demo.solver.step_render.bind(0.0, 20.0))
 	await process_frame
@@ -1735,7 +1762,7 @@ func _check_centered_mode_coherence(demo: Node) -> void:
 	if not await _wait_ocean_ready(demo, 30000):
 		_check(false, "coherence mode timed out reinitializing Ultra profile")
 		return
-	demo.apply_preset(3)
+	demo.apply_preset(4)
 	demo.set_capture_time(20.0)
 	RenderingServer.call_on_render_thread(demo.solver.step_render.bind(0.0, 20.0))
 	await process_frame
@@ -1815,10 +1842,10 @@ func _composite_derivative(fields: Array[PackedFloat32Array], n: int,
 
 
 func _check_nested_foam(solver: OceanSolver) -> void:
-	var saved := Vector3(solver.foam_amount, solver.foam_persistence, solver.whitecap)
+	var saved := Vector2(solver.foam_amount, solver.foam_persistence)
 	solver.foam_amount = 5.6
 	solver.foam_persistence = 4.2
-	solver.whitecap = 0.84
+	solver.foam_threshold = 0.84
 	var flat := await _constant_foam_layers(solver, Color(0, 0, 0, 0), 30, 1.0)
 	var compressed30 := await _constant_foam_layers(solver, Color(-0.1640625, 0, 0, 0), 30, 1.0)
 	var compressed60 := await _constant_foam_layers(solver, Color(-0.1640625, 0, 0, 0), 60, 1.0)
@@ -1831,13 +1858,13 @@ func _check_nested_foam(solver: OceanSolver) -> void:
 		_check(compressed30[layer].distance_to(compressed60[layer]) < 0.0001
 			and compressed60[layer].distance_to(compressed120[layer]) < 0.0001,
 			"nested foam depends on frame count on layer %d" % layer)
-	var onset := clampf(solver.whitecap, 0.05, 0.95)
+	var onset := solver.foam_threshold
 	var source := maxf(onset - 0.8359375, 0.0)
 	var decay := 0.693 / solver.foam_persistence
 	var growth := solver.foam_amount * 7.5
 	var active_rate := solver._pack_near_push_constant(1.0).decode_float(20)
 	var expected_fresh := source * growth / active_rate * (1.0 - exp(-active_rate))
-	var expected := 0.35 * source * growth / active_rate * (1.0 - exp(-decay)
+	var expected := OceanSolver.RESIDUE_PER_ACTIVE_S / decay * source * growth / active_rate * (1.0 - exp(-decay)
 		- decay * (exp(-decay) - exp(-active_rate)) / (active_rate - decay))
 	_check(absf(compressed30[0].x - _foam_optical_coverage(expected)) < 0.0001
 		and absf(compressed30[0].y - _foam_optical_coverage(expected_fresh)) < 0.0001,
@@ -1879,26 +1906,25 @@ func _check_nested_foam(solver: OceanSolver) -> void:
 			"residual half-life does not match foam_persistence on layer %d" % layer)
 	solver.foam_amount = saved.x
 	solver.foam_persistence = saved.y
-	solver.whitecap = saved.z
 	solver.mark_spectrum_dirty()
 
 
 func _check_combined_foam(solver: OceanSolver) -> void:
-	var saved := Vector3(solver.foam_amount, solver.foam_persistence, solver.whitecap)
+	var saved := Vector2(solver.foam_amount, solver.foam_persistence)
 	solver.foam_amount = 5.6
 	solver.foam_persistence = 4.2
-	solver.whitecap = 0.84
+	solver.foam_threshold = 0.84
 	var flat := await _constant_foam(solver, Color(0, 0, 0, 0), 30)
 	var compressed := await _constant_foam(solver, Color(-0.1640625, 0, 0, 0), 30)
 	var fine_step := await _constant_foam(solver, Color(-0.1640625, 0, 0, 0), 120)
 	var rotated := await _constant_foam(solver, Color(-0.08203125, -0.08203125, 0.08203125, 0), 30)
 	_check(flat.length() < 0.0001, "flat combined surface generated foam")
-	var source := maxf(clampf(solver.whitecap, 0.05, 0.95) - 0.8359375, 0.0)
+	var source := maxf(solver.foam_threshold - 0.8359375, 0.0)
 	var decay := 0.693 / solver.foam_persistence
 	var growth := solver.foam_amount * 7.5
 	var active_rate := solver._pack_near_push_constant(1.0).decode_float(20)
 	var expected_fresh := source * growth / active_rate * (1.0 - exp(-active_rate))
-	var expected_persistent := 0.35 * source * growth / active_rate * (1.0 - exp(-decay)
+	var expected_persistent := OceanSolver.RESIDUE_PER_ACTIVE_S / decay * source * growth / active_rate * (1.0 - exp(-decay)
 		- decay * (exp(-decay) - exp(-active_rate)) / (active_rate - decay))
 	_check(absf(compressed.x - _foam_optical_coverage(expected_persistent)) < 0.0001
 		and absf(compressed.y - _foam_optical_coverage(expected_fresh)) < 0.0001 and compressed.y > compressed.x,
@@ -1910,7 +1936,6 @@ func _check_combined_foam(solver: OceanSolver) -> void:
 	print("FOAM CHECK flat=%s compressed=%s dt120=%s rotated=%s" % [flat, compressed, fine_step, rotated])
 	solver.foam_amount = saved.x
 	solver.foam_persistence = saved.y
-	solver.whitecap = saved.z
 	solver.mark_spectrum_dirty()
 
 
@@ -1970,22 +1995,22 @@ func _check_single_wave(solver: OceanSolver) -> void:
 
 
 func _check_jonswap_slider_controls(demo: Node) -> void:
-	demo.apply_preset(2)
-	var swell_preset: OceanPreset = demo.PRESETS[2]
+	demo.apply_preset(3)
+	var swell_preset: OceanPreset = demo.PRESETS[3]
 	var menu: OceanMenu = demo._menu_builder
 	var solver: OceanSolver = demo.solver
 	_check(is_equal_approx(swell_preset.swell, 0.8)
-		and is_equal_approx(swell_preset.amplitude_scale, 2.0)
+		and is_equal_approx(swell_preset.amplitude_scale, 1.2)
 		and is_equal_approx(swell_preset.spread, 0.25)
 		and is_equal_approx(swell_preset.detail, 1.0)
 		and is_equal_approx(swell_preset.jonswap_gamma, 3.3)
 		and is_equal_approx(swell_preset.choppiness, 1.4),
-		"Swell preset does not expose the grouped-wave parameters")
+		"Gale preset does not expose the grouped-wave parameters")
 	_check(is_equal_approx(solver.detail, swell_preset.detail)
 		and is_equal_approx(solver.jonswap_gamma, swell_preset.jonswap_gamma)
 		and is_equal_approx(menu._detail.value, swell_preset.detail)
 		and is_equal_approx(menu._jonswap_gamma.value, swell_preset.jonswap_gamma),
-		"Swell detail or peak enhancement is not synchronized")
+		"Gale detail or peak enhancement is not synchronized")
 	var packed := solver._pack_push_constant(0)
 	_check(is_equal_approx(packed.decode_float(104), swell_preset.jonswap_gamma),
 		"JONSWAP peak enhancement is not packed at byte 104")
@@ -2002,7 +2027,7 @@ func _check_jonswap_slider_controls(demo: Node) -> void:
 	menu._height_gain.value = 2.4
 	menu._crest_bias.value = 0.42
 	menu._crest_gain.value = 5.5
-	menu._whitecap.value = 1.2
+	menu._foam_coverage.value = 1.2
 	menu._foam_amount.value = 4.0
 	menu._foam_persistence.value = 6.0
 	menu._spray_amount.value = 0.8
@@ -2022,7 +2047,7 @@ func _check_jonswap_slider_controls(demo: Node) -> void:
 		and is_equal_approx(solver.crest_bias, menu._crest_bias.value)
 		and is_equal_approx(solver.crest_gain, menu._crest_gain.value),
 		"a JONSWAP wave slider is disconnected")
-	_check(is_equal_approx(solver.whitecap, menu._whitecap.value)
+	_check(is_equal_approx(solver.foam_coverage, menu._foam_coverage.value)
 		and is_equal_approx(solver.foam_amount, menu._foam_amount.value)
 		and is_equal_approx(solver.foam_persistence, menu._foam_persistence.value)
 		and is_equal_approx(demo.spray.amount, menu._spray_amount.value)
@@ -2104,11 +2129,6 @@ func _check_jonswap_slider_controls(demo: Node) -> void:
 	solver.crest_bias = 0.8
 	next_hash = await _render_texture_hash(solver, solver.get_normal_tex_rid(), 0)
 	_check(next_hash != previous_hash, "Crest threshold does not change the JONSWAP crest map")
-	solver.whitecap = 0.0
-	previous_hash = await _render_texture_hash(solver, solver.get_normal_tex_rid(), 0)
-	solver.whitecap = 2.0
-	next_hash = await _render_texture_hash(solver, solver.get_normal_tex_rid(), 0)
-	_check(next_hash != previous_hash, "Whitecap does not change the JONSWAP breaking map")
 
 	solver.wind_speed = 11.0
 	solver.fetch_km = 120.0
@@ -2174,7 +2194,7 @@ func _render_height_rms(solver: OceanSolver) -> float:
 
 
 func _check_tall_crests(demo: Node) -> void:
-	for preset: int in [2, 3]:
+	for preset: int in [2, 4]:
 		demo.apply_preset(preset)
 		for gain: float in [1.0, 2.0, 3.0]:
 			demo.set_capture_height_gain(gain)
@@ -2191,7 +2211,7 @@ func _check_tall_crests(demo: Node) -> void:
 					var c := field[i * 4 + 2]
 					var stretch := 0.5 * (a + b - sqrt((a - b) * (a - b) + 4.0 * c * c))
 					minimum_stretch = minf(minimum_stretch, stretch)
-					var expected_source := clampf(1.0 - stretch / clampf(demo.solver.whitecap, 0.05, 0.95), 0.0, 1.0)
+					var expected_source := clampf(1.0 - stretch / OceanSolver.BREAKING_STRETCH_ONSET, 0.0, 1.0)
 					_check(absf(normal_values[i * 4 + 3] - expected_source) < 0.005,
 						"cascade diagnostic source disagrees with its deformation")
 				print("CREST CHECK preset=%d gain=%.0f time=%.0f minimum_stretch=%.4f" % [preset, gain, time, minimum_stretch])
@@ -2676,7 +2696,7 @@ func _check_breaking_front(demo: Node) -> void:
 		RenderingServer.call_on_render_thread(func():
 			spray.step_render(1.0 / 30.0, float(step + 1) / 30.0, Vector2.ZERO,
 				Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, solver.foam_field_domains(),
-				0, 0.9, solver.local_centers())
+				0, 0.9, solver.wake_center())
 		)
 		# Steps carry their own dt, so several share one rendered frame.
 		if step % 8 == 7 or step == 11:
@@ -2803,7 +2823,7 @@ func _foam_centroid(data: PackedByteArray, size: int, domain: float, channel: in
 
 
 func _check_rendered_foam(demo: Node) -> void:
-	demo.apply_preset(3)
+	demo.apply_preset(4)
 	demo.set_capture_view("overhead")
 	demo.set_capture_time(20.0)
 	demo.set_capture_wind_direction(0.0)

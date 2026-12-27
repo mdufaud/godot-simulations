@@ -3150,8 +3150,8 @@ func _run_ocean_ultra() -> void:
 	_check(demo.quality.effective == OceanQualityProfile.Tier.ULTRA
 		and is_equal_approx(float(demo.surface_mat.get_shader_parameter("ultra_detail")), 1.0),
 		"ocean_ultra: Ultra profile did not update the material")
-	_check(demo.solver.short_cascade_half_rate,
-		"ocean_ultra: Ultra restored the expensive full-rate short cascade")
+	_check(not demo.solver.short_cascade_half_rate,
+		"ocean_ultra: Ultra steps its ripples at half rate")
 	_check(demo.solver.initialized and demo.texture_bound
 		and demo.solver.get_displacement_tex_rid() != displacement_rid
 		and demo.solver.get_foam_near_tex_rid(0) != foam_rid
@@ -3184,8 +3184,8 @@ func _run_ocean_ultra() -> void:
 			and is_equal_approx(float(ultra_demo.surface_mat.get_shader_parameter(
 				"ultra_detail")), 1.0),
 			"ocean_ultra: direct Ultra boot missed the material setting")
-		_check(ultra_demo.solver.short_cascade_half_rate,
-			"ocean_ultra: direct Ultra boot missed the efficient cascade cadence")
+		_check(not ultra_demo.solver.short_cascade_half_rate,
+			"ocean_ultra: direct Ultra boot steps its ripples at half rate")
 	ultra_demo.queue_free()
 	await process_frame
 	print("OCEAN ULTRA physical_budget_rebuilt=true boot_detail=1")
@@ -3291,12 +3291,6 @@ func _run_fluid_scene_retention() -> void:
 	demo.queue_free()
 	await process_frame
 	_finish("fluid_scene_retention")
-
-
-func _run_ocean_island_spectrum() -> void:
-	await _boot_frames(2)
-	await OceanCoastalProbe.run(self, _check, "island_spectrum")
-	_finish("ocean_island_spectrum")
 
 
 func _run_ocean_seam() -> void:
@@ -3472,31 +3466,10 @@ func _run_ocean_island_visual() -> void:
 			break
 	_check(demo.solver.initialized and demo.texture_bound, "island visual: runtime boot failed")
 	if demo.solver.initialized and demo.texture_bound:
-		_check(demo.current_scene_index == 1 and demo.solver.shore_solver.config.visual_breakers_enabled,
-			"island visual: restored boot did not select the hybrid coast")
-		_check(demo.surface_mat.get_shader_parameter("shore_visual_breakers_enabled") == true,
-			"island visual: renderer was not wired at normal boot")
+		_check(demo.current_scene_index == 1 and demo.solver.shore_solver.drawn != null,
+			"island visual: restored boot did not select the coast")
 		_check(root.screen_space_aa == Viewport.SCREEN_SPACE_AA_FXAA,
 			"island visual: shoreline antialiasing was not enabled at normal boot")
-		_check(demo.solver.foam_near_size == 512, "island visual: Medium foam budget was not applied at boot")
-		_check(demo.solver.shore_solver.get_breaker_texture_rid().is_valid()
-			and demo.solver.shore_solver.get_contact_texture_rid().is_valid(),
-			"island visual: shared crest/contact maps were not created")
-		_check(demo.shore_breaker_texture.texture_rd_rid == demo.solver.get_shore_breaker_texture_rid()
-			and demo.shore_contact_texture.texture_rd_rid == demo.solver.get_shore_contact_texture_rid()
-			and demo.surface_mat.get_shader_parameter("shore_breaker") == demo.shore_breaker_texture
-			and demo.island.rock_wet_material.get_shader_parameter("shore_contact") == demo.shore_contact_texture,
-			"island visual: runtime consumers did not share crest/contact maps")
-		_check(demo.island.rock_wet_material.get_shader_parameter("shore_breaker") == demo.shore_breaker_texture,
-			"island visual: runtime consumers did not share crest/contact maps")
-		_check(demo.island.terrain_material.get_shader_parameter("shore_breaker") == demo.shore_breaker_texture
-			and demo.solver.shore_solver._displacement_rid == demo.solver.get_displacement_tex_rid()
-			and demo.solver.shore_solver._velocity_rid == demo.solver.velocity_solver.get_texture_rid(),
-			"island visual: normal boot did not bind the shared FFT carrier to the coast and terrain")
-		_check(is_equal_approx(demo.surface_mat.get_shader_parameter("shore_blend_width_m"),
-			demo.solver.shore_solver.config.surface_blend_width_m()), "island visual: renderer and query blend widths differ")
-		_check(demo.surface_mat.get_shader_parameter("shore_depth_blend_m").is_equal_approx(
-			demo.solver.shore_solver.config.surface_depth_blend_m()), "island visual: renderer and query depth blends differ")
 		var depth: float = demo.solver.water_depth
 		demo.set_frozen(true)
 		var frozen_time: float = demo._sim_time
@@ -3504,7 +3477,7 @@ func _run_ocean_island_visual() -> void:
 		_check(is_equal_approx(demo._sim_time, frozen_time), "island visual: freeze advanced the wave clock")
 		for index in 4:
 			demo.apply_preset(index)
-			var preset: OceanPreset = demo.PRESETS[index]
+			var preset: OceanPreset = (demo.PRESETS[index] as OceanPreset).over_coast()
 			_check(is_equal_approx(demo.solver.wind_speed, preset.wind_speed_mps)
 				and is_equal_approx(demo.solver.height_gain, preset.height_gain), "island visual: preset amplitude or wind changed")
 		demo.set_capture_wind_direction(PI * 0.25)
@@ -3514,16 +3487,16 @@ func _run_ocean_island_visual() -> void:
 		demo.set_quality_profile(0)
 		for frame in 360:
 			await process_frame
-			if demo.solver.initialized and demo.texture_bound:
+			if demo.solver.initialized and demo.texture_bound and not demo.scene_loading():
 				break
-		_check(demo.texture_bound and demo.solver.shore_solver.config.visual_breakers_enabled
-			and demo.solver.shore_solver.config.selected_resolution_cells == 128, "island visual: Low quality rebuild lost the hybrid coast")
+		_check(demo.texture_bound and demo.solver.shore_solver.drawn != null
+			and demo.solver.shore_solver.config.selected_resolution_cells == 192, "island visual: Low quality rebuild lost the coast")
 		demo.set_quality_profile(1)
 		for frame in 360:
 			await process_frame
-			if demo.solver.initialized and demo.texture_bound:
+			if demo.solver.initialized and demo.texture_bound and not demo.scene_loading():
 				break
-		_check(demo.texture_bound and demo.solver.shore_solver.config.selected_resolution_cells == 160,
+		_check(demo.texture_bound and demo.solver.shore_solver.config.selected_resolution_cells == 384,
 			"island visual: Medium quality rebuild failed")
 		demo.set_frozen(false)
 		await _boot_frames(4)
@@ -3535,18 +3508,17 @@ func _run_ocean_island_visual() -> void:
 		demo.set_scene_mode(0, false)
 		for frame in 360:
 			await process_frame
-			if demo.solver.initialized and demo.texture_bound:
+			if demo.solver.initialized and demo.texture_bound and not demo.scene_loading():
 				break
-		_check(not demo.solver.shore_enabled and demo.island == null
-			and demo.surface_mat.get_shader_parameter("shore_visual_breakers_enabled") == false
-			and is_equal_approx(demo.solver.water_depth, depth), "island visual: ocean roundtrip changed depth or retained the fold")
+		_check(not demo.solver.shore_enabled and demo.coast.island == null
+			and is_equal_approx(demo.solver.water_depth, depth), "island visual: ocean roundtrip changed depth or retained the coast")
 		_check(demo.solver.foam_near_size == 1024, "island visual: ocean roundtrip retained the island foam budget")
 		_check(not demo.solver.shore_solver.get_texture_rid().is_valid()
 			and not demo.solver.shore_solver.get_foam_texture_rid().is_valid()
 			and not demo.solver.shore_solver.get_breaker_texture_rid().is_valid()
-			and not demo.solver.shore_solver.get_contact_texture_rid().is_valid()
+			and not demo.solver.shore_solver.get_water_cover_rid().is_valid()
 			and demo.solver.shore_solver.estimate_vram_bytes() == 0, "island visual: shoreline resources survived scene exit")
-		print("OCEAN ISLAND VISUAL boot=restored quality=Medium propagation=shallow_water crest=fft_surface foam_transport=fft_velocity presets=checked direction=checked quality_switch=checked freeze_resume=checked foam_toggle=checked roundtrip=checked offshore_depth_m=%.3f" % depth)
+		print("OCEAN ISLAND VISUAL boot=restored quality=Medium presets=checked direction=checked quality_switch=checked freeze_resume=checked foam_toggle=checked roundtrip=checked offshore_depth_m=%.3f" % depth)
 	demo.queue_free()
 	await _boot_frames(3)
 	manager.set_setting("ocean_scene_mode", old_scene)

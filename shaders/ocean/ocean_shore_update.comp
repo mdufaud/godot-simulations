@@ -1,5 +1,67 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
+
+// Seconds between two fresh starts of a drift phase; the other one starts half way, as in Swash (Zicore,
+// MIT): a pattern is never carried for long enough to be drawn out.
+const float SHORE_DRIFT_PERIOD_S = 2.4;
+// A raft of foam follows the water a little late.
+const float SHORE_RAFT_FOLLOW = 0.8;
+
+#if SHORE_SIM_SURFACE
+// Speed at which the white of a front gains its sides, over that of a long wave here.
+const float SHORE_WHITE_ASIDE = 0.7;
+
+// Whether a front is already white in a cell: young foam there, be it thin.
+float whitening(ivec2 p) {
+    vec2 laid = read_foam(p).xy;
+    return smoothstep(0.08, 0.35, laid.x / max(read_water(p).x, 0.01))
+        * drawn_tumbling(clamp(laid.y / max(laid.x, 1.0e-8), 0.0, 1.0));
+}
+
+// White cover of a front `step_m` high, `rise` over the depth ahead of it. A bore begins to break near a
+// Froude number of 1.3 (Favre 1935) and foams all over near 1.5; one that is white already goes on down to a lower
+// step, as in Kennedy et al. 2000. A step of a few centimetres catches no air.
+float white_cover(float rise, float step_m, float white) {
+    return smoothstep(mix(0.35, 0.06, white), mix(0.68, 0.2, white), rise)
+        * smoothstep(mix(0.1, 0.02, white), mix(0.3, 0.06, white), step_m);
+}
+#endif
+
+// Both phases one step later: carried with the water, slipping where they are drawn out.
+vec4 carried_on(ivec2 p, vec4 q, float dt) {
+    const ivec2 beside[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+    vec4 own = read_drift(p);
+    vec4 around[4];
+    vec4 sum = vec4(0.0);
+    float count = 0.0;
+    for (int side = 0; side < 4; ++side) {
+        bool there = read_water(p + beside[side]).x > params.domain.w;
+        around[side] = there ? read_drift(p + beside[side]) : own;
+        sum += there ? around[side] : vec4(0.0);
+        count += there ? 1.0 : 0.0;
+    }
+    vec4 result;
+    if (q.x <= params.domain.w) {
+        // Dry sand waits with the pattern of the water beside it.
+        result = count > 0.0 ? sum / count : vec4(0.0);
+    } else {
+        vec2 u = velocity(q) * SHORE_RAFT_FOLLOW;
+        vec4 travel = vec4(0.0);
+        for (int side = 0; side < 4; ++side) {
+            travel += max(-dot(vec2(beside[side]), u), 0.0) * (around[side] - own);
+        }
+        result = own + dt * (travel / params.domain.y + u.xyxy);
+        vec4 along = (around[0] - around[1]) / (2.0 * params.domain.y);
+        vec4 aside = (around[2] - around[3]) / (2.0 * params.domain.y);
+        vec2 drawn_out = vec2(length(vec4(along.xy, aside.xy)), length(vec4(along.zw, aside.zw)));
+        vec2 slip = min(20.0 * dt, 0.8) * smoothstep(vec2(0.3), vec2(0.9), drawn_out);
+        result += slip.xxyy * (0.25 * (around[0] + around[1] + around[2] + around[3]) - own);
+    }
+    vec2 phase = vec2(control.clock.x, control.clock.x + 0.5 * SHORE_DRIFT_PERIOD_S) / SHORE_DRIFT_PERIOD_S;
+    vec2 starts = step(vec2(0.5), floor(phase + dt / SHORE_DRIFT_PERIOD_S) - floor(phase));
+    return result * (1.0 - starts.xxyy);
+}
+
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     uint i = uint(cell_index(p));
@@ -20,7 +82,9 @@ void main() {
     vec3 next = q.xyz - dt / params.domain.y * (east.flow - west.flow + north.flow - south.flow);
     float clipping = max(-next.x, 0.0) * params.domain.y * params.domain.y;
     next.x = max(next.x, 0.0);
+#if !SHORE_SIM_SURFACE
     accel[i].xy = (next.yz - q.yz) / dt;
+#endif
     vec2 tracer = max(f.xy - dt / params.domain.y * (east.tracer - west.tracer + north.tracer - south.tracer), vec2(0.0));
     vec2 world = world_position(p);
     float boundary_volume = 0.0;
@@ -32,6 +96,7 @@ void main() {
     if (params.misc.z == 0) {
         water[target] = vec4(next, 0.0);
         foam[target] = vec4(tracer, f.zw);
+        drift[target] = read_drift(p);
         return;
     }
     next = 0.5 * (original_q.xyz + next);
@@ -53,16 +118,95 @@ void main() {
             float pressure = support.z * exp(-dot(offset, offset) / radius2) / (PI * radius2);
             next.yz += dt * next.x * 2.0 * pressure / (params.physical.w * radius2) * offset;
         }
-        float drag = 0.018 * length(next.yz) / max(next.x * next.x, params.domain.w * params.domain.w);
+        float drag = SHORE_DRAG * length(next.yz) / max(next.x * next.x, params.domain.w * params.domain.w);
         next.yz /= 1.0 + dt * drag;
     } else next.yz = vec2(0.0);
-    vec2 v = next.x > params.domain.w ? next.yz / next.x : vec2(0.0);
-#if SHORE_VISUAL_BREAKERS
-    float froude2 = dot(v, v) / max(params.domain.z * next.x, 1.0e-8);
-    brk[i].x = froude2 > (brk[i].x > 0.5
-        ? SHORE_BREAK_FR_END * SHORE_BREAK_FR_END
-        : SHORE_BREAK_FR_START * SHORE_BREAK_FR_START) ? 1.0 : 0.0;
+#if SHORE_SIM_SURFACE
+    // Sand drinks the thin swash film above mean sea level.
+    if (bed[i] > 0.0 && next.x > 0.0 && next.x < SHORE_INFILTRATION_FILM_M) {
+        float kept = max(next.x - SHORE_INFILTRATION_M_S * dt, 0.0);
+        balance[i].w += (next.x - kept) * params.domain.y * params.domain.y;
+        next.yz *= kept / next.x;
+        tracer *= kept / next.x;
+        next.x = kept;
+    }
 #endif
+    vec2 v = next.x > params.domain.w ? next.yz / next.x : vec2(0.0);
+#if SHORE_SIM_SURFACE
+    // Breaking front: the surface rises fast (Kennedy criterion) across a real height jump.
+    float eta_here = next.x + bed[i];
+    vec4 qe2 = read_water(p + ivec2(2, 0));
+    vec4 qw2 = read_water(p - ivec2(2, 0));
+    vec4 qn2 = read_water(p + ivec2(0, 2));
+    vec4 qs2 = read_water(p - ivec2(0, 2));
+    vec2 jump = vec2(
+        (qe2.x > 0.05 ? qe2.x + read_bed(p + ivec2(2, 0)) : eta_here)
+            - (qw2.x > 0.05 ? qw2.x + read_bed(p - ivec2(2, 0)) : eta_here),
+        (qn2.x > 0.05 ? qn2.x + read_bed(p + ivec2(0, 2)) : eta_here)
+            - (qs2.x > 0.05 ? qs2.x + read_bed(p - ivec2(0, 2)) : eta_here));
+    float cover = clamp(tracer.x / max(next.x, 1.0e-8), 0.0, 1.0);
+    // tracer.y / tracer.x: age of this foam, 1 when it dies.
+    float age_class = clamp(tracer.y / max(tracer.x, 1.0e-8), 0.0, 1.0);
+    // Inside the band and below it the solver's own bore whitens its front, shoreward only:
+    // a low bore breaks all along, and a thin sheet makes no patch.
+    vec2 shoreward = drawn_field(world).heading;
+    // The front runs where its own surface falls: past a rock or a point that is no longer the way of the swell.
+    float step_up = length(jump);
+    vec2 ahead = step_up > 0.01 ? -jump / step_up : shoreward;
+    // Rising while the surface drops towards the shore is a front running up: whiten its whole face,
+    // down to still water or water still draining back at its foot.
+    float going = whitening(p - ivec2(round(2.0 * ahead)));
+    ivec2 aside = ivec2(round(1.5 * vec2(-ahead.y, ahead.x)));
+    float beside = max(whitening(p + aside), whitening(p - aside));
+    float wave_speed = sqrt(params.domain.z * max(next.x, 0.02));
+    // A step that travels raises the water at its slope times its speed, however wide the cells spread it.
+    float travelling = smoothstep(0.15, 0.45, (next.x - q.x) / max(dt, 1.0e-6)
+        * 4.0 * params.domain.y / (wave_speed * max(step_up, 0.02)));
+    float white = max(going, beside);
+    // A film that runs off a rock is a step as well, but no wave.
+    vec2 climb = abs(vec2(read_bed(p + ivec2(2, 0)) - read_bed(p - ivec2(2, 0)),
+        read_bed(p + ivec2(0, 2)) - read_bed(p - ivec2(0, 2)))) / (4.0 * params.domain.y);
+    float open_bed = 1.0 - smoothstep(0.25, 0.5, max(climb.x, climb.y));
+    // The water of a front goes with it: where all of it drains back the step is a standing jump, that stays clear.
+    float front = open_bed * travelling * smoothstep(mix(0.2, -0.8, white), mix(0.8, 0.1, white), dot(v, ahead)) * smoothstep(-0.6, 0.0, dot(ahead, shoreward))
+        * smoothstep(0.03, 0.1, next.x) * (1.0 - smoothstep(1.3, 1.9, -bed[i]));
+    // Between no foam and a full cover a front is white in part, more here and less there.
+    // Only what stands above the still water is a wave: the sea that fills a trough again makes a step too.
+    float raised = clamp(eta_here + 0.5 * step_up, 0.0, step_up);
+    float rise = raised / max(next.x - 0.5 * step_up, 0.05)
+        * (0.75 + 0.5 * drawn_noise(world / 5.0) + 0.3 * (drawn_noise(world / 1.7 + 9.0) - 0.5));
+    float foams = drawn_foams(world, -bed[i]);
+    front *= foams;
+    // Only a front of the swell itself stays white below that: what a headland or a beach sends back must break anew.
+    float own = smoothstep(0.75, 0.95, dot(ahead, shoreward));
+    float bore_cover = foams * white_cover(rise, raised, going * own);
+    float bore = front * smoothstep(0.0, 0.1, bore_cover);
+    // The white part of a front takes in what stands beside it at a finite speed, so a gap closes to a point.
+    float joined_cover = foams * beside * white_cover(rise, raised, beside * own);
+    float joined_hz = joined_cover * front * SHORE_WHITE_ASIDE * wave_speed / (length(vec2(aside)) * params.domain.y);
+    // The toe of the uprush is too thin for the gates above: a fast rising thin front running up whitens too.
+    float toe = smoothstep(0.06, 0.25, (next.x - q.x) / max(dt, 1.0e-6)) * smoothstep(0.5, 1.2, dot(v, shoreward))
+        * smoothstep(0.006, 0.025, next.x) * (1.0 - smoothstep(0.2, 0.4, next.x))
+        * (1.0 - smoothstep(0.3, 0.8, -bed[i])) * foams;
+    // Where the drawn wave rules, it alone says when it whitens.
+    float ruled = smoothstep(0.0, 0.3, sea_weight(world, bed[i]));
+    // The share made young does not depend on the old cover: a bore over full foam renews it too.
+    float renewal_hz = max(bore, toe) * drawn_params[3].z;
+    float open_dt = (1.0 - ruled) * dt;
+    float renewed = 1.0 - exp(-max(renewal_hz, joined_hz) * open_dt);
+    float added = max(max(mix(1.0, bore_cover, step(toe, bore)) - cover, 0.0) * (1.0 - exp(-renewal_hz * open_dt)),
+        max(joined_cover - cover, 0.0) * (1.0 - exp(-joined_hz * open_dt)));
+    // New foam enters at age 0, weighted by its share; it dies only when its age is full.
+    age_class *= 1.0 - renewed;
+    cover += added;
+    float life = mix(drawn_params[3].x, drawn_params[3].y, drawn_noise(world * 0.11));
+    age_class += dt / life;
+    if (age_class >= 1.0) {
+        cover = 0.0;
+        age_class = 0.0;
+    }
+    tracer = vec2(cover, cover * age_class) * next.x;
+#else
     vec4 qe = read_water(p + ivec2(1, 0));
     vec4 qw = read_water(p - ivec2(1, 0));
     vec4 qn = read_water(p + ivec2(0, 1));
@@ -85,17 +229,10 @@ void main() {
         / (4.0 * params.domain.y * params.domain.y);
     float dissipation = brk[i].x * SHORE_EDDY * sqrt(next.x / params.domain.z) * shear_squared;
     float steep_activity = 1.0;
-#if SHORE_VISUAL_BREAKERS
-    steep_activity = moving;
-#endif
     float local_source = min((compression * max(shallow, dry_neighbor ? 1.0 : 0.0) + front
         + dissipation) * moving, 10.0)
         + 0.4 * smoothstep(0.30, 0.55, steepness) * steep_activity;
     float source = max(brk[i].w, local_source) * params.step.z * 7.5;
-#if SHORE_VISUAL_BREAKERS
-    float coastal_activity = max(shallow, dry_neighbor ? 1.0 : 0.0);
-    source = min(local_source, 3.0) * coastal_activity * params.step.z * 0.75;
-#endif
     vec2 previous = foam_density(tracer / max(next.x, 1.0e-8));
     float active_rate = max(params.step.w * 2.0, 1.15 * max(0.5, 10.0 - params.step.z));
     float equilibrium = source / active_rate;
@@ -118,6 +255,7 @@ void main() {
     persistent = persistent * capped_decay + 0.35 * (1.0 - capped_decay);
     tracer = next.x * foam_coverage(vec2(fresh, persistent));
     tracer = clamp(tracer, vec2(0.0), vec2(next.x));
+#endif
     float slope = length(vec2(read_bed(p + ivec2(1, 0)) - read_bed(p - ivec2(1, 0)),
         read_bed(p + ivec2(0, 1)) - read_bed(p - ivec2(0, 1)))) / (2.0 * params.domain.y);
     float sand = bed[i] >= -0.4 && slope < 0.75 ? 1.0 : 0.0;
@@ -131,49 +269,25 @@ void main() {
         deposit += (1.0 - deposit) * clamp(coverage * receding, 0.0, 1.0);
         if (next.x <= params.domain.w && q.x > params.domain.w) deposit = max(deposit, min(coverage, 1.0));
     }
+#if SHORE_SIM_SURFACE
+    // Every cell, sand or rock: the readers tell them apart by material.
+    wetness = next.x > params.domain.w ? 1.0 : f.w * exp(-dt / SHORE_SAND_DRYING_S);
+#endif
     if (next.x <= params.domain.w) {
         next.yz = vec2(0.0);
         tracer = vec2(0.0);
     }
     vec4 result = vec4(next, 0.0);
     vec4 foam_result = vec4(tracer, deposit, wetness);
-#if SHORE_VISUAL_BREAKERS
-    vec4 history = contact[i];
-    history.y *= exp(-dt / SHORE_CONTACT_RETENTION_S);
-    history.z *= exp(-dt / 0.35);
-    history.w *= exp(-dt / 1.2);
-    vec2 bed_gradient = vec2(read_bed(p + ivec2(1, 0)) - read_bed(p - ivec2(1, 0)),
-        read_bed(p + ivec2(0, 1)) - read_bed(p - ivec2(0, 1))) / (2.0 * params.domain.y);
-    float bed_slope = length(bed_gradient);
-    vec2 normal = bed_gradient / max(bed_slope, 1e-6);
-    float eta = next.x + bed[i];
-    ivec2 ahead = p + ivec2(round(normal * 2.0));
-    float solid = smoothstep(0.25, 0.8, bed_slope)
-        * smoothstep(eta - 0.25, eta + 0.1, read_bed(ahead));
-    float arrival = smoothstep(0.01, 0.35, max((next.x - q.x) / dt, 0.0));
-    float impact = next.x > params.domain.w ? solid * arrival
-        * smoothstep(0.3, 2.5, max(dot(v, normal), 0.0)) : 0.0;
-    if (impact > 0.01) {
-        float contact_height = eta;
-#if SHORE_FFT_SURFACE
-        contact_height = shoal_height(spectral_height(world), world, bed[i]);
-#endif
-        history.x = history.y > 0.01 ? max(history.x, contact_height) : contact_height;
-        history.y = max(history.y, smoothstep(0.01, 0.2, impact));
-        history.z = max(history.z, impact);
-        history.w = max(history.w, fresh * impact);
-    }
-    if (history.y < 0.001) history = vec4(0.0);
-    contact[i] = history;
-#endif
     water[target] = result;
     foam[target] = foam_result;
+    drift[target] = carried_on(p, vec4(next, 0.0), dt);
     if (control.counts.z != 0u) {
         completed[i] = completed[pixel_count() + i];
         completed[pixel_count() + i] = result;
         completed_foam[i] = completed_foam[pixel_count() + i];
         completed_foam[pixel_count() + i] = foam_result;
-        completed_contact[i] = completed_contact[pixel_count() + i];
-        completed_contact[pixel_count() + i] = contact[i];
+        completed_drift[i] = completed_drift[pixel_count() + i];
+        completed_drift[pixel_count() + i] = drift[target];
     }
 }

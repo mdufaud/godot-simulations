@@ -30,7 +30,7 @@ printf 'state\tprofile\tvram_mb\tsim_median_ms\tsim_p95_ms\tfoam_median_ms\tfoam
 : > "$OUT_DIR/runs.log"
 
 state_names=(calm breeze swell storm)
-presets=(0 1 2 3)
+presets=(0 1 2 4)
 moods=(0 0 0 1)
 profile_names=(low medium high ultra)
 IFS=',' read -r -a states <<< "${STATES:-calm,breeze,swell,storm}"

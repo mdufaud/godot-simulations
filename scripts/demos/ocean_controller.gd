@@ -5,19 +5,33 @@ extends Node3D
 
 const SKIRT_RADIUS := 9000.0
 const MAX_CRATES := 8
+const CAMERA_RIDE_HZ := 5.0
 const OceanSpraySystem := preload("res://scripts/ocean/ocean_spray.gd")
 
 const PRESETS := [
 	preload("res://resources/ocean/presets/calm.tres"),
 	preload("res://resources/ocean/presets/breeze.tres"),
 	preload("res://resources/ocean/presets/swell.tres"),
+	preload("res://resources/ocean/presets/gale.tres"),
 	preload("res://resources/ocean/presets/storm.tres"),
+	preload("res://resources/ocean/presets/giant_storm.tres"),
 ]
 const LOOKS := [
 	preload("res://resources/ocean/looks/golden_hour.tres"),
 	preload("res://resources/ocean/looks/tropical_day.tres"),
 	preload("res://resources/ocean/looks/storm_overcast.tres"),
 	preload("res://resources/ocean/looks/sunset.tres"),
+	preload("res://resources/ocean/looks/surf_day.tres"),
+	preload("res://resources/ocean/looks/giant_storm.tres"),
+]
+const SCENES: Array[OceanSceneConfig] = [
+	preload("res://resources/ocean/scenes/open_ocean.tres"),
+	preload("res://resources/ocean/scenes/rocky_island.tres"),
+	preload("res://resources/ocean/scenes/beach_cove.tres"),
+	preload("res://resources/ocean/scenes/sand_island.tres"),
+	preload("res://resources/ocean/scenes/crescent.tres"),
+	preload("res://resources/ocean/scenes/twins.tres"),
+	preload("res://resources/ocean/scenes/giant_storm.tres"),
 ]
 const FOAM_TEXTURES := [
 	{"name": "1 - Airy bubbles", "path": "res://resources/ocean/foam_variant_01_microbubbles.png"},
@@ -51,14 +65,15 @@ var norm_texture: Texture2DArrayRD
 var derivative_texture: Texture2DArrayRD
 var foam_near_texture_a: Texture2DArrayRD
 var foam_near_texture_b: Texture2DArrayRD
-var coast_texture: Texture2DRD
 var wake_texture: Texture2DRD
 var shore_texture: Texture2DRD
 var shore_foam_texture: Texture2DRD
+var shore_drift_texture: Texture2DRD
 var shore_breaker_texture: Texture2DRD
-var shore_contact_texture: Texture2DRD
-var island: OceanIsland
 var current_scene_index := 0
+var water_state_texture: Texture2DRD
+var water_shape_texture: Texture2DRD
+var water_cover_texture: Texture2DRD
 var texture_bound := false
 var _allocated_foam_near_size := 0
 var _allocated_physical_tier := -1
@@ -75,6 +90,8 @@ var profiler := SimProfiler.new()
 var foam_window := OceanFoamWindow.new()
 var spray := OceanSpraySystem.new()
 var cloudscape := OceanCloudscape.new()
+var coast := OceanCoastStage.new()
+var _load_cover := OceanLoadCover.new()
 
 var _menu_builder := OceanMenu.new()
 var _sim_time := 0.0
@@ -98,6 +115,25 @@ var _camera_water_valid := false
 # Set by warmup_foam: _process pauses its own time advance and step queue so
 # the warmup steps are the only ones advancing the simulation.
 var _warmup_active := false
+var _wanted_scene_index := 0
+var _open_sea_wind_rad := 0.0
+var _computed_scene_index := -1
+## The coast being computed is waited for; else it is the next one, computed ahead.
+var _coast_due := false
+var _booting := false
+var _open_mesh: ArrayMesh
+var _coast_mesh: ArrayMesh
+## Cells along a side of the finest mesh in front of a coast, set by the quality tier.
+var _coast_grid := 256
+var _surface_shader_open: Shader
+var _surface_shader_coast: Shader
+
+const UNDERWATER_FOG_COLOR := Color(0.05, 0.19, 0.24)
+const UNDERWATER_FOG_DENSITY := 0.03
+## Sky uniforms of ocean_sky_radiance.gdshaderinc the water copies from the sky.
+const SKY_PARAMETERS := ["zenith_color", "horizon_color", "haze_color", "sun_color", "sun_radius",
+	"energy", "gradient_height", "haze_strength", "sun_disk_energy", "sun_halo_energy",
+	"sun_glow_color", "sun_glow_strength"]
 
 
 func _ready() -> void:
@@ -129,9 +165,9 @@ func _ready() -> void:
 	orbit_cam.max_pitch = 75.0
 	orbit_cam.move_speed = 30.0
 
-	# TAA ghosts on per-pixel-moving displacement; MSAA doesn't. The guard hands both
+	# TAA ghosts on per-pixel-moving displacement, MSAA costs 2 ms in 4K. The guard hands both
 	# back to the root viewport when the demo exits.
-	_viewport.set_msaa(Viewport.MSAA_2X)
+	_viewport.set_msaa(Viewport.MSAA_DISABLED)
 	_viewport.set_taa(false)
 	_viewport.set_screen_space_aa(Viewport.SCREEN_SPACE_AA_FXAA)
 
@@ -144,6 +180,7 @@ func _ready() -> void:
 	LoadingPump.stage("Building clouds")
 	cloudscape.camera = main_camera
 	cloudscape.sun = sun
+	cloudscape.shadow_receivers.append(surface_mat)
 	add_child(cloudscape)
 	cloudscape.build()
 	LoadingPump.tick()
@@ -161,6 +198,7 @@ func _ready() -> void:
 	add_child(foam_window)
 	foam_window.build(surface_mat, main_camera, rocks)
 	foam_window.set_enabled(true)
+	solver.contact_mask = foam_window.contact_mask_rid()
 	add_child(spray)
 	spray.set_enabled(true)
 
@@ -174,13 +212,38 @@ func _ready() -> void:
 
 	LoadingPump.stage("Building menu")
 	_setup_ui()
-	LoadingPump.stage("Applying look")
-	apply_look(0)
-	LoadingPump.stage("Applying sea state")
-	apply_preset(1)
-	set_scene_mode(int(GameManager.get_setting("ocean_scene_mode", 0)), false)
+	add_child(coast)
+	add_child(_load_cover)
+	_open_first_scene()
+	if solver.shore_enabled:
+		_load_cover.hold()
 	LoadingPump.stage("Initializing wave solver (GPU)")
 	RenderingServer.call_on_render_thread(solver.init_render)
+
+
+## The scene's sea and look, or the stored ones, without persisting anything: the menu's deferred restore
+## then finds them set, and a coast is computed once.
+func _open_first_scene() -> void:
+	var index := _scene_at_hand(int(GameManager.get_setting("ocean_scene_mode", 0)))
+	var scene := SCENES[index]
+	var coastal := scene.coast != OceanSceneConfig.Coast.NONE
+	var preset_index := clampi(int(menu.stored_value("Sea state", "Preset",
+		PRESETS.find(scene.sea_preset))), 0, PRESETS.size() - 1)
+	var look_index := clampi(int(menu.stored_value("Environment", "Environment",
+		LOOKS.find(scene.look))), 0, LOOKS.size() - 1)
+	solver.wind_direction = float(menu.stored_value("Sea state", "Wind direction", solver.wind_direction))
+	_menu_builder.sync_wind_direction(solver.wind_direction)
+	LoadingPump.stage("Applying look")
+	apply_look(look_index)
+	current_preset_index = preset_index
+	_menu_builder.sync_preset(preset_index)
+	if not coastal:
+		LoadingPump.stage("Applying sea state")
+		apply_preset(preset_index)
+	LoadingPump.stage("Computing the waves of the coast")
+	_booting = true
+	set_scene_mode(index, false)
+	_booting = false
 
 
 func _exit_tree() -> void:
@@ -190,7 +253,7 @@ func _exit_tree() -> void:
 		profiler.enabled_changed.disconnect(_profiling.set_overlay_enabled)
 	_profiling.stop()
 	_release_textures()
-	for helper in [foam_window, spray, cloudscape]:
+	for helper in [foam_window, spray, cloudscape, coast]:
 		if helper.get_parent() == null:
 			helper.free()
 	var retired_solver := solver
@@ -198,6 +261,17 @@ func _exit_tree() -> void:
 
 
 func _process(delta: float) -> void:
+	if _coast_due and not _holds_wanted_coast():
+		coast.cancel()
+	if _coast_due and coast.poll():
+		_show_coast()
+	elif not _coast_due and coast.busy() and coast.next_surf() == null:
+		if coast.poll():
+			coast.discard()
+	elif not coast.busy() and texture_bound and OceanGround.available():
+		_begin_coast(_next_coast_index())
+	if _load_cover.holding() and texture_bound and solver.initialized and not solver.coast_settling():
+		_load_cover.release()
 	if not solver.initialized:
 		return
 	if not texture_bound:
@@ -212,10 +286,8 @@ func _process(delta: float) -> void:
 		surface_mat.set_shader_parameter("foam_near_center", state.center)
 		surface_mat.set_shader_parameter("foam_domains", solver.foam_field_domains())
 		spray.set_foam_state(state.center, solver.foam_field_domains(), float(state.index))
-	var local_centers: Vector4 = solver.local_centers()
-	surface_mat.set_shader_parameter("local_centers", local_centers)
-	surface_mat.set_shader_parameter("local_domains",
-		Vector2(OceanLocalSolver.COAST_DOMAIN_M, OceanLocalSolver.WAKE_DOMAIN_M))
+	surface_mat.set_shader_parameter("wake_center", solver.wake_center())
+	surface_mat.set_shader_parameter("wake_domain", OceanLocalSolver.WAKE_DOMAIN_M)
 	var simulation_delta := _capture_fixed_delta if _capture_fixed_delta > 0.0 else delta
 	var step_scale := 0.0 if _frozen else time_scale
 	if not _warmup_active:
@@ -224,10 +296,9 @@ func _process(delta: float) -> void:
 	surface_mat.set_shader_parameter("sim_time", _sim_time)
 	surface_mat.set_shader_parameter("foam_feedback_enabled",
 		solver.foam_feedback_enabled and solver.foam_amount > 0.0)
-	if island != null:
-		island.set_foam_enabled(solver.foam_feedback_enabled and solver.foam_amount > 0.0)
-		island.set_foam_amount(solver.foam_amount)
+	solver.shore_solver.significant_height_m = solver.dominant_wave().significant_height_m
 
+	_ride_water(simulation_delta * step_scale)
 	var cam := get_viewport().get_camera_3d()
 	if not _capture.measurement_active:
 		storm.update(simulation_delta, cam, simulation_delta * step_scale)
@@ -240,9 +311,9 @@ func _process(delta: float) -> void:
 		solver.near_center = Vector2(p.x, p.z)
 		_update_underwater(p)
 		foam_window.update(simulation_delta * step_scale, p)
+		solver.contact_window = foam_window.contact_window()
 		surface_mat.set_shader_parameter("storm_mood", storm.current_mood())
-		surface_mat.set_shader_parameter("sky_zenith", sky_material.get_shader_parameter("zenith_color"))
-		surface_mat.set_shader_parameter("sky_horizon", sky_material.get_shader_parameter("horizon_color"))
+		_sync_sky_uniforms()
 		_sync_island_reflection()
 		storm.set_rain_wind(Vector3(cos(solver.wind_direction), 0.0,
 			sin(solver.wind_direction)))
@@ -255,18 +326,32 @@ func _process(delta: float) -> void:
 		spray.set_wind_direction(Vector2(cos(solver.wind_direction),
 			sin(solver.wind_direction)))
 		spray.update_state(p, storm.current_mood(), _sim_time)
+		if coast.whitewater != null:
+			coast.whitewater.update_state(_sim_time, cam)
 
 	var refresh_requested := solver.take_render_refresh_request()
-	if not _warmup_active and (step_scale > 0.0 or refresh_requested):
+	if not _warmup_active and (step_scale > 0.0 or refresh_requested or solver.coast_settling()):
 		RenderingServer.call_on_render_thread(_render_step.bind(
 			simulation_delta * step_scale, _sim_time, solver.near_center))
 	profiler.poll(delta)
 	_profiling.collect_sample()
 
 
+## The shallow-water ring keeps its own depth; the deeper apron is display only.
+func _shore_bed() -> PackedFloat32Array:
+	if coast.shore_bed_tier != quality.effective:
+		var shore := solver.shore_solver.config
+		var ground := coast.island.bed_grid(OceanCoastStage.shore_footprint_m(shore, quality.effective))
+		coast.shore_bed = OceanCoastStage.shore_bed_of(ground, shore, quality.effective)
+		coast.shore_land = OceanCoastStage.shore_bed_of(coast.island.land_grid(), shore, quality.effective)
+		coast.shore_bed_tier = quality.effective
+	solver.shore_solver.bare_land = coast.shore_land
+	return coast.shore_bed
+
+
 func _render_step(delta: float, time_s: float, center: Vector2) -> void:
 	solver.step_render(delta, time_s, center)
-	if solver.initialized and solver.physical_features_enabled:
+	if solver.initialized and solver.physical_features_enabled and not solver.shore_enabled:
 		var state := solver.foam_state()
 		var rd := RenderingServer.get_rendering_device()
 		if solver.profiling:
@@ -274,8 +359,7 @@ func _render_step(delta: float, time_s: float, center: Vector2) -> void:
 		spray.step_render(delta, time_s, center,
 			Vector2(cos(solver.wind_direction), sin(solver.wind_direction)) * solver.wind_speed,
 			solver.current_velocity_m_s, state.center, solver.foam_field_domains(),
-			state.index, solver.whitecap, solver.local_centers(), solver.shore_enabled, solver.shore_solver.config.domain_m,
-			solver.shore_solver.config.visual_breakers_enabled)
+			state.index, OceanSolver.BREAKING_STRETCH_ONSET, solver.wake_center())
 		if solver.profiling:
 			rd.capture_timestamp("ocean_spray/end")
 
@@ -370,6 +454,7 @@ func _consume_query_results(batch: OceanQueryBatch) -> void:
 			normal = normal.normalized()
 		else:
 			normal = Vector3.UP
+		crate.freeze = false
 		_water_frames[crate.get_instance_id()] = {"depths": depths, "normal": normal,
 			"valid_mask": valid_mask, "velocities": velocities, "positions": entry.positions,
 			"time_msec": Time.get_ticks_msec(), "simulation_time_s": batch.simulation_time_s}
@@ -378,8 +463,20 @@ func _consume_query_results(batch: OceanQueryBatch) -> void:
 func apply_preset(index: int) -> void:
 	if index < 0 or index >= PRESETS.size():
 		return
-	if apply_sea_state(PRESETS[index]):
-		current_preset_index = index
+	var preset: OceanPreset = PRESETS[index]
+	var on_coast := solver.shore_enabled
+	if not apply_sea_state(preset.over_coast() if on_coast else preset):
+		return
+	current_preset_index = index
+	if on_coast:
+		# The drawn waves run along +x: the wind goes with them.
+		solver.wind_direction = 0.0
+		_menu_builder.sync_wind_direction(0.0)
+		if coast.drawn != null and coast.drawn.config != preset.surf:
+			_load_coast()
+		elif _coast_due and _wanted_scene_index == current_scene_index:
+			coast.cancel()
+			_drop_load()
 
 
 func apply_sea_state(preset: OceanPreset) -> bool:
@@ -392,6 +489,7 @@ func apply_sea_state(preset: OceanPreset) -> bool:
 	_menu_builder.sync_to_preset(preset)
 	preset.apply_to(solver)
 	solver.mark_spectrum_dirty()
+	solver.request_render_refresh()
 	_sync_wave_filter_uniforms()
 	_sync_foam_material_strength()
 	set_spray_amount(preset.spray_amount)
@@ -437,13 +535,10 @@ func apply_look(index: int) -> void:
 	surface_mat.set_shader_parameter("water_color", look.deep_color)
 	surface_mat.set_shader_parameter("color_shallow", look.shallow_color)
 	surface_mat.set_shader_parameter("foam_color", look.foam_color)
-	surface_mat.set_shader_parameter("roughness_base", look.roughness)
+	surface_mat.set_shader_parameter("water_turbidity", look.water_turbidity)
 	surface_mat.set_shader_parameter("sss_strength", look.sss_strength)
-	surface_mat.set_shader_parameter("sun_path_width", look.sun_path_width)
 	surface_mat.set_shader_parameter("sun_glitter_strength", look.sun_glitter_strength)
 	surface_mat.set_shader_parameter("sky_reflection_strength", look.sky_reflection_strength)
-	surface_mat.set_shader_parameter("sky_zenith", look.sky_zenith)
-	surface_mat.set_shader_parameter("sky_horizon", look.sky_horizon)
 	for material: ShaderMaterial in [surface_mat, sky_material]:
 		material.set_shader_parameter("sun_glow_color", look.sun_glow_color)
 		material.set_shader_parameter("sun_glow_strength", look.sun_glow_strength)
@@ -453,6 +548,7 @@ func apply_look(index: int) -> void:
 	surface_mat.set_shader_parameter("micro_normal_fade_end", look.micro_normal_fade_end)
 	surface_mat.set_shader_parameter("aerial_density", look.aerial_density)
 	storm.apply_look(look)
+	_sync_sky_uniforms()
 	_menu_builder.sync_to_look(look)
 
 
@@ -503,23 +599,9 @@ func set_capture_view(view: String) -> void:
 	# Fixed views keep visual captures comparable while still framing distinct
 	# water questions: crest, sun path and distant horizon.
 	_capture_view_name = view.to_lower()
-	if _capture_view_name.begins_with("island_"):
-		set_scene_mode(1, false)
-		_apply_island_camera(_capture_view_name)
+	if _capture_view_name.begins_with("scene_"):
+		set_scene_mode(int(_capture_view_name.trim_prefix("scene_")), false)
 		orbit_cam.set_enabled(false)
-		return
-	if _capture_view_name == "beach_reference":
-		set_scene_mode(0, false)
-		var reference := OceanIsland.new()
-		var framing := reference.camera_view("island_beach")
-		reference.free()
-		orbit_cam.target = framing.target
-		orbit_cam.distance = framing.distance
-		orbit_cam.pitch = framing.pitch
-		orbit_cam.yaw = framing.yaw
-		orbit_cam.set_enabled(false)
-		orbit_cam.call_deferred("_update_transform")
-		rocks.visible = false
 		return
 	orbit_cam.set_enabled(false)
 	rocks.visible = false
@@ -574,7 +656,7 @@ func set_capture_view(view: String) -> void:
 			orbit_cam.yaw = 90.0
 		"coast":
 			rocks.visible = true
-			orbit_cam.target = Vector3(OceanLocalSolver.COAST_CENTER.x, 0.8, OceanLocalSolver.COAST_CENTER.y)
+			orbit_cam.target = Vector3(0.0, 0.8, 20.0)
 			orbit_cam.distance = 45.0
 			orbit_cam.pitch = -32.0
 			orbit_cam.yaw = 35.0
@@ -670,15 +752,32 @@ func _apply_quality(values: Dictionary) -> void:
 	solver.amortize = values.amortize
 	solver.short_cascade_half_rate = values.short_cascade_half_rate
 	solver.foam_near_stride = values.foam_near_stride
-	solver.foam_near_size = solver.shore_solver.config.foam_texture_size_px(quality.effective, values.foam_near_size)
+	solver.foam_near_size = values.foam_near_size
 	if _menu_builder.sync_foam_distance(values.foam_near_distance):
 		solver.set_foam_distance(values.foam_near_distance)
 	if _menu_builder.sync_detail_distance(values.detail_distance_m):
 		set_detail_distance(values.detail_distance_m)
 	solver.quality_tier = quality.effective
+	cloudscape.set_march_steps(values.cloud_march_steps)
+	cloudscape.set_buffer_scale(values.cloud_buffer_scale)
+	sun.shadow_enabled = values.sun_shadows
+	if _coast_grid != values.coast_mesh_grid:
+		_coast_grid = values.coast_mesh_grid
+		_coast_mesh = null
+		if _surface_shader_open != null and solver.shore_enabled:
+			_apply_mesh()
 	if surface_mat != null:
-		surface_mat.set_shader_parameter("ultra_detail", values.surface_detail)
+		_apply_surface_quality(values)
 	_menu_builder.sync_foam_layout()
+
+
+func _apply_surface_quality(values: Dictionary) -> void:
+	surface_mat.set_shader_parameter("ultra_detail", values.surface_detail)
+	surface_mat.set_shader_parameter("cloud_taps", values.cloud_taps)
+	surface_mat.set_shader_parameter("glint_octaves", values.glint_octaves)
+	surface_mat.set_shader_parameter("micro_supersample", values.micro_supersample)
+	surface_mat.set_shader_parameter("foam_sun_lumps", values.foam_sun_lumps)
+	surface_mat.set_shader_parameter("foam_milk_wide", values.foam_milk_wide)
 
 
 ## Profile switch: keep existing GPU resources when the texture sizes match.
@@ -688,10 +787,11 @@ func _rebuild_quality_resources(force: bool = false) -> void:
 			and _allocated_foam_near_size == solver.foam_near_size \
 			and _allocated_physical_tier == quality.effective:
 		return
-	if solver.shore_enabled and island != null:
-		solver.shore_bathymetry = island.create_bathymetry(
-			solver.shore_solver.config.resolution_cells(quality.effective), solver.shore_solver.config.domain_m)
+	if solver.shore_enabled:
+		solver.shore_bathymetry = _shore_bed()
+		_load_cover.hold()
 	solver.initialized = false
+	_hold_crates()
 	_capture.invalidate()
 	_release_textures()
 	RenderingServer.call_on_render_thread(spray.free_render)
@@ -705,46 +805,193 @@ func set_quality_profile(tier: int) -> void:
 	quality.set_tier(tier)
 
 
+## The scene of this index, or the open sea for a coast that cannot be computed.
+func _scene_at_hand(index: int) -> int:
+	index = clampi(index, 0, SCENES.size() - 1)
+	if SCENES[index].coast == OceanSceneConfig.Coast.NONE or OceanGround.available():
+		return index
+	_menu_builder.show_notice("The coasts need the native library: run native/build.sh")
+	return 0
+
+
+## Shows another scene: its coast is computed aside while the present one goes on.
 func set_scene_mode(index: int, persist: bool = true) -> void:
-	index = clampi(index, 0, 1)
-	if index == current_scene_index:
-		return
-	clear_crates()
-	_query_snapshots.clear()
-	_camera_water_valid = false
-	current_scene_index = index
-	solver.shore_enabled = index == 1
-	solver.shore_solver.config.visual_breakers_enabled = solver.shore_enabled
-	solver.foam_near_size = solver.shore_solver.config.foam_texture_size_px(
-		quality.effective, OceanQualityProfile.FOAM_NEAR_SIZE[quality.effective])
-	if solver.shore_enabled:
-		solver.shore_solver.config.foam_retention_s = 1.5
-		solver.shore_solver.config.contact_retention_s = 2.5
-		island = OceanIsland.new()
-		island.name = "Island"
-		add_child(island)
-		solver.shore_bathymetry = island.create_bathymetry(
-			solver.shore_solver.config.resolution_cells(quality.effective), solver.shore_solver.config.domain_m)
-		_apply_island_camera("island_overview")
-	else:
-		solver.shore_bathymetry = PackedFloat32Array()
-		if island != null:
-			island.queue_free()
-			island = null
-		orbit_cam.target = Vector3(0.0, 1.8, 0.0)
-		orbit_cam.distance = 50.0
-		orbit_cam.pitch = -1.0
-		orbit_cam.yaw = 0.0
-		orbit_cam.call_deferred("_update_transform")
-	rocks.visible = index == 0
-	foam_window.set_enabled(index == 0 and solver.foam_feedback_enabled
-		and _capture_interaction_foam)
+	index = _scene_at_hand(index)
 	_menu_builder.sync_scene_mode(index)
-	surface_mat.set_shader_parameter("shore_enabled", false)
 	if persist:
 		GameManager.set_setting("ocean_scene_mode", index)
+	if index == _wanted_scene_index and index == current_scene_index:
+		return
+	_wanted_scene_index = index
+	if index == current_scene_index and texture_bound \
+			and (coast.drawn == null or coast.drawn.config == _surf_of(index)):
+		_drop_load()
+	elif SCENES[index].coast == OceanSceneConfig.Coast.NONE:
+		_show_open_ocean()
+	else:
+		_load_coast()
+
+
+func next_scene() -> void:
+	set_scene_mode((_wanted_scene_index + 1) % SCENES.size())
+
+
+func reset_scene() -> void:
+	clear_crates()
+	if _wanted_scene_index != current_scene_index:
+		set_scene_mode(current_scene_index)
+	_apply_scene_settings()
+	_rebuild_quality_resources(true)
+
+
+func scene_loading() -> bool:
+	return _coast_due
+
+
+func _drop_load() -> void:
+	_coast_due = false
+	_menu_builder.show_loading("")
+
+
+func _load_coast() -> void:
+	var booting := not solver.initialized and not texture_bound
+	_coast_due = true
+	_menu_builder.show_loading(SCENES[_wanted_scene_index].display_name)
+	# _process() drops a coast that is no longer the wanted one.
+	if coast.busy():
+		return
+	_begin_coast(_wanted_scene_index)
+	if not booting:
+		return
+	while not coast.poll():
+		LoadingPump.tick()
+		OS.delay_msec(5)
+	_show_coast()
+
+
+func _begin_coast(index: int) -> void:
+	_computed_scene_index = index
+	coast.begin(SCENES[index], _surf_of(index), quality.effective)
+
+
+func _next_coast_index() -> int:
+	var index := (current_scene_index + 1) % SCENES.size()
+	while SCENES[index].coast == OceanSceneConfig.Coast.NONE:
+		index = (index + 1) % SCENES.size()
+	return index
+
+
+func _holds_wanted_coast() -> bool:
+	return coast.busy() and _computed_scene_index == _wanted_scene_index \
+		and coast.next_surf() == _surf_of(_wanted_scene_index)
+
+
+## Waves of the sea on show, or those another scene starts with.
+func _surf_of(index: int) -> OceanSurfConfig:
+	if index == current_scene_index or _booting:
+		return (PRESETS[current_preset_index] as OceanPreset).surf
+	return SCENES[index].sea_preset.surf
+
+
+func _show_coast() -> void:
+	if not _holds_wanted_coast():
+		coast.discard()
+		_load_coast()
+		return
+	_coast_due = false
+	_menu_builder.show_loading("")
+	_leave_scene()
+	coast.swap()
+	solver.shore_enabled = true
+	if not solver.shore_solver.config.sim_surface_enabled:
+		solver.shore_solver.config = OceanCoastalConfig.new()
+		solver.shore_solver.config.use_sim_surface()
+	solver.shore_solver.drawn = coast.drawn
+	solver.shore_solver.set_far_bed(coast.far_bed, OceanCoastStage.FAR_BED_DOMAIN_M)
+	_enter_scene()
+
+
+func _show_open_ocean() -> void:
+	_coast_due = false
+	_menu_builder.show_loading("")
+	_leave_scene()
+	coast.clear()
+	solver.shore_enabled = false
+	solver.wind_direction = _open_sea_wind_rad
+	_menu_builder.sync_wind_direction(_open_sea_wind_rad)
+	solver.shore_solver.drawn = null
+	solver.shore_solver.config = OceanCoastalConfig.new()
+	solver.shore_solver.bare_land = PackedFloat32Array()
+	solver.shore_bathymetry = PackedFloat32Array()
+	_enter_scene()
+
+
+func _leave_scene() -> void:
+	if not solver.shore_enabled:
+		_open_sea_wind_rad = solver.wind_direction
+	if _wanted_scene_index != current_scene_index:
+		clear_crates()
+	_query_snapshots.clear()
+	_camera_water_valid = false
+	if coast.island != null:
+		cloudscape.shadow_receivers.erase(coast.island.terrain_material)
+		for material in coast.island.rock_materials:
+			cloudscape.shadow_receivers.erase(material)
+
+
+func _enter_scene() -> void:
+	var moved := current_scene_index != _wanted_scene_index
+	current_scene_index = _wanted_scene_index
+	if moved:
+		_apply_scene_settings()
+	var open := not solver.shore_enabled
+	_menu_builder.set_coast_mode(not open)
+	_apply_mesh()
+	rocks.visible = open
+	foam_window.set_enabled(open and solver.foam_feedback_enabled and _capture_interaction_foam)
+	spray.set_enabled(open)
 	if solver.initialized or texture_bound:
 		_rebuild_quality_resources(true)
+	elif not open:
+		solver.shore_bathymetry = _shore_bed()
+
+
+## Sea, look and framing the scene starts with; only a scene change or a reset moves the camera.
+func _apply_scene_settings() -> void:
+	var scene := SCENES[current_scene_index]
+	if _booting:
+		# The first sea is already chosen: a coast takes it in its coastal form.
+		apply_preset(current_preset_index)
+	else:
+		_menu_builder.select_preset(PRESETS.find(scene.sea_preset))
+		_menu_builder.select_look(LOOKS.find(scene.look))
+	orbit_cam.target = scene.camera_target
+	orbit_cam.distance = scene.camera_distance_m
+	orbit_cam.pitch = scene.camera_pitch_deg
+	orbit_cam.yaw = scene.camera_yaw_deg
+	orbit_cam.call_deferred("_update_transform")
+
+
+func _ride_water(delta: float) -> void:
+	var scene := SCENES[current_scene_index]
+	if scene.camera_rides_water and _camera_water_valid:
+		orbit_cam.target.y = lerpf(orbit_cam.target.y, _camera_water.x + scene.camera_target.y,
+			1.0 - exp(-delta * CAMERA_RIDE_HZ))
+
+
+func _apply_mesh() -> void:
+	var on_coast := solver.shore_enabled
+	if on_coast and _coast_mesh == null:
+		_coast_mesh = OceanClipmap.build(config.finest_cell_m, config.clipmap_levels - 1, SKIRT_RADIUS, _coast_grid)
+	if on_coast and _surface_shader_coast == null:
+		# The coast code and its ALPHA write exist only in a preprocessor variant.
+		_surface_shader_coast = Shader.new()
+		_surface_shader_coast.code = _surface_shader_open.code.replace("shader_type spatial;", "shader_type spatial;\n#define OCEAN_SIM")
+	ocean_mesh.mesh = _coast_mesh if on_coast else _open_mesh
+	surface_mat.shader = _surface_shader_coast if on_coast else _surface_shader_open
+	surface_mat.set_shader_parameter("clipmap_half_extent",
+		config.finest_cell_m * (_coast_grid if on_coast else OceanClipmap.GRID) * 0.5)
+	surface_mat.set_shader_parameter("clipmap_ring_levels", float(config.clipmap_levels - (1 if on_coast else 0)))
 
 
 func set_capture_scene(index: int) -> void:
@@ -768,19 +1015,6 @@ func set_foam_texture(index: int) -> void:
 		surface_mat.set_shader_parameter("foam_pattern",
 			load(FOAM_TEXTURES[current_foam_texture_index].path))
 	_menu_builder.sync_foam_texture(current_foam_texture_index)
-
-
-func _apply_island_camera(view: String) -> void:
-	if island == null:
-		return
-	var framing := island.camera_view(view)
-	if framing.is_empty():
-		return
-	orbit_cam.target = framing.target
-	orbit_cam.distance = framing.distance
-	orbit_cam.pitch = framing.pitch
-	orbit_cam.yaw = framing.yaw
-	orbit_cam.call_deferred("_update_transform")
 
 
 func quality_profile_label() -> String:
@@ -811,6 +1045,15 @@ func throw_crate() -> void:
 		retired_crate.queue_free()
 
 
+## The rebuilt solver has no water to report yet: crates wait where they are for their first query.
+func _hold_crates() -> void:
+	_query_snapshots.clear()
+	_water_frames.clear()
+	for crate in _crates:
+		if is_instance_valid(crate):
+			crate.freeze = true
+
+
 func clear_crates() -> void:
 	for crate in _crates:
 		if is_instance_valid(crate):
@@ -821,27 +1064,25 @@ func clear_crates() -> void:
 
 
 func _setup_ocean_mesh() -> void:
-	ocean_mesh.mesh = OceanClipmap.build(
-		config.finest_cell_m, config.clipmap_levels, SKIRT_RADIUS)
+	_open_mesh = OceanClipmap.build(config.finest_cell_m, config.clipmap_levels, SKIRT_RADIUS)
 	# GPU-displaced vertices invalidate the flat mesh AABB: cover the domain.
 	ocean_mesh.custom_aabb = AABB(
 		Vector3(-SKIRT_RADIUS, -60.0, -SKIRT_RADIUS),
 		Vector3(SKIRT_RADIUS * 2.0, 120.0, SKIRT_RADIUS * 2.0)
 	)
 	surface_mat = ShaderMaterial.new()
-	surface_mat.shader = load("res://shaders/ocean/ocean_surface.gdshader")
+	_surface_shader_open = load("res://shaders/ocean/ocean_surface.gdshader")
+	_apply_mesh()
 	_sync_ocean_scales()
 	surface_mat.set_shader_parameter("num_cascades", solver.num_cascades())
 	_sync_foam_textures()
 	surface_mat.set_shader_parameter("clipmap_cell", config.finest_cell_m)
-	surface_mat.set_shader_parameter("clipmap_half_extent",
-		config.finest_cell_m * OceanClipmap.GRID * 0.5)
-	surface_mat.set_shader_parameter("clipmap_ring_levels", float(config.clipmap_levels))
 	surface_mat.set_shader_parameter("detail_distance_m", detail_distance_m)
-	surface_mat.set_shader_parameter("ultra_detail",
-		OceanQualityProfile.values(quality.effective).surface_detail)
+	_apply_surface_quality(OceanQualityProfile.values(quality.effective))
 	_sync_wave_filter_uniforms()
 	surface_mat.set_shader_parameter("geometry_cascade", -1)
+	surface_mat.set_shader_parameter("underwater_fog_color", UNDERWATER_FOG_COLOR)
+	surface_mat.set_shader_parameter("underwater_fog_density", UNDERWATER_FOG_DENSITY)
 	surface_mat.set_shader_parameter("sun_direction", sun.global_transform.basis.z.normalized())
 	surface_mat.set_shader_parameter("sun_disk_radius",
 		deg_to_rad(sun.light_angular_distance) * 0.5)
@@ -859,11 +1100,10 @@ func _sync_ocean_scales() -> void:
 func _sync_foam_textures() -> void:
 	if surface_mat == null:
 		return
-	surface_mat.set_shader_parameter("foam_detail", load(
-		"res://resources/ocean/foam_detail.png"))
 	set_foam_texture(current_foam_texture_index)
-	surface_mat.set_shader_parameter("micro_normal", load(
-		"res://resources/ocean/micro_normal.png"))
+	var micro_normal: Texture2D = load("res://resources/ocean/micro_normal.png")
+	surface_mat.set_shader_parameter("micro_normal", micro_normal)
+	surface_mat.set_shader_parameter("micro_texture_variance", _slope_texture_variance(micro_normal))
 
 
 func _sync_wave_filter_uniforms() -> void:
@@ -875,6 +1115,51 @@ func _sync_wave_filter_uniforms() -> void:
 		references[0].wavelength_m, references[1].wavelength_m, references[2].wavelength_m))
 	surface_mat.set_shader_parameter("cascade_slope_variance", Vector3(
 		references[0].slope_variance, references[1].slope_variance, references[2].slope_variance))
+	surface_mat.set_shader_parameter("significant_height_m", 4.0 * sqrt(references[0].height_variance_m2
+		+ references[1].height_variance_m2 + references[2].height_variance_m2))
+	surface_mat.set_shader_parameter("capillary_slope_variance",
+		OceanSolver.SpectrumMetrics.capillary_slope_variance(solver.wind_speed,
+			references[0].slope_variance + references[1].slope_variance
+			+ references[2].slope_variance))
+	# A gust is a large share of a light wind and a small one of a gale.
+	surface_mat.set_shader_parameter("gust_amplitude",
+		lerpf(0.4, 0.1, smoothstep(4.0, 25.0, solver.wind_speed)))
+	surface_mat.set_shader_parameter("gust_speed_m_s", solver.wind_speed)
+
+
+## Summed variance of the decoded xy slopes (2v - 1) of a tangent normal map.
+func _slope_texture_variance(texture: Texture2D) -> float:
+	var image := texture.get_image()
+	if image.is_compressed():
+		image.decompress()
+	var sum := Vector2.ZERO
+	var sum_sq := Vector2.ZERO
+	var count := 0
+	for y in range(0, image.get_height(), 3):
+		for x in range(0, image.get_width(), 3):
+			var pixel := image.get_pixel(x, y)
+			var slope := Vector2(pixel.r, pixel.g) * 2.0 - Vector2.ONE
+			sum += slope
+			sum_sq += slope * slope
+			count += 1
+	var mean := sum / float(count)
+	var variance := sum_sq / float(count) - mean * mean
+	return variance.x + variance.y
+
+
+func _sync_sky_uniforms() -> void:
+	for parameter in SKY_PARAMETERS:
+		surface_mat.set_shader_parameter(parameter, sky_material.get_shader_parameter(parameter))
+	var sun_light := sun.light_color.srgb_to_linear() * sun.light_energy
+	var zenith: Variant = sky_material.get_shader_parameter("zenith_color")
+	var horizon: Variant = sky_material.get_shader_parameter("horizon_color")
+	if zenith == null or horizon == null:
+		return
+	var sky_light: Color = ((zenith as Color).srgb_to_linear() + (horizon as Color).srgb_to_linear()) \
+		* 0.5 * float(sky_material.get_shader_parameter("energy"))
+	var visibility := 1.0 - smoothstep(0.68, 0.94, storm.current_mood())
+	var light := sun_light * (0.35 * visibility) + sky_light
+	spray.set_light(Vector3(light.r, light.g, light.b))
 
 
 func _setup_ui() -> void:
@@ -933,36 +1218,23 @@ func _bind_textures() -> void:
 	surface_mat.set_shader_parameter("foam_near_a", foam_near_texture_a)
 	surface_mat.set_shader_parameter("foam_near_b", foam_near_texture_b)
 	surface_mat.set_shader_parameter("foam_domains", solver.foam_field_domains())
-	coast_texture = Texture2DRD.new()
-	coast_texture.texture_rd_rid = solver.local_solver.get_coast_texture_rid()
 	wake_texture = Texture2DRD.new()
 	wake_texture.texture_rd_rid = solver.local_solver.get_wake_texture_rid()
-	surface_mat.set_shader_parameter("coast_field", coast_texture)
 	surface_mat.set_shader_parameter("wake_field", wake_texture)
 	surface_mat.set_shader_parameter("local_waves_enabled", solver.physical_features_enabled)
 	shore_texture = Texture2DRD.new()
 	shore_texture.texture_rd_rid = solver.get_shore_texture_rid()
 	shore_foam_texture = Texture2DRD.new()
 	shore_foam_texture.texture_rd_rid = solver.get_shore_foam_texture_rid()
+	shore_drift_texture = Texture2DRD.new()
+	shore_drift_texture.texture_rd_rid = solver.get_shore_drift_texture_rid()
 	shore_breaker_texture = Texture2DRD.new()
 	shore_breaker_texture.texture_rd_rid = solver.get_shore_breaker_texture_rid()
-	shore_contact_texture = Texture2DRD.new()
-	shore_contact_texture.texture_rd_rid = solver.get_shore_contact_texture_rid()
 	surface_mat.set_shader_parameter("shore_field", shore_texture)
-	surface_mat.set_shader_parameter("shore_foam", shore_foam_texture)
 	surface_mat.set_shader_parameter("shore_breaker", shore_breaker_texture)
-	surface_mat.set_shader_parameter("shore_contact", shore_contact_texture)
-	surface_mat.set_shader_parameter("shore_enabled", solver.shore_enabled)
 	surface_mat.set_shader_parameter("shore_domain", solver.shore_solver.config.domain_m)
-	surface_mat.set_shader_parameter("shore_blend_width_m", solver.shore_solver.config.surface_blend_width_m())
-	surface_mat.set_shader_parameter("shore_depth_blend_m", solver.shore_solver.config.surface_depth_blend_m())
-	surface_mat.set_shader_parameter("shore_shoal", solver.shore_solver.config.shoal_limit())
-	surface_mat.set_shader_parameter("shore_visual_breakers_enabled", solver.shore_enabled
-		and solver.shore_solver.config.visual_breakers_enabled)
-	if island != null:
-		island.bind_shore(shore_texture, shore_foam_texture, solver.shore_solver.config.domain_m,
-			shore_contact_texture, shore_breaker_texture)
-		_sync_island_reflection()
+	if solver.shore_enabled:
+		_bind_coast()
 	foam_window.bind_ocean(disp_texture, solver.tile_lengths)
 	spray.build(disp_texture, norm_texture, solver.tile_lengths, main_camera)
 	spray.bind_foam_fields(foam_near_texture_a, foam_near_texture_b)
@@ -973,12 +1245,65 @@ func _bind_textures() -> void:
 	texture_bound = true
 
 
+func _bind_coast() -> void:
+	surface_mat.set_shader_parameter("local_waves_enabled", false)
+	surface_mat.set_shader_parameter("swe_mode", true)
+	surface_mat.set_shader_parameter("swe_foam", shore_foam_texture)
+	surface_mat.set_shader_parameter("swe_drift", shore_drift_texture)
+	surface_mat.set_shader_parameter("foam_holes", coast.drawn.holes_texture)
+	surface_mat.set_shader_parameter("foam_billow", coast.drawn.billow_texture)
+	surface_mat.set_shader_parameter("drawn_profile", coast.drawn.profile_texture)
+	surface_mat.set_shader_parameter("drawn_travel", coast.drawn.travel_texture)
+	surface_mat.set_shader_parameter("drawn_params", coast.drawn.params())
+	surface_mat.set_shader_parameter("drawn_waves", coast.drawn.train())
+	surface_mat.set_shader_parameter("coast_whitecap_wind_m_s", Vector2(
+		OceanCoastalConfig.COAST_WHITECAP_WIND_ONSET_M_S, OceanCoastalConfig.COAST_WHITECAP_WIND_FULL_M_S))
+	var shore := solver.shore_solver
+	water_state_texture = _water_texture(shore.get_water_state_rid())
+	water_shape_texture = _water_texture(shore.get_water_shape_rid())
+	water_cover_texture = _water_texture(shore.get_water_cover_rid())
+	coast.island.bind_water(water_state_texture, water_shape_texture, water_cover_texture,
+		shore.get_window(), coast.far_bed_texture, OceanCoastStage.FAR_BED_DOMAIN_M)
+	coast.whitewater.set_density(OceanQualityProfile.WHITEWATER_SHARE[quality.effective])
+	coast.whitewater.bind_shore(shore_breaker_texture, shore_foam_texture, shore.config.domain_m)
+	_sync_island_reflection()
+
+
+func _water_texture(rid: RID) -> Texture2DRD:
+	var texture := Texture2DRD.new()
+	texture.texture_rd_rid = rid
+	return texture
+
+
 func _sync_island_reflection() -> void:
+	var island := coast.island
 	if island == null:
 		return
-	for parameter in ["sky_zenith", "sky_horizon", "cloud_reflection", "cloud_reflection_enabled"]:
+	for parameter in ["cloud_reflection", "cloud_reflection_enabled"]:
 		island.terrain_material.set_shader_parameter(parameter, surface_mat.get_shader_parameter(parameter))
+	island.terrain_material.set_shader_parameter("sky_zenith", sky_material.get_shader_parameter("zenith_color"))
+	island.terrain_material.set_shader_parameter("sky_horizon", sky_material.get_shader_parameter("horizon_color"))
 	island.terrain_material.set_shader_parameter("sky_energy", sky_material.get_shader_parameter("energy"))
+	for material in island.rock_materials:
+		for parameter in ["sky_zenith", "sky_horizon", "sky_energy"]:
+			material.set_shader_parameter(parameter, island.terrain_material.get_shader_parameter(parameter))
+	var terrain := island.terrain_material
+	if not cloudscape.shadow_receivers.has(terrain):
+		cloudscape.shadow_receivers.append(terrain)
+	for parameter in ["cloud_shadow_texture", "cloud_shadow_extent", "sun_direction",
+			"storm_mood", "water_turbidity"]:
+		terrain.set_shader_parameter(parameter, surface_mat.get_shader_parameter(parameter))
+	for material in island.rock_materials:
+		if not cloudscape.shadow_receivers.has(material):
+			cloudscape.shadow_receivers.append(material)
+		for parameter in ["cloud_shadow_texture", "cloud_shadow_extent"]:
+			material.set_shader_parameter(parameter, surface_mat.get_shader_parameter(parameter))
+	terrain.set_shader_parameter("caustic_scales", surface_mat.get_shader_parameter("map_scales"))
+	terrain.set_shader_parameter("caustic_slopes", norm_texture)
+	var reads: int = OceanQualityProfile.CAUSTIC_READS[quality.effective]
+	terrain.set_shader_parameter("caustic_reads", reads)
+	terrain.set_shader_parameter("caustics_enabled", norm_texture != null
+		and reads > 0 and solver.wave_model == OceanSolver.WaveModel.FFT)
 
 
 func _init_spray_render() -> void:
@@ -986,10 +1311,8 @@ func _init_spray_render() -> void:
 		solver.get_foam_near_tex_rid(0), solver.get_foam_near_tex_rid(1),
 		solver.velocity_solver.get_texture_rid(), solver.map_size, solver.tile_lengths,
 		OceanQualityProfile.SPRAY_CAPACITY[quality.effective],
-		solver.local_solver.get_coast_texture_rid(), solver.local_solver.get_wake_texture_rid(),
-		solver.get_shore_texture_rid(), solver.get_shore_foam_texture_rid(),
-		solver.get_shore_derivative_texture_rid(), solver.get_breaking_settings_rid(), solver.shore_solver.config,
-		solver.get_shore_breaker_texture_rid(), solver.get_shore_contact_texture_rid())
+		solver.local_solver.get_wake_texture_rid(),
+		solver.get_breaking_settings_rid())
 	spray.set_physical_enabled(solver.physical_features_enabled)
 
 
@@ -1007,19 +1330,20 @@ func _release_textures() -> void:
 		foam_near_texture_a.texture_rd_rid = RID()
 	if foam_near_texture_b != null:
 		foam_near_texture_b.texture_rd_rid = RID()
-	if coast_texture != null:
-		coast_texture.texture_rd_rid = RID()
 	if wake_texture != null:
 		wake_texture.texture_rd_rid = RID()
 	if shore_texture != null:
 		shore_texture.texture_rd_rid = RID()
 	if shore_foam_texture != null:
 		shore_foam_texture.texture_rd_rid = RID()
-	for texture: Texture2DRD in [shore_breaker_texture, shore_contact_texture]:
+	for texture: Texture2DRD in [water_state_texture, water_shape_texture, water_cover_texture]:
+		if texture != null:
+			texture.texture_rd_rid = RID()
+	for texture: Texture2DRD in [shore_breaker_texture, shore_drift_texture]:
 		if texture != null:
 			texture.texture_rd_rid = RID()
 	if surface_mat != null:
-		surface_mat.set_shader_parameter("shore_enabled", false)
+		surface_mat.set_shader_parameter("swe_mode", false)
 		surface_mat.set_shader_parameter("foam_near_enabled", false)
 	spray.release_textures()
 	texture_bound = false
@@ -1067,7 +1391,7 @@ func capture_water_coverage(image: Image) -> float:
 
 
 func capture_ready() -> bool:
-	return solver.initialized and texture_bound
+	return solver.initialized and texture_bound and not _coast_due and not _load_cover.holding()
 
 
 func set_capture_profiling(on: bool) -> void:
@@ -1076,11 +1400,9 @@ func set_capture_profiling(on: bool) -> void:
 
 func set_capture_foam(enabled: bool) -> void:
 	solver.foam_feedback_enabled = enabled
-	foam_window.set_enabled(enabled and _capture_interaction_foam and current_scene_index == 0)
+	foam_window.set_enabled(enabled and _capture_interaction_foam and not solver.shore_enabled)
 	if surface_mat != null:
 		surface_mat.set_shader_parameter("foam_feedback_enabled", enabled)
-	if island != null:
-		island.set_foam_enabled(enabled and solver.foam_amount > 0.0)
 
 
 func set_capture_micro_normals(enabled: bool) -> void:
@@ -1102,7 +1424,7 @@ func set_capture_reflection(enabled: bool) -> void:
 
 func set_capture_interaction(enabled: bool) -> void:
 	_capture_interaction_foam = enabled
-	foam_window.set_enabled(enabled and current_scene_index == 0)
+	foam_window.set_enabled(enabled and not solver.shore_enabled)
 
 
 func set_render_features(on: bool) -> void:
@@ -1143,8 +1465,8 @@ func _update_underwater(cam_pos: Vector3) -> void:
 	# Single source of truth: the surface shader picks its interface side from
 	# this, so the overlay and the water shading can never disagree.
 	surface_mat.set_shader_parameter("camera_underwater", below)
-	world_env.environment.fog_density = 0.03 if below else storm.surface_fog_density
+	world_env.environment.fog_density = UNDERWATER_FOG_DENSITY if below else storm.surface_fog_density
 	world_env.environment.fog_light_color = \
-		Color(0.05, 0.19, 0.24) if below else storm.surface_fog_color
+		UNDERWATER_FOG_COLOR if below else storm.surface_fog_color
 	_capture.preserve_underwater_state(below, world_env.environment.fog_density,
 		world_env.environment.fog_light_color)

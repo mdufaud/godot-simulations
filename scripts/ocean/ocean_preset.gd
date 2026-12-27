@@ -52,16 +52,34 @@ enum WaveModel { FFT, TUTORIAL_GERSTNER }
 @export_range(0.1, 8.0, 0.05) var crest_gain := 2.4
 
 @export_group("Foam")
-## Jacobian threshold under which a folding wave face turns to foam.
-@export_range(0.0, 2.0, 0.01) var whitecap := 0.82
+## Multiplier on the whitecap coverage the wind implies; 0 leaves the sea bare.
+@export_range(0.0, 3.0, 0.01) var foam_coverage := 1.0
 @export_range(0.0, 10.0, 0.01) var foam_amount := 3.5
+## Half-life of the foam left behind a breaker.
 @export_range(0.1, 15.0, 0.1) var foam_persistence := 5.0
 @export_range(0.0, 2.0, 0.01) var spray_amount := 0.1
+
+@export_group("Coast")
+## Size of the drawn waves that break on a coast in this sea.
+@export var surf: OceanSurfConfig
 
 @export_group("Mood")
 ## Storm mood the host drives on apply: 0 is clear sky, 1 is full storm
 ## (overcast, rain, lightning). Solver state it is not; the controller reads it.
 @export_range(0.0, 1.0, 0.01) var storm_mood := 0.0
+
+## The same weather in front of a coast: the drawn waves are the swell, the spectrum keeps the wind
+## sea of short fetch that runs with them.
+func over_coast() -> OceanPreset:
+	var sea: OceanPreset = duplicate()
+	sea.swell_height_m = 0.0
+	sea.wind_speed_mps = minf(wind_speed_mps, 4.0 + 0.35 * (wind_speed_mps - 4.0))
+	sea.fetch_km = minf(fetch_km, 40.0)
+	sea.spread = 0.0
+	sea.swell = 1.4
+	sea.choppiness = minf(choppiness, 0.8)
+	return sea
+
 
 func validate() -> String:
 	for property: Dictionary in get_property_list():
@@ -114,6 +132,6 @@ func apply_to(solver: OceanSolver) -> void:
 	solver.wind_wave_length_m = wind_wave_length_m
 	solver.crest_bias = crest_bias
 	solver.crest_gain = crest_gain
-	solver.whitecap = whitecap
+	solver.foam_coverage = foam_coverage
 	solver.foam_amount = foam_amount
 	solver.foam_persistence = foam_persistence

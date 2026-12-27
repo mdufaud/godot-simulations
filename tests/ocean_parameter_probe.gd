@@ -323,6 +323,7 @@ static func _run_swell(tree: SceneTree, demo: Node, check: Callable) -> void:
 	var checked := 0
 	for swell_case: Dictionary in Cases.SWELL_REGRESSIONS:
 		var preset := storm.duplicate(true) as OceanPreset
+		preset.amplitude_scale = 1.0
 		preset.swell_spread = swell_case.spread
 		preset.swell_direction_rad = swell_case.direction
 		print("OCEAN PARAM input=%s" % JSON.stringify(_json_value({
@@ -515,7 +516,7 @@ static func _read_fields(tree: SceneTree, demo: Node, case_name: String,
 			field.foam = foam_stats
 	if include_geometry:
 		result.geometry = WaveMetrics.measure(displacements, derivatives, size,
-			solver.tile_lengths, solver.whitecap)
+			solver.tile_lengths, OceanSolver.BREAKING_STRETCH_ONSET)
 	return result
 
 

@@ -43,34 +43,24 @@ func _run() -> void:
 	_local_solver = _demo.solver.local_solver
 	_rd = RenderingServer.get_rendering_device()
 	_check(_local_solver != null and _local_solver.state().initialized and _rd != null,
-		"local coast/wake solver is not initialized on the GPU")
+		"local wake solver is not initialized on the GPU")
 	if _local_solver == null or not _local_solver.state().initialized or _rd == null:
 		await _finish_scene(game_manager)
 		_finish("ocean_physics")
 		return
-	var deep_residual := await _deep_offshore_case()
-	_check(absf(deep_residual) < 0.00001,
-		"80 m coast cell developed a residual against its identical offshore field")
-	print("OCEAN PHYSICS deep-residual-corner=%.9f" % deep_residual)
 	var zero := await _run_case(60, false)
-	_check(_max_abs_height(zero.coast) < 1.0e-7
-		and _max_abs_height(zero.wake) < 1.0e-7,
-		"zero offshore state drifted in coast or wake fields")
-	print("OCEAN PHYSICS zero-height coast=%.9f wake=%.9f" % [
-		_max_abs_height(zero.coast), _max_abs_height(zero.wake)])
+	_check(_max_abs_height(zero) < 1.0e-7, "still water drifted in the wake field")
+	print("OCEAN PHYSICS zero-height wake=%.9f" % _max_abs_height(zero))
 	var at_30 := await _run_case(30, true)
 	var at_60 := await _run_case(60, true)
 	var at_120 := await _run_case(120, true)
-	_check(_max_abs_height(at_30.wake) > 0.00001,
+	_check(_max_abs_height(at_30) > 0.00001,
 		"1000 Ns wake impulse produced no measurable local wave")
 	print("OCEAN PHYSICS impulse-max-height 30=%.9f 60=%.9f 120=%.9f" % [
-		_max_abs_height(at_30.wake), _max_abs_height(at_60.wake),
-		_max_abs_height(at_120.wake)])
-	for result in [at_30, at_60, at_120]:
-		_check(_max_abs_height(result.coast) < 1.0e-7,
-			"wake impulse contaminated the coast field")
-	var equal_60 := _near_outputs(at_30.wake, at_60.wake)
-	var equal_120 := _near_outputs(at_30.wake, at_120.wake)
+		_max_abs_height(at_30), _max_abs_height(at_60),
+		_max_abs_height(at_120)])
+	var equal_60 := _near_outputs(at_30, at_60)
+	var equal_120 := _near_outputs(at_30, at_120)
 	_check(equal_60 and equal_120,
 		"local wake evolution changed with render rate (30/60/120 Hz)")
 	var pressure_height := await _pressure_case()
@@ -84,7 +74,7 @@ func _run() -> void:
 	_finish("ocean_physics")
 
 
-func _run_case(fps: int, apply_impulse: bool) -> Dictionary:
+func _run_case(fps: int, apply_impulse: bool) -> PackedFloat32Array:
 	var displacement: RID = _demo.solver.get_displacement_tex_rid()
 	var velocity: RID = _demo.solver.velocity_solver.get_texture_rid()
 	var initial_force := PackedVector4Array([IMPULSE]) if apply_impulse \
@@ -98,62 +88,17 @@ func _run_case(fps: int, apply_impulse: bool) -> Dictionary:
 			PackedVector4Array())
 	)
 	await RenderingServer.frame_post_draw
-	var coast_size: int = OceanQualityProfile.COAST_SIZE[LOW_TIER]
 	var wake_size: int = OceanQualityProfile.WAKE_SIZE[LOW_TIER]
-	var coast_zero := await _read_output(_local_solver.get_coast_texture_rid(), coast_size)
 	var wake_zero := await _read_output(_local_solver.get_wake_texture_rid(), wake_size)
-	if coast_zero.is_empty() or wake_zero.is_empty():
-		return {"coast": coast_zero, "wake": wake_zero}
+	if wake_zero.is_empty():
+		return wake_zero
 	var delta := 1.0 / float(fps)
 	for frame in fps:
 		var forces := initial_force if frame == 0 else PackedVector4Array()
 		RenderingServer.call_on_render_thread(_local_solver.step_render.bind(
 			delta, float(frame + 1) * delta, Vector2.ZERO, Vector2.ZERO, forces))
 		await RenderingServer.frame_post_draw
-	var coast := await _read_output(_local_solver.get_coast_texture_rid(), coast_size)
-	var wake := await _read_output(_local_solver.get_wake_texture_rid(), wake_size)
-	return {"coast": coast, "wake": wake}
-
-
-func _deep_offshore_case() -> float:
-	var map_size: int = _demo.solver.map_size
-	var displacement: RID = _demo.solver.get_displacement_tex_rid()
-	var velocity: RID = _demo.solver.velocity_solver.get_texture_rid()
-	var wave := Image.create(map_size, map_size, false, Image.FORMAT_RGBAH)
-	for y in map_size:
-		for x in map_size:
-			var eta := 0.4 * cos(TAU * 10.0 * (float(x) + 0.5) / float(map_size))
-			wave.set_pixel(x, y, Color(0.0, eta, 0.0, 0.0))
-	var wave_bytes := wave.get_data()
-	RenderingServer.call_on_render_thread(func():
-		_rd.texture_update(displacement, 0, wave_bytes)
-		for layer in 1:
-			_rd.texture_clear(displacement, Color(0, 0, 0, 0), 0, 1, layer + 1, 1)
-		for layer in 3:
-			_rd.texture_clear(velocity, Color(0, 0, 0, 0), 0, 1, layer, 1)
-		_local_solver.request_reset()
-		_local_solver.step_render(0.0, 0.0, Vector2.ZERO, Vector2.ZERO,
-			PackedVector4Array())
-	)
-	await RenderingServer.frame_post_draw
-	var delta := 1.0 / 30.0
-	for frame in 30:
-		RenderingServer.call_on_render_thread(_local_solver.step_render.bind(
-			delta, float(frame + 1) * delta, Vector2.ZERO, Vector2.ZERO,
-			PackedVector4Array()))
-		# Steps carry their own dt, so several share one rendered frame.
-		if frame % STEPS_PER_FRAME == STEPS_PER_FRAME - 1 or frame == 29:
-			await RenderingServer.frame_post_draw
-	var coast := await _read_output(_local_solver.get_coast_texture_rid(),
-		OceanQualityProfile.COAST_SIZE[LOW_TIER])
-	if coast.is_empty():
-		return INF
-	_check(_max_abs_height(coast) > 0.0001 and _max_abs_height(coast) < 0.8,
-		"coastal bathymetry has no bounded effect on the offshore wave")
-	var corner := ((OceanQualityProfile.COAST_SIZE[LOW_TIER] - 1)
-		* OceanQualityProfile.COAST_SIZE[LOW_TIER]
-		+ OceanQualityProfile.COAST_SIZE[LOW_TIER] - 1) * 4
-	return coast[corner]
+	return await _read_output(_local_solver.get_wake_texture_rid(), wake_size)
 
 
 func _read_output(texture: RID, size: int) -> PackedFloat32Array:
@@ -188,10 +133,6 @@ func _pressure_case() -> float:
 			dt, float(frame + 1) * dt, Vector2.ZERO, Vector2.ZERO,
 			PackedVector4Array(), forces))
 		await RenderingServer.frame_post_draw
-	var coast := await _read_output(_local_solver.get_coast_texture_rid(),
-		OceanQualityProfile.COAST_SIZE[LOW_TIER])
-	_check(_max_abs_height(coast) < 1.0e-7,
-		"wake pressure forcing contaminated the coast field")
 	var wake := await _read_output(_local_solver.get_wake_texture_rid(),
 		OceanQualityProfile.WAKE_SIZE[LOW_TIER])
 	if wake.is_empty():
@@ -268,7 +209,6 @@ func _check_spray_persistence() -> void:
 	var velocity: RID = _demo.solver.velocity_solver.get_texture_rid()
 	var foam_a: RID = _demo.solver.get_foam_near_tex_rid(0)
 	var foam_b: RID = _demo.solver.get_foam_near_tex_rid(1)
-	var coast: RID = _local_solver.get_coast_texture_rid()
 	var wake: RID = _local_solver.get_wake_texture_rid()
 	var dt := 1.0 / 30.0
 	RenderingServer.call_on_render_thread(func():
@@ -278,12 +218,11 @@ func _check_spray_persistence() -> void:
 			_rd.texture_clear(velocity, Color(0, 0, 0, 0), 0, 1, layer, 1)
 		_rd.texture_clear(foam_a, Color(0, 0, 0, 0), 0, 1, 0, 1)
 		_rd.texture_clear(foam_b, Color(0, 0, 0, 0), 0, 1, 0, 1)
-		_rd.texture_clear(coast, Color(0, 0, 0, 0), 0, 1, 0, 1)
 		_rd.texture_clear(wake, Color(0, 0, 0, 0), 0, 1, 0, 1)
 		_rd.texture_update(spray._particle_state_rid, 0, state_bytes)
 		spray.step_render(dt, dt, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO,
-			Vector2.ZERO, Vector3(64.0, 128.0, 256.0), 0, _demo.solver.whitecap,
-			Vector4.ZERO)
+			Vector2.ZERO, Vector3(64.0, 128.0, 256.0), 0, OceanSolver.BREAKING_STRETCH_ONSET,
+			Vector2.ZERO)
 	)
 	await RenderingServer.frame_post_draw
 	var first := await _read_spray_state(capacity)
@@ -298,7 +237,7 @@ func _check_spray_persistence() -> void:
 	var z_before := first[2]
 	RenderingServer.call_on_render_thread(spray.step_render.bind(dt, 2.0 * dt,
 		Vector2(400.0, -300.0), Vector2.ZERO, Vector2.ZERO, Vector2.ZERO,
-		Vector3(64.0, 128.0, 256.0), 0, _demo.solver.whitecap, Vector4.ZERO))
+		Vector3(64.0, 128.0, 256.0), 0, OceanSolver.BREAKING_STRETCH_ONSET, Vector2.ZERO))
 	await RenderingServer.frame_post_draw
 	var recentered := await _read_spray_state(capacity)
 	_check(not recentered.is_empty()
@@ -314,7 +253,7 @@ func _check_spray_persistence() -> void:
 		_rd.texture_update(spray._particle_state_rid, 0, reentry_bytes)
 		spray.step_render(dt, 3.0 * dt, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO,
 			Vector2.ZERO, Vector3(64.0, 128.0, 256.0), 0,
-			_demo.solver.whitecap, Vector4.ZERO)
+			OceanSolver.BREAKING_STRETCH_ONSET, Vector2.ZERO)
 	)
 	await RenderingServer.frame_post_draw
 	var reentered := await _read_spray_state(capacity)
@@ -412,7 +351,6 @@ func _check_flat_water_equilibrium() -> void:
 	var velocity: RID = _demo.solver.velocity_solver.get_texture_rid()
 	var foam_a: RID = _demo.solver.get_foam_near_tex_rid(0)
 	var foam_b: RID = _demo.solver.get_foam_near_tex_rid(1)
-	var coast: RID = _local_solver.get_coast_texture_rid()
 	var wake: RID = _local_solver.get_wake_texture_rid()
 	RenderingServer.call_on_render_thread(func():
 		for layer in 3:
@@ -421,7 +359,6 @@ func _check_flat_water_equilibrium() -> void:
 			_rd.texture_clear(velocity, Color(0, 0, 0, 0), 0, 1, layer, 1)
 		_rd.texture_clear(foam_a, Color(0, 0, 0, 0), 0, 1, 0, 1)
 		_rd.texture_clear(foam_b, Color(0, 0, 0, 0), 0, 1, 0, 1)
-		_rd.texture_clear(coast, Color(0, 0, 0, 0), 0, 1, 0, 1)
 		_rd.texture_clear(wake, Color(0, 0, 0, 0), 0, 1, 0, 1)
 		_local_solver.request_reset()
 		_local_solver.step_render(0.0, 0.0, Vector2.ZERO, Vector2.ZERO,

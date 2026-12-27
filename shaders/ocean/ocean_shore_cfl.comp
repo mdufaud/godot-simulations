@@ -10,7 +10,7 @@ void main() {
     vec2 world = world_position(p);
     float distance_edge = params.domain.x * 0.5 - max(abs(world.x), abs(world.y));
     if (distance_edge < params.physical.y) {
-        vec3 incoming = offshore(world);
+        vec3 incoming = offshore(world, read_bed(p));
         float h = max(incoming.x - read_bed(p), 0.0);
         signal = max(signal, abs(incoming.y) + abs(incoming.z) + 2.0 * sqrt(params.domain.z * h));
     }

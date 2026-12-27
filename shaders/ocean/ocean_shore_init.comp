@@ -8,14 +8,22 @@ void main() {
     water[pixel_count() + i] = q;
     completed[i] = q;
     completed[pixel_count() + i] = q;
-    foam[i] = vec4(0.0);
-    foam[pixel_count() + i] = vec4(0.0);
-    completed_foam[i] = vec4(0.0);
-    completed_foam[pixel_count() + i] = vec4(0.0);
+    vec4 clean = vec4(0.0);
+#if SHORE_SIM_SURFACE
+    // The sand is damp a little above the still water, or its first water line shows the cells.
+    clean.w = 1.0 - smoothstep(0.0, 0.25, bed[i]);
+#endif
+    foam[i] = clean;
+    foam[pixel_count() + i] = clean;
+    completed_foam[i] = clean;
+    completed_foam[pixel_count() + i] = clean;
+    drift[i] = vec4(0.0);
+    drift[pixel_count() + i] = vec4(0.0);
+    completed_drift[i] = vec4(0.0);
+    completed_drift[pixel_count() + i] = vec4(0.0);
     balance[i] = vec4(0.0);
+#if !SHORE_SIM_SURFACE
     brk[i] = vec4(0.0);
     accel[i] = vec4(0.0);
-    contact[i] = vec4(0.0);
-    completed_contact[i] = vec4(0.0);
-    completed_contact[pixel_count() + i] = vec4(0.0);
+#endif
 }

@@ -1,0 +1,21 @@
+// The water textures of the compute readers; OceanSolver.water_uniforms() binds them.
+layout(set = 0, binding = 20) uniform sampler2D water_state_map;
+layout(set = 0, binding = 21) uniform sampler2D water_shape_map;
+layout(set = 0, binding = 22) uniform sampler2D water_cover_map;
+layout(set = 0, binding = 23) uniform sampler2D water_far_bed;
+layout(std430, set = 0, binding = 24) readonly buffer WaterParams {
+    vec4 water_window;
+    // x = far bed domain m, y = time s.
+    vec4 water_sea;
+};
+layout(set = 0, binding = 25) uniform sampler2D drawn_profile;
+layout(set = 0, binding = 26) uniform sampler2D drawn_travel;
+layout(std430, set = 0, binding = 27) readonly buffer DrawnTable {
+    vec4 drawn_params[5];
+    vec4 drawn_waves[32];
+};
+
+OceanWater water_at(vec2 world) {
+    return ocean_water_at(water_state_map, water_shape_map, water_cover_map, water_window,
+        water_far_bed, water_sea.x, world);
+}

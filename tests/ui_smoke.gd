@@ -503,7 +503,7 @@ func _check_ocean_actions(menu: SimMenu) -> void:
 	for child in action_bar.get_children():
 		if child is Button and child.visible:
 			buttons[child.tooltip_text] = child
-	for expected in ["Sea", "Mood", "Palette", "Throw", "Clear", "Freeze"]:
+	for expected in ["Scene", "Reset", "Sea", "Mood", "Palette", "Throw", "Clear", "Freeze"]:
 		if not buttons.has(expected):
 			_fail("ocean action missing: %s" % expected)
 	if _failures.size() > 0:
@@ -588,16 +588,39 @@ func _check_ocean_scene_selector() -> void:
 		return
 	scene_option.select(1)
 	scene_option.item_selected.emit(1)
+	if not await _wait_ocean_scene(1) or not _demo_root.solver.shore_enabled:
+		_fail("ocean scene selector did not show the first coast")
+	if _demo_root._menu_builder._wind_direction.editable or _demo_root._menu_builder._swell_height.editable:
+		_fail("ocean wind direction or swell slider is not greyed on a coast")
+	var buttons := {}
+	for child in _demo_root.menu.get_node("BottomRight/ActionBar").get_children():
+		if child is Button:
+			buttons[child.tooltip_text] = child
+	buttons.Scene.pressed.emit()
+	if not await _wait_ocean_scene(2) or scene_option.selected != 2:
+		_fail("ocean Scene action did not show the next coast")
+	buttons.Reset.pressed.emit()
+	await get_tree().process_frame
+	if not await _wait_ocean_scene(2):
+		_fail("ocean Reset action lost the scene")
+	scene_option.select(0)
+	scene_option.item_selected.emit(0)
+	if not await _wait_ocean_scene(0) or not _demo_root._menu_builder._wind_direction.editable:
+		_fail("ocean wind direction slider stayed greyed in the open sea")
+	scene_option.select(initial_scene)
+	scene_option.item_selected.emit(initial_scene)
+	if not await _wait_ocean_scene(initial_scene):
+		_fail("ocean scene selector did not come back")
+
+
+func _wait_ocean_scene(index: int) -> bool:
 	var deadline := Time.get_ticks_msec() + 45000
 	while Time.get_ticks_msec() < deadline:
 		await get_tree().process_frame
-		if _demo_root.solver.initialized and _demo_root.texture_bound:
-			break
-	if _demo_root.current_scene_index != 1 or not _demo_root.solver.shore_enabled \
-			or not _demo_root.texture_bound:
-		_fail("ocean Island Beach selector did not initialize the shoreline")
-	scene_option.select(initial_scene)
-	scene_option.item_selected.emit(initial_scene)
+		if _demo_root.current_scene_index == index and _demo_root.solver.initialized \
+				and _demo_root.texture_bound and not _demo_root.scene_loading():
+			return true
+	return false
 
 
 func _check_terrain_actions(menu: SimMenu) -> void:

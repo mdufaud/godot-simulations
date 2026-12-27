@@ -20,7 +20,7 @@ const ABSORB_WIDTH_M := CoastalConfig.DEFAULT_SPONGE_WIDTH_M
 const MIN_WAVELENGTH_M := CoastalConfig.DEFAULT_MINIMUM_WAVELENGTH_M
 const GRAVITY := CoastalConfig.DEFAULT_GRAVITY_M_S2
 const FOAM_RETENTION_S := CoastalConfig.DEFAULT_FOAM_RETENTION_S
-const SAND_DRYING_S := 3.0
+const SAND_DRYING_S := 12.0
 const DISP_B := CoastalConfig.DISPERSIVE_COEFFICIENT_B
 const DISP_CD := CoastalConfig.DISPERSIVE_COEFFICIENT_C
 const DISP_ITERATIONS := CoastalConfig.DEFAULT_DISPERSIVE_ITERATIONS
@@ -30,7 +30,11 @@ const EDDY := CoastalConfig.DEFAULT_EDDY_COEFFICIENT
 const MAX_GRID := CoastalConfig.DEFAULT_MAX_SUPPORTED_GRID
 const CONTROL_BYTES := 128
 const STAGES := ["init", "schedule", "cfl", "reconstruct", "update", "output", "pack", "fft", "transpose", "assemble", "butterfly",
-	"init_wave", "foam_source", "disp_grad", "disp_rhs", "disp_solve_x", "disp_solve_z", "disp_residual", "disp_apply", "visc_x", "visc_z"]
+	"init_wave", "foam_source", "disp_grad", "disp_rhs", "disp_solve_x", "disp_solve_z", "disp_residual", "disp_apply", "visc_x", "visc_z", "relax"]
+const SIM_STAGES := ["init", "schedule", "cfl", "reconstruct", "update", "output", "relax"]
+const CFL := 0.40
+## The signal speed is read back late: substeps are sized for a faster one.
+const CFL_SPEED_MARGIN := 1.2
 
 var enabled := false
 var profiling := false
@@ -49,27 +53,35 @@ var grid_size := 0
 var _rd: RenderingDevice
 var _spectrum_rid := RID()
 var _breaking_rid := RID()
-var _displacement_rid := RID()
-var _velocity_rid := RID()
-var _visual_history_index := 0
 var _breaking_fallback := RID()
+var _drawn_sampler := RID()
 var _surface_rid := RID()
 var _foam_rid := RID()
+var _drift_rid := RID()
 var _derivative_rid := RID()
 var _breaker_rid := RID()
-var _contact_rid := RID()
+var _cover_rid := RID()
 var incident_direction := Vector2.RIGHT
+## Sim surface only: sea state, and the built OceanDrawnWaves that force it.
+var significant_height_m := 1.0
+var drawn: OceanDrawnWaves
+var _drawn_rids: Array[RID] = []
+var _far_bed := PackedFloat32Array()
+var _far_domain_m := 0.0
+var _far_bed_rid := RID()
 var _boundary_rid := RID()
 var _source_n := 0
 var _tiles := PackedFloat32Array()
 var _bed := PackedFloat32Array()
+## Sim surface only: the bed without what stands on it, cell for cell; empty when nothing does.
+## Taken by the next init_render.
+var bare_land := PackedFloat32Array()
 var _buffers: Dictionary = {}
 var _shaders: Dictionary = {}
 var _pipelines: Dictionary = {}
 var _sets: Dictionary = {}
 var _initialized := false
 var _reset_pending := false
-var _reset_visual_history_pending := true
 var _initial_wave_pending := false
 var _progress_mutex := Mutex.new()
 var _progress_pending := false
@@ -77,14 +89,19 @@ var _progress_backlog_s := 0.0
 var _progress_signal_m_s := 0.0
 var _progress_generation := 0
 var _progress_interval_s := 0.0
+## Sim surface only: the unstarted time of the GPU clock, in its float32 arithmetic.
+var _clock_owed := PackedFloat32Array([0.0, 0.0])
+var _substeps_owed := 0
+var _progress_unfinished_s := 0.0
+## Substeps of the last step_render.
+var substeps_dispatched := 0
 
 
 var whitecap_threshold := 0.82
 
 
 func init_render(spectrum: RID, map_n: int, tiles: PackedFloat32Array,
-		tier: int, bed: PackedFloat32Array, breaking: RID = RID(), displacement: RID = RID(),
-		velocity: RID = RID()) -> bool:
+		tier: int, bed: PackedFloat32Array, breaking: RID = RID()) -> bool:
 	free_render()
 	if not spectrum.is_valid() or map_n < MIN_SOURCE_SIZE or tiles.size() != 3 \
 			or tier < 0 or tier >= config.grid_sizes_cells.size():
@@ -106,8 +123,6 @@ func init_render(spectrum: RID, map_n: int, tiles: PackedFloat32Array,
 	_tiles = tiles.duplicate()
 	_bed = bed.duplicate()
 	_breaking_rid = breaking
-	_displacement_rid = displacement
-	_velocity_rid = velocity
 	if not _create_resources():
 		free_render()
 		return false
@@ -159,19 +174,26 @@ func step_render(delta_s: float, time_s: float, current_m_s: Vector2,
 		_initial_wave_pending = false
 	pc.encode_s32(80, 0)
 	_dispatch(cl, "schedule", pc, 1, 1, 1)
-	_dispatch(cl, "foam_source", pc, grid_size / 8, grid_size / 8, 1)
+	if not config.sim_surface_enabled:
+		_dispatch(cl, "foam_source", pc, grid_size / 8, grid_size / 8, 1)
 	_progress_mutex.lock()
 	var pending_s := _progress_backlog_s
+	var unfinished_s := _progress_unfinished_s
 	var signal_m_s := _progress_signal_m_s
 	_progress_mutex.unlock()
-	var budget := clampi(int(ceil((maxf(delta_s, 0.0) + pending_s)
-			* signal_m_s / (0.40 * config.domain_m / float(grid_size)))) + 2,
-			config.min_substeps_per_render, config.max_substeps_per_render)
+	var budget := 0
+	if config.sim_surface_enabled:
+		budget = _sim_substeps(maxf(delta_s, 0.0), unfinished_s, signal_m_s)
+	else:
+		budget = clampi(int(ceil((maxf(delta_s, 0.0) + pending_s)
+				* signal_m_s / (CFL * config.domain_m / float(grid_size)))) + 2,
+				config.min_substeps_per_render, config.max_substeps_per_render)
+	substeps_dispatched = budget
 	for substep in budget:
 		pc.encode_s32(80, 1)
 		_dispatch(cl, "schedule", pc, 1, 1, 1)
 		for cascade in _tiles.size():
-			if _tiles[cascade] < config.minimum_wavelength_m:
+			if config.sim_surface_enabled or _tiles[cascade] < config.minimum_wavelength_m:
 				continue
 			pc.encode_s32(84, cascade)
 			_dispatch_indirect(cl, "pack", pc, 80)
@@ -197,9 +219,7 @@ func step_render(delta_s: float, time_s: float, current_m_s: Vector2,
 		cl = _dispatch_dispersive(cl, pc)
 		pc.encode_s32(80, 3)
 		_dispatch(cl, "schedule", pc, 1, 1, 1)
-	pc.encode_s32(84, _visual_history_index)
 	_dispatch(cl, "output", pc, grid_size / 8, grid_size / 8, 1)
-	_visual_history_index = 1 - _visual_history_index
 	_rd.compute_list_end()
 	if profiling:
 		_rd.capture_timestamp("shore/output")
@@ -209,9 +229,27 @@ func step_render(delta_s: float, time_s: float, current_m_s: Vector2,
 		_read_progress_render()
 
 
-func reset(clear_visual_history: bool = true) -> void:
+## Substeps the macro steps now due need by CFL, plus one; none when no step is due or left unfinished.
+func _sim_substeps(delta_s: float, unfinished_s: float, signal_m_s: float) -> int:
+	var macro := config.macro_step_s
+	var per_macro := maxi(ceili(macro * signal_m_s * CFL_SPEED_MARGIN
+		/ (CFL * config.domain_m / float(grid_size))), 1)
+	# Mirrors ocean_shore_schedule.comp: [0] owed time, [1] the macro step.
+	_clock_owed[1] = macro
+	_clock_owed[0] += PackedFloat32Array([delta_s])[0]
+	_clock_owed[0] = minf(_clock_owed[0], config.max_backlog_s)
+	var due := 0
+	while PackedFloat32Array([_clock_owed[0] + 1.0e-6])[0] >= _clock_owed[1]:
+		_clock_owed[0] = maxf(_clock_owed[0] - _clock_owed[1], 0.0)
+		due += 1
+	var cap := config.max_substeps_per_render
+	var work := due * per_macro + maxi(_substeps_owed, ceili(unfinished_s / macro) * per_macro)
+	_substeps_owed = clampi(work - cap, 0, cap)
+	return mini(work + 1, cap) if work > 0 else 0
+
+
+func reset() -> void:
 	_reset_pending = true
-	_reset_visual_history_pending = _reset_visual_history_pending or clear_visual_history
 
 
 func request_reset() -> void:
@@ -234,9 +272,67 @@ func set_bathymetry(bed: PackedFloat32Array) -> void:
 		return
 	_bed = config.bathymetry_elevation_m.duplicate()
 	if _initialized:
-		var bytes := _bed.to_byte_array()
+		var bytes := _bed_bytes()
 		_rd.buffer_update(_buffers.bed, 0, bytes.size(), bytes)
 		reset()
+
+
+func _bed_bytes() -> PackedByteArray:
+	return (_bed + (bare_land if bare_land.size() == _bed.size() else _bed)).to_byte_array()
+
+
+## Cell-centred bed heights of a ground of OceanGround, never under `floor_m`.
+static func bed_from(ground: Callable, size: int, domain: float, floor_m: float) -> PackedFloat32Array:
+	var at := PackedFloat32Array()
+	for index in size:
+		at.append(((Vector2(index, index) + Vector2(0.5, 0.5)) * (domain / float(size)) - Vector2.ONE * domain * 0.5).x)
+	var heights: PackedFloat32Array = ground.call(at, at)
+	for index in heights.size():
+		heights[index] = maxf(heights[index], floor_m)
+	return heights
+
+
+## Sim surface only: host bed over domain_m around the world origin (square, cell-centred),
+## taken by the next init_render.
+func set_far_bed(heights: PackedFloat32Array, domain_m: float) -> void:
+	_far_bed = heights
+	_far_domain_m = domain_m
+
+
+func get_far_bed_rid() -> RID:
+	return _far_bed_rid
+
+
+## Sim surface only: 0 the wave profile, 1 the travel map; and the wave table.
+func get_drawn_texture_rid(index: int) -> RID:
+	return _drawn_rids[index]
+
+
+func get_drawn_table_rid() -> RID:
+	return _buffers.drawn
+
+
+func get_far_domain_m() -> float:
+	return _far_domain_m if not _far_bed.is_empty() else 0.0
+
+
+## Sim surface only: the textures ocean_water.gdshaderinc reads, and their window.
+func get_water_state_rid() -> RID:
+	return _surface_rid
+
+
+func get_water_shape_rid() -> RID:
+	return _derivative_rid
+
+
+func get_water_cover_rid() -> RID:
+	return _cover_rid
+
+
+## (origin x, origin z, domain m, cell m).
+func get_window() -> Vector4:
+	return Vector4(0.0, 0.0, config.domain_m,
+		config.domain_m / float(maxi(grid_size, 1)))
 
 
 func get_texture_rid() -> RID:
@@ -247,6 +343,10 @@ func get_foam_texture_rid() -> RID:
 	return _foam_rid
 
 
+func get_drift_texture_rid() -> RID:
+	return _drift_rid
+
+
 func get_derivative_texture_rid() -> RID:
 	return _derivative_rid
 
@@ -255,18 +355,17 @@ func get_breaker_texture_rid() -> RID:
 	return _breaker_rid
 
 
-func get_contact_texture_rid() -> RID:
-	return _contact_rid
-
-
 func estimate_vram_bytes() -> int:
 	if not _initialized:
 		return 0
 	var pixels := grid_size * grid_size
 	var boundary_pixels := BOUNDARY_SIZE * BOUNDARY_SIZE
-	return pixels * (128 + 48 + 4 + 16 + 64 + 48 + 16 + 64) + boundary_pixels * (96 + 48) \
-		+ BOUNDARY_SIZE * BOUNDARY_LOG2 * 16 + CONTROL_BYTES + MAX_FORCES * 48 \
-		+ (pixels * 64 if config.visual_breakers_enabled and _displacement_rid.is_valid() else 64)
+	var bytes := pixels * (32 + 8 + 128 + 48 + 4 + 16 + 64 + 48 + 16 + 64) + boundary_pixels * (96 + 48) \
+		+ BOUNDARY_SIZE * BOUNDARY_LOG2 * 16 + CONTROL_BYTES + MAX_FORCES * 48
+	if config.sim_surface_enabled:
+		# No dispersion buffers, boundary maps or FFT on the simulated surface.
+		bytes -= pixels * 64 + boundary_pixels * (96 + 48) + BOUNDARY_SIZE * BOUNDARY_LOG2 * 16
+	return bytes
 
 
 func free_render() -> void:
@@ -279,8 +378,14 @@ func free_render() -> void:
 		for buffer: RID in _buffers.values():
 			if buffer.is_valid():
 				_rd.free_rid(buffer)
-		for texture: RID in [_surface_rid, _foam_rid, _derivative_rid, _breaker_rid, _contact_rid, _boundary_rid,
-				_breaking_fallback]:
+		if _drawn_sampler.is_valid():
+			_rd.free_rid(_drawn_sampler)
+		for texture: RID in _drawn_rids:
+			if texture.is_valid():
+				_rd.free_rid(texture)
+		_drawn_rids.clear()
+		for texture: RID in [_surface_rid, _foam_rid, _drift_rid, _derivative_rid, _breaker_rid, _cover_rid, _boundary_rid,
+				_breaking_fallback, _far_bed_rid]:
 			if texture.is_valid():
 				_rd.free_rid(texture)
 		for pipeline: RID in _pipelines.values():
@@ -295,22 +400,21 @@ func free_render() -> void:
 	_shaders.clear()
 	_surface_rid = RID()
 	_foam_rid = RID()
+	_drift_rid = RID()
 	_derivative_rid = RID()
 	_breaker_rid = RID()
-	_contact_rid = RID()
+	_cover_rid = RID()
 	_boundary_rid = RID()
+	_far_bed_rid = RID()
 	_spectrum_rid = RID()
 	_breaking_rid = RID()
-	_displacement_rid = RID()
-	_velocity_rid = RID()
-	_visual_history_index = 0
 	_breaking_fallback = RID()
+	_drawn_sampler = RID()
 	_source_n = 0
 	grid_size = 0
 	_tiles.clear()
 	_bed.clear()
 	_reset_pending = false
-	_reset_visual_history_pending = true
 	_initial_wave_pending = false
 	_progress_mutex.lock()
 	_progress_generation += 1
@@ -337,15 +441,22 @@ func _create_resources() -> bool:
 	defines += "#define SHORE_DISP_TOLERANCE %.9f\n" % config.dispersive_tolerance
 	defines += "#define SHORE_DISP_RELATIVE_DEPTH %.9f\n" % config.dispersive_relative_depth
 	defines += "#define SHORE_LINE_SIZE %d\n" % grid_size
-	defines += "#define SHORE_VISUAL_BREAKERS %d\n" % int(config.visual_breakers_enabled)
-	defines += "#define SHORE_FFT_SURFACE %d\n" % int(config.visual_breakers_enabled and _displacement_rid.is_valid())
+	defines += "#define SHORE_SIM_SURFACE %d\n" % int(config.sim_surface_enabled)
+	defines += "#define SHORE_MAX_BACKLOG_S %.6f\n" % config.max_backlog_s
+	defines += "#define SHORE_RELAXATION_RATE_HZ %.4f\n" % config.relaxation_rate_hz
+	defines += "#define SHORE_RAMP_S %.3f\n" % config.relaxation_ramp_s
+	defines += "#define SHORE_DRAG %s\n" % ("%.5f" % config.drag_coefficient
+		if config.sim_surface_enabled else "0.018")
+	defines += "#define SHORE_INFILTRATION_M_S %.5f\n" % config.infiltration_rate_m_s
+	defines += "#define SHORE_INFILTRATION_FILM_M %.4f\n" % config.infiltration_film_m
 	defines += "#define SHORE_SAND_DRYING_S %.3f\n" % SAND_DRYING_S
-	defines += "#define SHORE_CONTACT_RETENTION_S %.6f\n" % config.contact_retention_s
-	defines += "#define SHORE_BREAKER_MIN_PROFILE_CELLS %.6f\n" % CoastalConfig.BREAKER_MIN_PROFILE_CELLS
-	defines += "#define SHORE_BLEND_WIDTH_M %.6f\n" % config.surface_blend_width_m()
-	defines += config.shoal_define()
+	if config.sim_surface_enabled:
+		defines += "layout(set = 0, binding = 33) uniform sampler2D drawn_profile;\n" \
+			+ "layout(set = 0, binding = 34) uniform sampler2D drawn_travel;\n" \
+			+ "layout(std430, set = 0, binding = 35) readonly buffer DrawnTable { vec4 drawn_params[5]; vec4 drawn_waves[32]; };\n" \
+			+ FileAccess.get_file_as_string(SHADER_DIR + "ocean_drawn_wave.gdshaderinc") + "\n"
 	defines += FileAccess.get_file_as_string(SHADER_DIR + "ocean_deformation.gdshaderinc") + "\n"
-	for stage: String in STAGES:
+	for stage: String in _stages():
 		var file := "ocean_shore_" + stage + ".comp"
 		if stage in ["fft", "transpose", "butterfly"]:
 			file = "ocean_" + ("fft_butterfly" if stage == "butterfly" else stage) + ".comp"
@@ -361,30 +472,72 @@ func _create_resources() -> bool:
 		_shaders[stage] = _rd.shader_create_from_spirv(spirv)
 		_pipelines[stage] = _rd.compute_pipeline_create(_shaders[stage])
 	var pixels := grid_size * grid_size
-	_buffers.bed = _rd.storage_buffer_create(pixels * 4, _bed.to_byte_array())
+	_buffers.bed = _rd.storage_buffer_create(pixels * 8, _bed_bytes())
 	_buffers.balance = _rd.storage_buffer_create(pixels * 16)
 	_buffers.slopes = _rd.storage_buffer_create(pixels * 64)
-	_buffers.disp = _rd.storage_buffer_create(pixels * 16)
-	_buffers.brk = _rd.storage_buffer_create(pixels * 16)
-	_buffers.accel = _rd.storage_buffer_create(pixels * 16)
-	_buffers.disp_diagnostic = _rd.storage_buffer_create(pixels * 16)
-	_buffers.contact = _rd.storage_buffer_create(pixels * 16)
-	_buffers.completed_contact = _rd.storage_buffer_create(pixels * 32)
-	_buffers.visual_history = _rd.storage_buffer_create(
-		pixels * 64 if config.visual_breakers_enabled and _displacement_rid.is_valid() else 64)
-	for name: String in ["state", "foam", "completed_state", "completed_foam"]:
+	for name: String in ["state", "foam", "drift", "completed_state", "completed_foam", "completed_drift"]:
 		_buffers[name] = _rd.storage_buffer_create(pixels * 32)
 	_buffers.control = _rd.storage_buffer_create(CONTROL_BYTES, PackedByteArray(),
 		RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-	_buffers.fft = _rd.storage_buffer_create(BOUNDARY_SIZE * BOUNDARY_SIZE * 2 * NUM_SPECTRA * 8)
-	_buffers.butterfly = _rd.storage_buffer_create(BOUNDARY_LOG2 * BOUNDARY_SIZE * 16)
 	_buffers.events = _rd.storage_buffer_create(MAX_FORCES * 32)
 	_buffers.pressures = _rd.storage_buffer_create(MAX_FORCES * 16)
 	_surface_rid = _texture(grid_size, 1)
 	_foam_rid = _texture(grid_size, 1)
+	_drift_rid = _texture(grid_size, 1)
 	_derivative_rid = _texture(grid_size, 1)
 	_breaker_rid = _texture(grid_size, 1, true)
-	_contact_rid = _texture(grid_size, 1, true)
+	_cover_rid = _texture(grid_size, 1, true)
+	if config.sim_surface_enabled:
+		_drawn_rids = [_data_texture(OceanDrawnWaves.PROFILE_SIZE, drawn.profile_data),
+			_data_texture(OceanDrawnWaves.TRAVEL_SIZE, drawn.travel_data)]
+		var table := drawn.buffer_bytes()
+		_buffers.drawn = _rd.storage_buffer_create(table.size(), table)
+		_far_bed_rid = _create_far_bed()
+	if not config.sim_surface_enabled:
+		_create_fft_resources(pixels)
+	_drawn_sampler = _rd.sampler_create(_linear_clamp_state())
+	for stage: String in _stages():
+		var uniforms: Array[RDUniform] = [
+			_uniform(0, _spectrum_rid, true), _uniform(1, _buffers.bed),
+			_uniform(2, _buffers.state), _uniform(3, _buffers.foam),
+			_uniform(4, _buffers.completed_state), _uniform(5, _buffers.completed_foam),
+			_uniform(6, _buffers.control),
+			_uniform(10, _surface_rid, true), _uniform(11, _foam_rid, true),
+			_uniform(12, _buffers.events), _uniform(13, _buffers.pressures),
+			_uniform(14, _derivative_rid, true),
+			_uniform(15, _buffers.balance),
+			_uniform(16, _buffers.slopes),
+			_uniform(24, _breaker_rid, true),
+			_uniform(25, _cover_rid, true),
+			_uniform(36, _buffers.drift), _uniform(37, _buffers.completed_drift),
+			_uniform(38, _drift_rid, true),
+		]
+		if config.sim_surface_enabled:
+			uniforms.append(_sampler_uniform(33, _drawn_sampler, _drawn_rids[0]))
+			uniforms.append(_sampler_uniform(34, _drawn_sampler, _drawn_rids[1]))
+			uniforms.append(_uniform(35, _buffers.drawn))
+		else:
+			uniforms.append_array([_uniform(7, _buffers.fft), _uniform(8, _buffers.butterfly),
+				_uniform(9, _boundary_rid, true), _uniform(17, _buffers.disp), _uniform(18, _buffers.brk),
+				_uniform(19, _breaking_rid, true), _uniform(20, _buffers.accel),
+				_uniform(21, _buffers.disp_diagnostic)])
+		_sets[stage] = _rd.uniform_set_create(uniforms, _shaders[stage], 0)
+	if not config.sim_surface_enabled:
+		var pc := _push_constants(0.0, 0.0, Vector2.ZERO, 0.0, 0.0, 0, 0)
+		var cl := _rd.compute_list_begin()
+		_dispatch(cl, "butterfly", pc, BOUNDARY_SIZE / 128, BOUNDARY_LOG2, 1)
+		_rd.compute_list_end()
+	return true
+
+
+## The offshore FFT ring and the dispersive passes of the raw simulation.
+func _create_fft_resources(pixels: int) -> void:
+	_buffers.disp = _rd.storage_buffer_create(pixels * 16)
+	_buffers.brk = _rd.storage_buffer_create(pixels * 16)
+	_buffers.accel = _rd.storage_buffer_create(pixels * 16)
+	_buffers.disp_diagnostic = _rd.storage_buffer_create(pixels * 16)
+	_buffers.fft = _rd.storage_buffer_create(BOUNDARY_SIZE * BOUNDARY_SIZE * 2 * NUM_SPECTRA * 8)
+	_buffers.butterfly = _rd.storage_buffer_create(BOUNDARY_LOG2 * BOUNDARY_SIZE * 16)
 	_boundary_rid = _texture(BOUNDARY_SIZE, 6)
 	_rd.texture_clear(_boundary_rid, Color(0, 0, 0, 0), 0, 1, 0, 6)
 	if _breaking_rid.is_valid():
@@ -406,62 +559,33 @@ func _create_resources() -> bool:
 		_breaking_fallback = _rd.texture_create(format, RDTextureView.new(), [])
 		_rd.texture_clear(_breaking_fallback, Color(0, 0, 0, 0), 0, 1, 0, 3)
 		_breaking_rid = _breaking_fallback
-	for stage: String in STAGES:
-		var uniforms: Array[RDUniform] = [
-			_uniform(0, _spectrum_rid, true), _uniform(1, _buffers.bed),
-			_uniform(2, _buffers.state), _uniform(3, _buffers.foam),
-			_uniform(4, _buffers.completed_state), _uniform(5, _buffers.completed_foam),
-			_uniform(6, _buffers.control), _uniform(7, _buffers.fft),
-			_uniform(8, _buffers.butterfly), _uniform(9, _boundary_rid, true),
-			_uniform(10, _surface_rid, true), _uniform(11, _foam_rid, true),
-			_uniform(12, _buffers.events), _uniform(13, _buffers.pressures),
-			_uniform(14, _derivative_rid, true),
-			_uniform(15, _buffers.balance),
-			_uniform(16, _buffers.slopes),
-			_uniform(17, _buffers.disp),
-			_uniform(18, _buffers.brk),
-			_uniform(19, _breaking_rid, true),
-			_uniform(20, _buffers.accel),
-			_uniform(21, _buffers.disp_diagnostic),
-			_uniform(22, _buffers.contact),
-			_uniform(23, _buffers.completed_contact),
-			_uniform(24, _breaker_rid, true),
-			_uniform(25, _contact_rid, true),
-			_uniform(26, _displacement_rid if _displacement_rid.is_valid() else _breaking_rid, true),
-			_uniform(27, _buffers.visual_history),
-			_uniform(28, _velocity_rid if _velocity_rid.is_valid() else _breaking_rid, true),
-		]
-		_sets[stage] = _rd.uniform_set_create(uniforms, _shaders[stage], 0)
-	var pc := _push_constants(0.0, 0.0, Vector2.ZERO, 0.0, 0.0, 0, 0)
-	var cl := _rd.compute_list_begin()
-	_dispatch(cl, "butterfly", pc, BOUNDARY_SIZE / 128, BOUNDARY_LOG2, 1)
-	_rd.compute_list_end()
-	return true
+
+
+func _stages() -> Array:
+	return SIM_STAGES if config.sim_surface_enabled else STAGES.filter(
+		func(stage: String) -> bool: return stage != "relax")
 
 
 func _reset_render() -> void:
 	_reset_pending = false
-	_initial_wave_pending = config.open_boundaries_enabled
+	# The simulated surface starts from still water: an FFT state over shallow ground floods the beach.
+	_initial_wave_pending = config.open_boundaries_enabled and not config.sim_surface_enabled
 	_progress_mutex.lock()
 	_progress_generation += 1
 	_progress_pending = false
 	_progress_backlog_s = 0.0
+	_progress_unfinished_s = 0.0
+	_clock_owed[0] = 0.0
+	_substeps_owed = 0
 	_progress_signal_m_s = 2.0 * sqrt(config.gravity_m_s2
 		* maxf(config.boundary_depth_m, config.offshore_depth_m))
 	_progress_mutex.unlock()
 	_progress_interval_s = 0.0
 	_rd.buffer_clear(_buffers.control, 0, CONTROL_BYTES)
-	if _reset_visual_history_pending:
-		_rd.buffer_clear(_buffers.visual_history, 0,
-			grid_size * grid_size * 64 if config.visual_breakers_enabled and _displacement_rid.is_valid() else 64)
-		_visual_history_index = 0
-	_reset_visual_history_pending = false
 	var pc := _push_constants(0.0, 0.0, Vector2.ZERO, 0.0, 0.0, 0, 0)
-	pc.encode_s32(84, _visual_history_index)
 	var cl := _rd.compute_list_begin()
 	_dispatch(cl, "init", pc, grid_size / 8, grid_size / 8, 1)
 	_dispatch(cl, "output", pc, grid_size / 8, grid_size / 8, 1)
-	_visual_history_index = 1 - _visual_history_index
 	_rd.compute_list_end()
 
 
@@ -483,7 +607,13 @@ func _store_progress(data: PackedByteArray, generation: int) -> void:
 		_progress_pending = false
 		if data.size() == 64:
 			_progress_backlog_s = data.decode_float(4) + data.decode_float(8)
-			_progress_signal_m_s = data.decode_float(52)
+			# Time the clock had left after that frame: a macro step cut short, or one never started.
+			var owed_s := data.decode_float(8)
+			_progress_unfinished_s = data.decode_float(4) \
+				+ (owed_s if owed_s + 1.0e-6 >= config.macro_step_s else 0.0)
+			# No substep has measured it yet: keep the bound the reset set.
+			if data.decode_float(52) > 0.0:
+				_progress_signal_m_s = data.decode_float(52)
 	_progress_mutex.unlock()
 
 
@@ -533,7 +663,7 @@ func _push_constants(delta_s: float, time_s: float, current_m_s: Vector2,
 	pc.encode_float(112, 1.0 if config.open_boundaries_enabled else 0.0)
 	pc.encode_float(116, incident_direction.x)
 	pc.encode_float(120, incident_direction.y)
-	pc.encode_float(124, config.breaker_max_radius_m)
+	pc.encode_float(124, significant_height_m)
 	return pc
 
 
@@ -546,7 +676,7 @@ func _dispatch(cl: int, stage: String, pc: PackedByteArray, x: int, y: int, z: i
 
 
 func diagnose_dispersive_budgets_render(budgets: Array[int], anderson_depth: int = 0) -> Dictionary:
-	if not _initialized or budgets.is_empty() or anderson_depth < 0 or anderson_depth > 3:
+	if not _initialized or config.sim_surface_enabled or budgets.is_empty() or anderson_depth < 0 or anderson_depth > 3:
 		return {}
 	for budget: int in budgets:
 		if budget <= 0:
@@ -745,23 +875,23 @@ func _anderson_coefficients(current_residual: PackedFloat32Array,
 
 
 func _dispatch_dispersive(cl: int, pc: PackedByteArray) -> int:
-	if config.visual_breakers_enabled and pc.decode_s32(88) == 0:
-		return cl
 	var schedule_mode := pc.decode_s32(80)
-	if not config.visual_breakers_enabled:
-		_dispatch_indirect(cl, "disp_grad", pc, 64)
-		_dispatch_indirect(cl, "disp_rhs", pc, 64)
-		for iteration in config.dispersive_iterations:
-			_dispatch_indirect(cl, "disp_solve_x", pc, 96)
-			_dispatch_indirect(cl, "disp_solve_z", pc, 96)
-			pc.encode_s32(80, 5)
-			_dispatch(cl, "schedule", pc, 1, 1, 1)
-			_dispatch_indirect(cl, "disp_residual", pc, 112)
-			pc.encode_s32(80, 6)
-			_dispatch(cl, "schedule", pc, 1, 1, 1)
-		pc.encode_s32(80, schedule_mode)
-		_dispatch_indirect(cl, "disp_apply", pc, 64)
-		cl = _mark(cl, "shore/dispersion")
+	if config.sim_surface_enabled:
+		_dispatch_indirect(cl, "relax", pc, 64)
+		return _mark(cl, "shore/relaxation")
+	_dispatch_indirect(cl, "disp_grad", pc, 64)
+	_dispatch_indirect(cl, "disp_rhs", pc, 64)
+	for iteration in config.dispersive_iterations:
+		_dispatch_indirect(cl, "disp_solve_x", pc, 96)
+		_dispatch_indirect(cl, "disp_solve_z", pc, 96)
+		pc.encode_s32(80, 5)
+		_dispatch(cl, "schedule", pc, 1, 1, 1)
+		_dispatch_indirect(cl, "disp_residual", pc, 112)
+		pc.encode_s32(80, 6)
+		_dispatch(cl, "schedule", pc, 1, 1, 1)
+	pc.encode_s32(80, schedule_mode)
+	_dispatch_indirect(cl, "disp_apply", pc, 64)
+	cl = _mark(cl, "shore/dispersion")
 	pc.encode_s32(80, 7)
 	_dispatch(cl, "schedule", pc, 1, 1, 1)
 	_dispatch_indirect(cl, "visc_x", pc, 96)
@@ -802,9 +932,47 @@ func _texture(size: int, layers: int, half_precision: bool = false) -> RID:
 	return _rd.texture_create(format, RDTextureView.new(), [])
 
 
+func _data_texture(size: Vector2i, data: PackedByteArray) -> RID:
+	var format := RDTextureFormat.new()
+	format.width = size.x
+	format.height = size.y
+	format.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
+	format.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
+	return _rd.texture_create(format, RDTextureView.new(), [data])
+
+
+## One deep texel when the host declares no bed: get_far_domain_m() is 0 then.
+func _create_far_bed() -> RID:
+	var heights := _far_bed if not _far_bed.is_empty() else PackedFloat32Array([0.0])
+	var format := RDTextureFormat.new()
+	format.width = int(sqrt(float(heights.size())))
+	format.height = format.width
+	format.format = RenderingDevice.DATA_FORMAT_R32_SFLOAT
+	format.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
+	return _rd.texture_create(format, RDTextureView.new(), [heights.to_byte_array()])
+
+
 func _uniform(binding: int, rid: RID, image: bool = false) -> RDUniform:
 	var uniform := RDUniform.new()
 	uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE if image else RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 	uniform.binding = binding
 	uniform.add_id(rid)
+	return uniform
+
+
+static func _linear_clamp_state() -> RDSamplerState:
+	var state := RDSamplerState.new()
+	state.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	state.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	state.repeat_u = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
+	state.repeat_v = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
+	return state
+
+
+func _sampler_uniform(binding: int, sampler: RID, texture: RID) -> RDUniform:
+	var uniform := RDUniform.new()
+	uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
+	uniform.binding = binding
+	uniform.add_id(sampler)
+	uniform.add_id(texture)
 	return uniform

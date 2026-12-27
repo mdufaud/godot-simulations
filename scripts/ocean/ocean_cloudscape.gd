@@ -1,11 +1,13 @@
 class_name OceanCloudscape extends Node3D
 
 const CLOUD_SEED := 73021
-const CLOUD_FAR := 8000.0
+const CLOUD_FAR := 45000.0
 const CLOUD_LAYER := 1 << 18
-const CLOUD_BASE := 220.0
-const CLOUD_TOP := 680.0
+const CLOUD_BASE := 600.0
+const CLOUD_TOP := 1700.0
 const CLOUD_SHADOW_EXTENT := 256.0
+## Largest march buffer: the cost per pixel is what a crowded sky pays.
+const MAX_BUFFER_PIXELS := 320000.0
 ## Overcast palette the look colors are pushed towards as the storm mood rises.
 const STORM_TOP_COLOR := Color(0.52, 0.55, 0.54)
 const STORM_BASE_COLOR := Color(0.12, 0.15, 0.14)
@@ -15,11 +17,14 @@ var camera: Camera3D
 var sun: DirectionalLight3D
 var wind_velocity := Vector2(7.0, 2.5)
 var shadow_receivers: Array[ShaderMaterial] = []
+var march_steps := 128
+var buffer_scale := 0.35
 
 var _cloud_viewport: SubViewport
 var _cloud_camera: Camera3D
 var _cloud_mesh: MeshInstance3D
-var _noise_texture: NoiseTexture3D
+var _worley_texture: NoiseTexture3D
+var _weather_texture: NoiseTexture2D
 var _data_material := ShaderMaterial.new()
 var _composite_material := ShaderMaterial.new()
 var _composite: MeshInstance3D
@@ -45,6 +50,7 @@ func build() -> void:
 	_data_material.set_shader_parameter("cloud_base", CLOUD_BASE)
 	_data_material.set_shader_parameter("cloud_top", CLOUD_TOP)
 	_data_material.set_shader_parameter("cloud_far", CLOUD_FAR)
+	set_march_steps(march_steps)
 	_build_noise()
 	_build_cloud_viewport()
 	_build_composite()
@@ -91,10 +97,10 @@ func apply_look(look: OceanLookPreset, mood: float) -> void:
 	_data_material.set_shader_parameter("sun_direction", sun.global_transform.basis.z.normalized())
 	_data_material.set_shader_parameter("coverage", _coverage)
 	_data_material.set_shader_parameter("density", _density)
-	_composite_material.set_shader_parameter("density", _density)
 	_composite_material.set_shader_parameter("storm_mood", mood)
 	if _shadow_material != null:
-		_shadow_material.set_shader_parameter("noise_tex", _noise_texture)
+		_shadow_material.set_shader_parameter("worley_tex", _worley_texture)
+		_shadow_material.set_shader_parameter("weather_tex", _weather_texture)
 		_shadow_material.set_shader_parameter("cloud_base", CLOUD_BASE)
 		_shadow_material.set_shader_parameter("cloud_top", CLOUD_TOP)
 		_shadow_material.set_shader_parameter("coverage", _coverage)
@@ -102,6 +108,17 @@ func apply_look(look: OceanLookPreset, mood: float) -> void:
 		_shadow_material.set_shader_parameter("storm_mood", mood)
 		_shadow_material.set_shader_parameter("sun_direction", sun.global_basis.z.normalized())
 		_sync_shadow_state()
+
+
+func set_march_steps(steps: int) -> void:
+	march_steps = steps
+	_data_material.set_shader_parameter("march_steps",
+		mini(steps, 96) if OS.has_feature("mobile") else steps)
+
+
+func set_buffer_scale(scale: float) -> void:
+	buffer_scale = scale
+	_resize_viewports()
 
 
 func set_lightning(position: Vector3, energy: float) -> void:
@@ -191,26 +208,38 @@ func get_gpu_time() -> float:
 		_cloud_viewport.get_viewport_rid())
 
 
-static func noise_signature() -> Dictionary:
-	return {"seed": CLOUD_SEED, "width": 96, "height": 96, "depth": 48}
-
-
 func _build_noise() -> void:
-	var noise := FastNoiseLite.new()
-	noise.seed = CLOUD_SEED
-	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	noise.frequency = 0.035
-	noise.fractal_type = FastNoiseLite.FRACTAL_FBM
-	noise.fractal_octaves = 4
-	noise.fractal_gain = 0.52
-	noise.fractal_lacunarity = 2.05
-	_noise_texture = NoiseTexture3D.new()
-	_noise_texture.seamless = true
-	_noise_texture.width = 96
-	_noise_texture.height = 96
-	_noise_texture.depth = 48
-	_noise_texture.noise = noise
-	_data_material.set_shader_parameter("noise_tex", _noise_texture)
+	var cells := FastNoiseLite.new()
+	cells.seed = CLOUD_SEED + 1
+	cells.noise_type = FastNoiseLite.TYPE_CELLULAR
+	cells.cellular_return_type = FastNoiseLite.RETURN_DISTANCE
+	cells.frequency = 0.095
+	cells.fractal_type = FastNoiseLite.FRACTAL_FBM
+	cells.fractal_octaves = 3
+	cells.fractal_gain = 0.55
+	_worley_texture = NoiseTexture3D.new()
+	_worley_texture.seamless = true
+	# Distance to the nearest point, inverted: round billows.
+	_worley_texture.invert = true
+	_worley_texture.width = 64
+	_worley_texture.height = 64
+	_worley_texture.depth = 64
+	_worley_texture.noise = cells
+	_data_material.set_shader_parameter("worley_tex", _worley_texture)
+
+	var weather := FastNoiseLite.new()
+	weather.seed = CLOUD_SEED + 2
+	weather.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	weather.frequency = 0.022
+	weather.fractal_type = FastNoiseLite.FRACTAL_FBM
+	weather.fractal_octaves = 2
+	weather.fractal_gain = 0.4
+	_weather_texture = NoiseTexture2D.new()
+	_weather_texture.seamless = true
+	_weather_texture.width = 256
+	_weather_texture.height = 256
+	_weather_texture.noise = weather
+	_data_material.set_shader_parameter("weather_tex", _weather_texture)
 
 
 func _build_cloud_viewport() -> void:
@@ -255,10 +284,8 @@ func _build_cloud_viewport() -> void:
 
 func _build_composite() -> void:
 	_composite_material.set_shader_parameter("cloud_texture", _cloud_viewport.get_texture())
-	_composite_material.set_shader_parameter("cloud_far", CLOUD_FAR)
 	_composite_material.set_shader_parameter("cloud_base", CLOUD_BASE)
 	_composite_material.set_shader_parameter("cloud_top", CLOUD_TOP)
-	_composite_material.set_shader_parameter("density", _density)
 	_composite_material.render_priority = -1
 	var quad := QuadMesh.new()
 	quad.size = Vector2(2.0, 2.0)
@@ -275,15 +302,17 @@ func _build_composite() -> void:
 func _resize_viewports() -> void:
 	if _cloud_viewport == null:
 		return
-	_viewport_scale = 0.375 if OS.has_feature("mobile") else 0.5
-	var main_size := get_viewport().get_visible_rect().size
+	_viewport_scale = minf(buffer_scale, 0.3) if OS.has_feature("mobile") else buffer_scale
+	# Rendered pixels, not the stretched canvas size.
+	var main_size := Vector2(get_viewport().get_texture().get_size())
+	_viewport_scale = minf(_viewport_scale,
+		sqrt(MAX_BUFFER_PIXELS / maxf(main_size.x * main_size.y, 1.0)))
 	var target := Vector2i(maxi(2, roundi(main_size.x * _viewport_scale)),
 		maxi(2, roundi(main_size.y * _viewport_scale)))
 	if target == _viewport_size:
 		return
 	_viewport_size = target
 	_cloud_viewport.size = target
-	_data_material.set_shader_parameter("march_steps", 32 if OS.has_feature("mobile") else 64)
 	_data_material.set_shader_parameter("viewport_size", Vector2(target))
 
 

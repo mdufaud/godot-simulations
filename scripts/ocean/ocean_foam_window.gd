@@ -38,9 +38,15 @@ func build(surface_material: ShaderMaterial, main_camera: Camera3D, static_root:
 	_clone_static_meshes(static_root)
 	_build_capture()
 	_build_feedback()
-	_surface_material.set_shader_parameter("interaction_foam", _black_texture)
-	_surface_material.set_shader_parameter("interaction_size", WORLD_SIZE)
 	set_enabled(false)
+
+
+func contact_mask_rid() -> RID:
+	return _capture_viewport.get_texture().get_rid()
+
+
+func contact_window() -> Vector4:
+	return Vector4(_center.x, _center.y, WORLD_SIZE, 1.0 if _enabled and _ocean_bound else 0.0)
 
 
 func set_enabled(on: bool) -> void:
@@ -50,8 +56,6 @@ func set_enabled(on: bool) -> void:
 	_refresh_capture_state()
 	for viewport in _feedback_viewports:
 		viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
-	if not on and _surface_material != null:
-		_surface_material.set_shader_parameter("interaction_foam", _black_texture)
 
 
 func bind_ocean(displacements: Texture2DArrayRD, tile_lengths: PackedFloat32Array) -> void:
@@ -123,10 +127,6 @@ func update(delta: float, world_position: Vector3) -> void:
 	material.set_shader_parameter("scroll_uv",
 		(_center - _history_center) / WORLD_SIZE if _history_ready else Vector2.ZERO)
 	material.set_shader_parameter("delta", delta)
-	_feedback_viewports[current].render_target_update_mode = SubViewport.UPDATE_ONCE
-	_surface_material.set_shader_parameter("interaction_foam",
-		_feedback_viewports[current].get_texture())
-	_surface_material.set_shader_parameter("interaction_center", _center)
 	_history_center = _center
 	_history_ready = true
 	_frame += 1
@@ -221,8 +221,8 @@ func _update_dynamic_proxies() -> void:
 func _sync_proxy_surface_state() -> void:
 	for parameter in ["map_scales", "num_cascades", "cascade_wavelengths",
 			"clipmap_cell", "clipmap_half_extent", "clipmap_ring_levels",
-			"geometry_cascade", "local_waves_enabled", "coast_field", "wake_field",
-			"local_centers", "local_domains"]:
+			"geometry_cascade", "local_waves_enabled", "wake_field",
+			"wake_center", "wake_domain"]:
 		_proxy_material.set_shader_parameter(parameter,
 			_surface_material.get_shader_parameter(parameter))
 	_proxy_material.set_shader_parameter("main_camera_position", _main_camera.global_position)

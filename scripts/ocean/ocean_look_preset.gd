@@ -33,11 +33,11 @@ class_name OceanLookPreset extends Resource
 @export var deep_color := Color(0.015, 0.12, 0.22)
 @export var shallow_color := Color(0.025, 0.52, 0.52)
 @export var foam_color := Color(0.88, 0.88, 0.76)
-@export_range(0.02, 0.8, 0.01) var roughness := 0.11
+## Scales the clear-water absorption.
+@export_range(0.2, 6.0, 0.05) var water_turbidity := 1.0
 @export_range(0.0, 3.0, 0.01) var sss_strength := 1.35
-@export_range(0.002, 0.06, 0.001) var sun_path_width := 0.018
-@export_range(0.0, 3.0, 0.01) var sun_glitter_strength := 0.72
-@export_range(0.0, 2.0, 0.01) var sky_reflection_strength := 0.7
+@export_range(0.0, 3.0, 0.01) var sun_glitter_strength := 1.0
+@export_range(0.0, 2.0, 0.01) var sky_reflection_strength := 1.0
 @export_range(0.0, 2.0, 0.01) var micro_normal_strength := 0.13
 @export var micro_normal_scales := Vector2(0.085, 0.23)
 @export_range(5.0, 500.0, 1.0) var micro_normal_fade_start := 70.0

@@ -11,21 +11,21 @@ const GRID := 128
 const HOLE := 64
 
 
-static func build(cell0: float, ring_levels: int, skirt_radius: float) -> ArrayMesh:
+static func build(cell0: float, ring_levels: int, skirt_radius: float, grid := GRID) -> ArrayMesh:
 	var verts := PackedVector3Array()
 	var indices := PackedInt32Array()
 
 	for l in ring_levels + 1:
 		var cell := cell0 * pow(2.0, l)
 		var base := verts.size()
-		var side := GRID + 1
+		var side := grid + 1
 		for gz in side:
 			for gx in side:
-				verts.append(Vector3((gx - GRID / 2.0) * cell, 0.0, (gz - GRID / 2.0) * cell))
-		var hole_lo := (GRID - HOLE) / 2
-		var hole_hi := hole_lo + HOLE
-		for cz in GRID:
-			for cx in GRID:
+				verts.append(Vector3((gx - grid / 2.0) * cell, 0.0, (gz - grid / 2.0) * cell))
+		var hole_lo := (grid - grid / 2) / 2
+		var hole_hi := hole_lo + grid / 2
+		for cz in grid:
+			for cx in grid:
 				if l > 0 and cx >= hole_lo and cx < hole_hi and cz >= hole_lo and cz < hole_hi:
 					continue
 				var v00 := base + cz * side + cx
@@ -34,7 +34,7 @@ static func build(cell0: float, ring_levels: int, skirt_radius: float) -> ArrayM
 				var v11 := v01 + 1
 				indices.append_array(PackedInt32Array([v00, v10, v11, v00, v11, v01]))
 
-	_add_skirt(verts, indices, cell0 * pow(2.0, ring_levels) * (GRID / 2.0), skirt_radius)
+	_add_skirt(verts, indices, cell0 * pow(2.0, ring_levels) * (grid / 2.0), skirt_radius, grid)
 
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
@@ -46,18 +46,18 @@ static func build(cell0: float, ring_levels: int, skirt_radius: float) -> ArrayM
 
 
 static func _add_skirt(
-	verts: PackedVector3Array, indices: PackedInt32Array, h: float, radius: float
+	verts: PackedVector3Array, indices: PackedInt32Array, h: float, radius: float, grid: int
 ) -> void:
 	var s := radius / h
-	var step := h * 2.0 / GRID
+	var step := h * 2.0 / grid
 	var loop_pts := PackedVector3Array()
-	for i in GRID:
+	for i in grid:
 		loop_pts.append(Vector3(-h + i * step, 0, -h))
-	for i in GRID:
+	for i in grid:
 		loop_pts.append(Vector3(h, 0, -h + i * step))
-	for i in GRID:
+	for i in grid:
 		loop_pts.append(Vector3(h - i * step, 0, h))
-	for i in GRID:
+	for i in grid:
 		loop_pts.append(Vector3(-h, 0, h - i * step))
 	for i in loop_pts.size():
 		var a := loop_pts[i]

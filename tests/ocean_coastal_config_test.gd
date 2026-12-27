@@ -34,29 +34,10 @@ func _initialize() -> void:
 	config.sponge_width_m = config.domain_m
 	_check(not config.validate().is_empty(), "sponge larger than the active domain was accepted")
 	config = _valid_config()
-	config.breaker_max_radius_m = NAN
-	_check(not config.validate().is_empty(), "non-finite visual breaker radius was accepted")
+	config.max_backlog_s = config.macro_step_s * 0.5
+	_check(not config.validate().is_empty(), "a backlog shorter than a macro step was accepted")
 	config = _valid_config()
-	config.contact_retention_s = 0.0
-	_check(not config.validate().is_empty(), "zero rock contact retention was accepted")
-	config = _valid_config()
-	config.visual_blend_width_m = 0.0
-	_check(not config.validate().is_empty(), "zero visual blend width was accepted")
-	config.visual_blend_width_m = config.domain_m
-	_check(not config.validate().is_empty(), "visual blend wider than half the domain was accepted")
-	config = _valid_config()
-	config.visual_foam_texture_sizes_px[1] = 500
-	_check(not config.validate().is_empty(), "non-power-of-two foam texture size was accepted")
-	config = _valid_config()
-	_check(config.foam_texture_size_px(1, 1024) == 1024, "physical coast changed the offshore foam budget")
 	_check(config.resolution_cells(1) == 256, "physical coast changed its resolution")
-	config.visual_breakers_enabled = true
-	_check(config.foam_texture_size_px(1, 1024) == 512, "visual Medium foam budget was not applied")
-	_check(config.resolution_cells(1) == 160, "visual Medium coast budget was not applied")
-	config.visual_surface_depth_blend_m = Vector2(8.0, 2.0)
-	_check(not config.validate().is_empty(), "reversed surface depth blend was accepted")
-	config.visual_surface_depth_blend_m = Vector2(NAN, 8.0)
-	_check(not config.validate().is_empty(), "non-finite surface depth blend was accepted")
 	_finish("ocean_coastal_config")
 
 

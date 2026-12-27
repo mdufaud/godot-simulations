@@ -16,10 +16,9 @@ uniform int num_cascades = CASCADES;
 uniform int geometry_cascade = -1;
 uniform float intersection_width = 1.0;
 uniform bool local_waves_enabled = false;
-uniform sampler2D coast_field : filter_linear, repeat_disable;
 uniform sampler2D wake_field : filter_linear, repeat_disable;
-uniform vec4 local_centers = vec4(90.0, 35.0, 0.0, 0.0);
-uniform vec2 local_domains = vec2(256.0, 64.0);
+uniform vec2 wake_center = vec2(0.0);
+uniform float wake_domain = 64.0;
 
 varying vec3 world_position;
 
@@ -107,9 +106,7 @@ void fragment() {
 	}
 	float water_height = displacement.y;
 	if (local_waves_enabled) {
-		water_height += ocean_local_sample(coast_field, local_centers.xy,
-			local_domains.x, target).x + ocean_local_sample(wake_field,
-			local_centers.zw, local_domains.y, target).x;
+		water_height += ocean_local_sample(wake_field, wake_center, wake_domain, target).x;
 	}
 	// Only geometry piercing the surface makes contact foam: a rock top that
 	// sits under the water has no waterline and must not paint a foam disc.

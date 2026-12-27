@@ -1,0 +1,12 @@
+[gd_resource type="Resource" script_class="OceanSceneConfig" format=3]
+
+[ext_resource type="Script" path="res://scripts/demos/ocean/ocean_scene_config.gd" id="1"]
+[ext_resource type="Resource" path="res://resources/ocean/presets/breeze.tres" id="2"]
+[ext_resource type="Resource" path="res://resources/ocean/looks/golden_hour.tres" id="3"]
+
+[resource]
+script = ExtResource("1")
+display_name = "Open Ocean"
+coast = 0
+sea_preset = ExtResource("2")
+look = ExtResource("3")
