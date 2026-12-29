@@ -231,8 +231,6 @@ func _solver_particle_capacity() -> int:
 func _ensure_texture_capacity(count: int) -> void:
 	while count > config.texture_width * config.texture_width:
 		config.texture_width *= 2
-		push_warning("Fluid: raised position texture to %dpx for %d particles" % [
-			config.texture_width, count])
 
 
 # The pool is allocated with the solver, so toggling only gates the foam stages

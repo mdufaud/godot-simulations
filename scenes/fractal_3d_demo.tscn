@@ -40,8 +40,8 @@ background_mode = 0
 background_color = Color(0.02, 0.01, 0.08, 1.0)
 tonemap_mode = 3
 glow_enabled = true
-glow_intensity = 0.8
-glow_bloom = 0.3
+glow_intensity = 0.45
+glow_bloom = 0.05
 glow_hdr_threshold = 0.9
 
 [node name="Fractal3DDemo" type="Node3D"]

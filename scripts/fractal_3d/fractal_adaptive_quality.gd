@@ -1,6 +1,7 @@
 class_name FractalAdaptiveQuality extends RefCounted
-## Holds the 3D fractal raymarch to a GPU time: gives up render scale, then march
-## steps, then iterations, and takes them back in the same order. What a scene
+## Holds the 3D fractal raymarch to a GPU time: gives up rays per frame (their share
+## per side of the view, which FractalAccumulator spreads back to full resolution),
+## then march steps, then iterations, and takes them back in the same order. What a scene
 ## settled on is remembered for the next visit.
 ##
 ## The host calls [method select] on a scene change and [method tick] once per
@@ -11,15 +12,16 @@ class_name FractalAdaptiveQuality extends RefCounted
 const PROFILE_NAMES := ["Quality · 60 FPS", "Balanced · 90 FPS", "Performance · 120 FPS"]
 ## Arrays are indexed by Fractal3DPreset.Type.
 const PROFILES := [
-	{"target_fps": 60.0, "start_scales": [1.0, 1.0, 0.55, 1.0, 0.85], "scale_floors": [0.6, 0.65, 0.45, 0.5, 0.5], "step_floors": [200, 140, 480, 200, 200], "iteration_floors": [10, 6, 20, 8, 24], "ao_samples": 5, "pixel_tolerance": 0.08},
-	{"target_fps": 90.0, "start_scales": [1.0, 1.0, 0.5, 1.0, 0.7], "scale_floors": [0.5, 0.55, 0.4, 0.45, 0.45], "step_floors": [160, 120, 420, 160, 160], "iteration_floors": [9, 5, 18, 7, 22], "ao_samples": 3, "pixel_tolerance": 0.18},
-	{"target_fps": 120.0, "start_scales": [0.9, 1.0, 0.45, 1.0, 0.6], "scale_floors": [0.45, 0.45, 0.4, 0.4, 0.4], "step_floors": [120, 100, 380, 120, 120], "iteration_floors": [8, 5, 16, 6, 20], "ao_samples": 2, "pixel_tolerance": 0.22},
+	{"target_fps": 60.0, "start_scales": [1.0, 1.0, 0.45, 1.0, 0.85], "scale_floors": [0.25, 0.25, 0.2, 0.25, 0.25], "step_floors": [200, 140, 480, 200, 200], "iteration_floors": [10, 6, 20, 8, 24], "ao_samples": 5, "pixel_tolerance": 0.08},
+	{"target_fps": 90.0, "start_scales": [1.0, 1.0, 0.4, 1.0, 0.7], "scale_floors": [0.25, 0.25, 0.2, 0.25, 0.25], "step_floors": [160, 120, 420, 160, 160], "iteration_floors": [9, 5, 18, 7, 22], "ao_samples": 3, "pixel_tolerance": 0.18},
+	{"target_fps": 120.0, "start_scales": [0.9, 1.0, 0.35, 1.0, 0.6], "scale_floors": [0.25, 0.25, 0.2, 0.25, 0.25], "step_floors": [120, 100, 380, 120, 120], "iteration_floors": [8, 5, 16, 6, 20], "ao_samples": 2, "pixel_tolerance": 0.22},
 ]
 const WARMUP_FRAMES := 120
 const INTERVAL_S := 0.25
 const RECOVERY_DELAY_S := 1.5
-## Share of the target under which quality is raised. One scale step costs up to
+## Shares of the target over which quality is lowered and under which it is raised. One scale step costs up to
 ## 27 % more GPU time (0.40 to 0.45 squared): nearer the target it is undone at once.
+const LIMIT := 0.95
 const HEADROOM := 0.75
 const SCALE_STEP := 0.05
 
@@ -85,7 +87,7 @@ func pixel_tolerance() -> float:
 
 
 ## Feeds one frame of GPU time. Returns true when what runs has changed.
-func tick(delta: float, time_ms: float, moving: bool) -> bool:
+func tick(delta: float, time_ms: float) -> bool:
 	if _warmup > 0:
 		_warmup -= 1
 		return false
@@ -98,7 +100,7 @@ func tick(delta: float, time_ms: float, moving: bool) -> bool:
 	if not enabled:
 		return false
 	var target_ms := 1000.0 / float(PROFILES[profile]["target_fps"])
-	if gpu_time_ms > target_ms * (1.0 if moving else 1.1):
+	if gpu_time_ms > target_ms * LIMIT:
 		_headroom_time = 0.0
 		return _lower()
 	if gpu_time_ms >= target_ms * HEADROOM:
@@ -112,7 +114,7 @@ func tick(delta: float, time_ms: float, moving: bool) -> bool:
 
 
 func label() -> String:
-	return "Effective: %d%% · %d steps · %d iter · GPU %.1f ms" % [
+	return "Rays: %d%% per side · %d steps · %d iter · GPU %.1f ms" % [
 		roundi(scale * 100.0), steps, iterations, gpu_time_ms]
 
 

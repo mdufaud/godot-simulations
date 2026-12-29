@@ -6,10 +6,11 @@ extends Node3D
 
 enum Antialiasing { OFF, STILL, ALWAYS }
 
-## Frames averaged on a still view, fewer while the palette scrolls: the average
-## spans this much scrolling at most, in color_speed seconds.
-const STILL_FRAMES := 64
-const STILL_SCROLL := 0.1
+## Longest average of a still view, in frames, cut shorter while the palette scrolls:
+## the average spans this much scrolling at most, in color_speed seconds. The colours
+## then run some hundredths of a cycle late, all together.
+const STILL_FRAMES := 1024
+const STILL_SCROLL := 0.4
 const PACKING_SWING := 0.3
 const LABEL_FRAMES := 15
 
@@ -82,28 +83,28 @@ func _process(delta: float) -> void:
 	_reference.update(eye[0], eye[1], eye[2], params)
 	_renderer.push_reference(_reference,
 		config.orbit_precision * maxf(1.0, maxf(absf(eye[0]), maxf(absf(eye[1]), absf(eye[2])))))
-	_renderer.follow_view_scale(maxf(camera.flight_distance(), config.min_flight_distance_m), delta)
+	_renderer.follow_view_scale(camera.flight_distance(), delta)
 	_menu.show_speed(camera.move_speed)
 	if _animate_packing and params["fractal_type"] == Fractal3DPreset.Type.APOLLONIAN:
 		_packing_time += delta
 		var value := clampf(_packing_center + sin(_packing_time * 0.55) * PACKING_SWING, 1.0, 2.5)
 		_menu.show_param("apollonian_scale", value)
 		set_param("apollonian_scale", value)
-	_accumulate(delta)
 	# The frame time never drops under the display refresh, so it hides the headroom.
 	var time_ms := RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
-	if quality.tick(delta, time_ms if time_ms > 0.0 else delta * 1000.0, camera.motion_intensity > 0.05):
+	if quality.tick(delta, time_ms if time_ms > 0.0 else delta * 1000.0):
 		_push_quality()
+	# After the quality: the frame's rays and their accumulation have to use the same share.
+	_accumulate(delta)
 	if Engine.get_process_frames() % LABEL_FRAMES == 0:
 		_menu.show_quality(quality.label())
 
 
 func _accumulate(delta: float) -> void:
-	var look := hash([camera.fov, params, antialiasing, quality.scale, quality.steps,
-		quality.iterations, quality.profile, quality.enabled, get_viewport().get_visible_rect().size])
+	var look := hash([camera.fov, params, antialiasing, quality.profile, quality.enabled, get_window().size])
 	var scroll := maxf(float(params["color_speed"]) * delta, 1e-6)
 	var window := clampi(int(STILL_SCROLL / scroll), 1, STILL_FRAMES)
-	_renderer.accumulate(camera.precise_position, camera.global_basis, camera.fov, look,
+	_renderer.accumulate(camera.precise_position, camera.global_basis, camera.fov, quality.scale, look,
 		1 if antialiasing == Antialiasing.OFF else window, antialiasing == Antialiasing.ALWAYS)
 
 
@@ -241,7 +242,7 @@ func _push() -> void:
 
 
 func _push_quality() -> void:
-	_renderer.push_quality(get_viewport(), _viewport, quality, camera.fov)
+	_renderer.push_quality(get_window().size.y, _viewport, quality, camera.fov)
 
 
 func _push_post() -> void:

@@ -15,7 +15,9 @@ const vec2 DRAWN_FOAM_OPEN = vec2(0.6, 0.9);
 #define DRAWN_S_MIN -20.0
 #define DRAWN_S_SPAN 30.0
 // Texels of the profile where the tip of the folding lip lies, ages 0.48 to 0.72.
-const vec4 DRAWN_TIPS = vec4(360.0, 361.0, 362.0, 367.0) / 511.0 * DRAWN_S_SPAN + DRAWN_S_MIN;
+const float DRAWN_TIPS[4] = float[4](
+	360.0 / 511.0 * DRAWN_S_SPAN + DRAWN_S_MIN, 361.0 / 511.0 * DRAWN_S_SPAN + DRAWN_S_MIN,
+	362.0 / 511.0 * DRAWN_S_SPAN + DRAWN_S_MIN, 367.0 / 511.0 * DRAWN_S_SPAN + DRAWN_S_MIN);
 
 float drawn_hash(vec2 p) {
 	vec3 q = fract(vec3(p.xyx) * 0.1031);

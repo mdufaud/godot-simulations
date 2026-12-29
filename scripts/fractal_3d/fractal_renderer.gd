@@ -33,13 +33,13 @@ func stop() -> void:
 	_accumulator = null
 
 
-## One more frame of the anti-aliasing average: see [method FractalAccumulator.advance].
-func accumulate(eye: PackedFloat64Array, basis: Basis, fov: float, look: int, window: int,
-		follow: bool) -> void:
+## One more frame of the average that builds the view: see [method FractalAccumulator.advance].
+func accumulate(eye: PackedFloat64Array, basis: Basis, fov: float, ray_share: float, look: int,
+		window: int, follow: bool) -> void:
 	if material == null or _accumulator == null:
 		return
 	material.set_shader_parameter("pixel_jitter", _accumulator.advance(eye, basis,
-		tan(deg_to_rad(fov) * 0.5), look, window, follow))
+		tan(deg_to_rad(fov) * 0.5), ray_share, look, window, follow))
 
 
 func push_params(params: Dictionary) -> void:
@@ -62,7 +62,9 @@ func push_reference(reference: FractalReference, lod_floor: float) -> void:
 	material.set_shader_parameter("lod_floor", lod_floor)
 
 
-func push_quality(viewport: Viewport, viewport_guard: ViewportGuard, quality: FractalAdaptiveQuality,
+## [param height_px] is the height of the drawn buffer in real pixels: the visible rect stays at
+## the project size when the window stretches the canvas.
+func push_quality(height_px: int, viewport_guard: ViewportGuard, quality: FractalAdaptiveQuality,
 		fov: float) -> void:
 	if material == null:
 		return
@@ -70,16 +72,19 @@ func push_quality(viewport: Viewport, viewport_guard: ViewportGuard, quality: Fr
 	material.set_shader_parameter("max_steps", quality.steps)
 	material.set_shader_parameter("ao_samples", quality.ao_samples())
 	material.set_shader_parameter("pixel_tolerance", quality.pixel_tolerance())
-	viewport_guard.set_render_scale(Viewport.SCALING_3D_MODE_FSR, quality.scale)
-	var internal_height := maxf(viewport.get_visible_rect().size.y * quality.scale, 1.0)
+	# Without the accumulator nothing spreads fewer rays over the view: the viewport scales instead.
+	var viewport_scale := 1.0 if _accumulator != null else quality.scale
+	viewport_guard.set_render_scale(Viewport.SCALING_3D_MODE_FSR, viewport_scale)
+	material.set_shader_parameter("ray_share", quality.scale / viewport_scale)
+	var internal_height := maxf(height_px * viewport_scale, 1.0)
 	var pixel_angle := 2.0 * tan(deg_to_rad(fov) * 0.5) / internal_height
 	material.set_shader_parameter("pixel_angle", pixel_angle)
 
 
 ## Fog reach and colours of a close view follow [param free_distance], the free
-## distance in view (world units).
+## distance in view (world units); they stay put while it is unknown (not positive).
 func follow_view_scale(free_distance: float, delta: float) -> void:
-	if material == null:
+	if material == null or free_distance <= 0.0:
 		return
 	_view_scale = free_distance if _view_scale <= 0.0 \
 		else exp(lerpf(log(free_distance), log(_view_scale), exp(-delta / VIEW_SCALE_SMOOTH_S)))

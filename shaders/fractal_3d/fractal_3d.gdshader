@@ -34,6 +34,10 @@ uniform float pixel_angle = 0.0026;
 uniform float pixel_tolerance = 0.08;
 // Offset of the rays inside their pixel, in pixels: see FractalAccumulator.
 uniform vec2 pixel_jitter = vec2(0.0);
+// Rays per pixel and per side: under 1 the view is drawn in the top left corner of the
+// buffer, and FractalAccumulator spreads it back. pixel_angle stays that of the full view, so
+// the shapes do not depend on it.
+uniform float ray_share : hint_range(0.1, 1.0) = 1.0;
 uniform float depth_log_min = -44.0;
 uniform float depth_log_range = 52.0;
 uniform int ao_samples : hint_range(0, 5) = 5;
@@ -85,8 +89,6 @@ const float AMAZING_MIN_RADIUS = 0.31622776601683794;
 const float AMAZING_MAX_RADIUS = 0.9740037464252967;
 const float AMAZING_MIN_SCALE = 1.08;
 const float AMAZING_MAX_SCALE = 1.25;
-const float MBOX_AO_REACH = 0.25;
-const float MBOX_AO_GAIN = 4.0;
 const float MBOX_TRAP_NEAR = 1.0;
 const float MBOX_TRAP_SPAN = 3.5;
 // Radius over which an orbit on its way out stops weighing on the colour of a close view, and
@@ -100,8 +102,6 @@ const float AMAZING_TRAP_NEAR = 1.0;
 const float AMAZING_TRAP_SPAN = 5.0;
 const float AMAZING_DEPTH_WEIGHT = 0.1;
 const float AMAZING_PALETTE_CYCLES = 1.0;
-const float AMAZING_AO_REACH = 0.6;
-const float AMAZING_AO_GAIN = 10.0;
 const float AMAZING_SPEC = 0.15;
 const float AMAZING_RIM = 0.2;
 // dr * lod at which the Mandelbox kernel stops: the skin is off by the bailout radius over dr,
@@ -119,6 +119,10 @@ const float ABSOLUTE_LOD = 5e-5;
 // Share of the distance estimate marched per step, per fractal type: the largest that
 // loses no piece. Kleinian spheres get holes from 1.0, the Mandelbox from 1.5.
 const float MARCH_STEP[5] = {1.5, 0.75, 0.75, 1.0, 1.5};
+// Largest stride in multiples of that step: auto-relaxed sphere tracing (Balint and Valasek
+// 2018, after Keinert et al. 2014). Only the Kleinian crawls enough along its surfaces to gain.
+const float MARCH_RELAX[5] = {1.0, 1.0, 2.0, 1.0, 1.0};
+const float SLOPE_MEMORY = 0.4;
 // Bisections from the last point outside the set to the one that hit it.
 const int MBOX_REFINE_STEPS = 10;
 // Amazing Surface bisects up to this many times, stopping once the bracket is under this share of the hit tolerance.
@@ -139,8 +143,20 @@ const float FOG_DENSITY = 0.03;
 const float FOG_SCALE = 0.3;
 // Optical depth at which the fog hides everything: rays stop there.
 const float FOG_OPAQUE = 7.0;
-// Ray length past which ambient occlusion probes keep their full 1 cm reach.
-const float AO_FULL_RANGE_T = 1.0;
+// True distance over the estimate, per fractal type: how much shorter than the free length the
+// estimators read. Shadows and occlusion compare the two.
+const float ESTIMATE_GAIN[5] = {4.0, 1.0, 2.0, 1.0, 1.0};
+const float AMBIENT = 0.3;
+const float SKY_AMBIENT = 0.08;
+const float SUN = 0.95;
+// Shadows and occlusion reach a share of the ray length: from inside these closed spaces a
+// longer reach puts everything in the dark.
+const float SHADOW_REACH = 0.6;
+const float SHADOW_HARDNESS = 12.0;
+const int SHADOW_STEPS = 24;
+const float AO_NEAREST = 0.01;
+const float AO_FARTHEST = 0.16;
+const float AO_DARKEST = 0.25;
 
 // Share of an iteration in the colour of a close view: a bell over the iterations whose
 // features span some 10 to 200 pixels, so the colours change gradually along a dive.
@@ -149,8 +165,15 @@ float scale_weight(float magnification, float lod) {
 	return exp(-octaves * octaves);
 }
 
+vec2 drawn_share(vec2 size) {
+	return ceil(size * ray_share) / size;
+}
+
 void vertex() {
 	world_pos = VERTEX;
+	vec4 clip = PROJECTION_MATRIX * VIEW_MATRIX * vec4(VERTEX, 1.0);
+	clip.xy = (clip.xy + clip.w) * drawn_share(VIEWPORT_SIZE) - clip.w;
+	POSITION = clip;
 }
 
 
@@ -548,28 +571,40 @@ vec3 calc_normal(vec3 p, float t, int exact) {
 		k.xxx * scene_signed(p + k.xxx * e, lod, exact));
 }
 
-float calc_ao(vec3 p, vec3 n, float t) {
-	float ao = 0.0;
-	float w = 1.0;
-	// Probe reach follows the view distance once closer than AO_FULL_RANGE_T.
-	float reach = min(1.0, t / AO_FULL_RANGE_T);
-	if (fractal_type >= 3) reach = t * (fractal_type == 4 ? AMAZING_AO_REACH : MBOX_AO_REACH);
-	float dist = 0.01 * reach;
+// Free share of a few lengths along the normal. offset in 0..1 slides the lengths between
+// their neighbours: averaged over the frames of FractalAccumulator, their bands disappear.
+float calc_ao(vec3 p, vec3 n, float t, float offset) {
 	float lod = pixel_lod(t);
+	float count = float(max(ao_samples, 1));
+	float open = 0.0;
 	for (int i = 0; i < 5; i++) {
 		if (i >= ao_samples) break;
-		// Never under zero: a detail hole closed by its level-of-detail cut ends
-		// in a cap whose probes sit deep in the coarser solid, and went black.
-		float d = max(scene_d(p + n * dist, lod), 0.0);
-		ao += w * (dist - d);
-		w *= 0.5;
-		dist *= 1.9;
+		float reach = t * AO_NEAREST * pow(AO_FARTHEST / AO_NEAREST, (float(i) + offset) / count);
+		open += clamp(ESTIMATE_GAIN[fractal_type] * scene_d(p + n * reach, lod) / reach, 0.0, 1.0);
 	}
-	return clamp(1.0 - ao * (fractal_type == 4 ? AMAZING_AO_GAIN : (fractal_type == 3 ? MBOX_AO_GAIN : 1.2)) / max(reach, 1e-30), 0.0, 1.0);
+	return ao_samples > 0 ? mix(AO_DARKEST, 1.0, open / count) : 1.0;
+}
+
+float calc_shadow(vec3 p, vec3 n, vec3 light, float t, float offset) {
+	float lod = pixel_lod(t);
+	float pixel = pixel_angle * t;
+	vec3 from = p + n * pixel * 4.0;
+	float reach = SHADOW_REACH * t;
+	float along = pixel * mix(4.0, 8.0, offset);
+	float lit = 1.0;
+	for (int i = 0; i < SHADOW_STEPS; i++) {
+		float free = max(scene_d(from + light * along, lod), 0.0);
+		lit = min(lit, SHADOW_HARDNESS * ESTIMATE_GAIN[fractal_type] * free / along);
+		if (lit < 0.01 || along > reach) break;
+		along += clamp(free * MARCH_STEP[fractal_type], along * 0.08, reach * 0.15);
+	}
+	return smoothstep(0.0, 1.0, lit);
 }
 
 void fragment() {
-	vec3 jitter = vec3(pixel_jitter * pixel_angle * -VERTEX.z, 0.0);
+	vec2 share = drawn_share(VIEWPORT_SIZE);
+	if (any(greaterThan(FRAGCOORD.xy, share * VIEWPORT_SIZE))) discard;
+	vec3 jitter = vec3(pixel_jitter / share * pixel_angle * -VERTEX.z, 0.0);
 	vec3 rd = normalize(world_pos - CAMERA_POSITION_WORLD + mat3(INV_VIEW_MATRIX) * jitter);
 
 	// Nothing is closer than the camera's own free distance: the first march
@@ -584,13 +619,31 @@ void fragment() {
 	float fog_density = FOG_DENSITY * max(1.0, FOG_SCALE / view_scale);
 	float reach = min(max_dist, FOG_OPAQUE / fog_density);
 	bool crossed = false;
+	float radius_before = 0.0;
+	float stride = 0.0;
+	float slope = -1.0;
+	bool relaxed = false;
 	for (int i = 0; i < 1200; i++) {
 		if (i >= max_steps) break;
 		d = scene_d(rd * t, pixel_lod(max(t, free_distance)));
+		float radius = d * march_step;
+		if (relaxed && stride > radius_before + radius) {
+			// The free spheres of the two ends do not touch: something may lie between.
+			t += radius_before - stride;
+			stride = radius_before;
+			slope = -1.0;
+			relaxed = false;
+			continue;
+		}
 		float eps = hit_epsilon(t);
 		if (d < eps) { hit = true; crossed = true; break; }
+		if (stride > 0.0) slope = mix(slope, clamp((radius - radius_before) / stride, -1.0, 0.99), SLOPE_MEMORY);
+		float relax = clamp(2.0 / (1.0 - slope), 1.0, MARCH_RELAX[fractal_type]);
+		relaxed = relax > 1.0;
 		t_outside = t;
-		t += max(d * march_step, eps * 0.5);
+		radius_before = radius;
+		stride = max(radius * relax, eps * 0.5);
+		t += stride;
 		if (t > reach) { escaped = true; break; }
 	}
 	// Out of steps short of max_dist: the ray is crawling along a surface
@@ -631,10 +684,15 @@ void fragment() {
 		base = mix(base, palette_color(palette, fine * cycles + shift), close_view);
 
 		vec3 ld = normalize(amazing ? vec3(0.7, 0.45, 0.5) : vec3(0.5, 0.8, 0.4));
-		float diff = amazing ? max(dot(n, ld), 0.0) * 0.7 + 0.3 : max(dot(n, ld), 0.0) * 0.7 + 0.3;
+		// Interleaved gradient noise, moved along with the ray jitter; steady without it.
+		float offset = pixel_jitter == vec2(0.0) ? 0.5 : fract(52.9829189 * fract(dot(FRAGCOORD.xy
+				+ 64.0 * pixel_jitter, vec2(0.06711056, 0.00583715))));
+		float lambert = max(dot(n, ld), 0.0);
+		float sun = lambert > 0.0 ? calc_shadow(p, n, ld, t, offset) : 0.0;
+		float diff = AMBIENT + SKY_AMBIENT * n.y + SUN * lambert * sun;
 		vec3 h = normalize(ld - rd);
-		float spec = pow(max(dot(n, h), 0.0), 32.0) * (amazing ? AMAZING_SPEC : 0.5);
-		float ao = calc_ao(p, n, t);
+		float spec = pow(max(dot(n, h), 0.0), 32.0) * (amazing ? AMAZING_SPEC : 0.5) * sun;
+		float ao = calc_ao(p, n, t, offset);
 
 		col = base * diff * ao + vec3(spec);
 		col += base * fres * (amazing ? AMAZING_RIM : 0.5);                     // iridescent rim
