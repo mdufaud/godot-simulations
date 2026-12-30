@@ -19,12 +19,12 @@ Clone with the `godot-cpp` submodule, build (which also fetches the assets, see
 ```bash
 git clone --recursive <url> physics-test
 cd physics-test
-native/build.sh
-godot project.godot
+make
+make run
 ```
 
-In an existing clone without the submodule, run
-`git submodule update --init native/godot-cpp` first.
+Run `make` again after each pull: it syncs the submodule, rebuilds what changed and
+re-imports. `make run` opens the main menu; use `make GODOT=/path/to/godot` for another binary.
 
 `native/build.sh` builds `addons/physics_native/bin/` (the first build compiles
 `godot-cpp` and takes a few minutes), runs `tools/fetch_assets.py` when the
