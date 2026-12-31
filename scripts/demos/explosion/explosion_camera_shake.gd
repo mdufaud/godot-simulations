@@ -3,6 +3,8 @@ class_name ExplosionCameraShake extends RefCounted
 const SOUND_SPEED_MPS := 343.0
 const MAX_ANGLE_DEG := 1.0
 const DECAY_S := 0.8
+## A big blast's shake dies out over this long, whatever its strength on arrival.
+const BIG_DECAY_S := 2.5
 ## Distance, in blast radii, at which a blast shakes the camera at half its close-range strength.
 const REACH_BLAST_RADII := 4.0
 ## Blast radius past which a bigger blast shakes no further: the rumble stays light at any size.
@@ -12,10 +14,14 @@ const SIZE_PER_M := 0.025
 const FREQUENCIES_HZ: Array[float] = [23.0, 31.0, 17.0]
 
 var camera: Camera3D
+## Set by the host so a big blast's shake arrives with the force-scaled front; without it the charge's own speed is used.
+var system: ExplosionSystem
 
 var _trauma := 0.0
 var _time_s := 0.0
-var _pending: Array[Vector2] = []
+## x: arrival time, y: trauma, z: trauma lost per second.
+var _pending: Array[Vector3] = []
+var _decay_per_s := 1.0 / DECAY_S
 var _phases := Vector3(0.0, 2.1, 4.3)
 var _baseline := Vector3.ZERO
 
@@ -35,7 +41,12 @@ func on_detonated(origin: Vector3, charge: ExplosionCharge, _carry_velocity: Vec
 	if camera == null:
 		return
 	var distance_m := camera.global_position.distance_to(origin)
-	_pending.append(Vector2(_time_s + onset_s(distance_m), trauma_for(charge, distance_m)))
+	var trauma := trauma_for(charge, distance_m)
+	if ExplosionFx.is_small_blast(charge):
+		_pending.append(Vector3(_time_s + onset_s(distance_m), trauma, 1.0 / DECAY_S))
+	else:
+		var speed_mps := charge.blast_speed_mps if system == null else system.blast_speed_mps(charge)
+		_pending.append(Vector3(_time_s + charge.front_arrival_s(distance_m, speed_mps), trauma, trauma / BIG_DECAY_S))
 
 
 func active() -> bool:
@@ -52,13 +63,14 @@ func update(delta: float) -> void:
 	var arrived := false
 	for i in range(_pending.size() - 1, -1, -1):
 		if _pending[i].x <= _time_s:
+			_decay_per_s = _pending[i].z if _trauma <= 0.0 else minf(_decay_per_s, _pending[i].z)
 			_trauma = minf(_trauma + _pending[i].y, 1.0)
 			_pending.remove_at(i)
 			arrived = true
 	if _trauma <= 0.0:
 		return
 	if not arrived:
-		_trauma = maxf(_trauma - delta / DECAY_S, 0.0)
+		_trauma = maxf(_trauma - delta * _decay_per_s, 0.0)
 	if _trauma <= 0.0:
 		camera.rotation = _baseline
 		return

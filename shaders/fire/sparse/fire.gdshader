@@ -470,18 +470,31 @@ void fragment() {
 				float cold_n = 0.0;
 				bool billow_on = billow_mode > 0 && billow_strength > 0.0;
 				bool cold_on = cold_detail > 0.0 && billow_rest && billow_fade_full > billow_fade_start;
-				if ((billow_on || cold_on) && s.r + s.g > visible_floor) {
+				float cold = cold_erosion_soot > 0.0 && s.g > 0.0 ? cold_weight(s.r) : 0.0;
+				if ((billow_on || cold_on || cold > 0.0) && s.r + s.g > visible_floor) {
+					vec4 rest_a = vec4(0.0);
+					vec4 rest_b = vec4(0.0);
 					if (billow_rest) {
-						vec4 rest_a;
-						vec4 rest_b;
 						sample_rest(virtual_pos, ti, current_slot, current_atlas, rest_a, rest_b);
-						cold_n = billow_signed_rest(sample_pos, rest_a.xyz * billow_anchor, rest_b.xyz * billow_anchor,
-							vec2(rest_a.w, rest_b.w), ds);
-					} else {
-						cold_n = billow_signed(sample_pos, ds);
 					}
-					if (billow_on) {
-						billow_h = clamp(abs(cold_n) * BILLOW_CREASE_GAIN, 0.0, 1.0);
+					vec3 d1 = rest_a.xyz * billow_anchor;
+					vec3 d2 = rest_b.xyz * billow_anchor;
+					vec2 w = vec2(rest_a.w, rest_b.w);
+					// Below the billow fade the crease strength is zero, so its noise is not read there.
+					if (cold_on || (billow_on && (cold_erosion_soot <= 0.0 || billow_strength_at(sample_pos.y, s.r) > 0.0))) {
+						cold_n = billow_signed_rest(sample_pos, d1, d2, w, ds);
+						if (billow_on) {
+							billow_h = clamp(abs(cold_n) * BILLOW_CREASE_GAIN, 0.0, 1.0);
+						}
+					}
+					if (cold > 0.0) {
+						cold_n = cold_signed_rest(sample_pos, d1, d2, w, ds);
+						if (cold_relief_m > 0.0 && sun_on) {
+							vec3 toward = sample_pos + sun_obj * (0.5 * max(cold_wavelength_m, 2.0 * ds));
+							float ahead = cold_eroded(s.g, cold_signed_rest(toward, d1, d2, w, ds));
+							float depth = (ahead - cold_eroded(s.g, cold_n)) * cold_opacity_gain * cold_relief_m;
+							sun_occl = min(sun_occl * exp(-smoke_absorption * cold * depth), 1.0);
+						}
 					}
 				}
 				float blue = 0.0;

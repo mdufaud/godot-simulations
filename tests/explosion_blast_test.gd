@@ -5,13 +5,21 @@ const RANGE_CONFIG := preload("res://resources/explosion/presets/range.tres")
 const FIREBALL_RANGE_CONFIG := preload("res://resources/explosion/presets/fireball_range.tres")
 const BARREL_CHARGE := preload("res://resources/explosion/presets/barrel_charge.tres")
 const FIREBALL_CHARGE := preload("res://resources/explosion/presets/fireball_charge.tres")
-const TEST_COUNT := 21
+const TEST_COUNT := 23
 const SMOKE_TARGET_S := [20.0, 60.0, 180.0]
 const DILUTION_ALLOWANCE := 1.4
 ## Longest the smoke may stay over the floor with a free pool, dilution left out.
 const SMOKE_FREE_LIMIT_S := 90.0
 
 var _completed := 0
+
+
+class VolumeRecorder extends FirePresentation:
+	var values := {}
+
+	func set_volume_parameter(key: String, value: Variant) -> void:
+		values[key] = value
+
 
 
 func _initialize() -> void:
@@ -28,6 +36,8 @@ func _initialize() -> void:
 	_test_settings_rules()
 	_test_framing()
 	_test_dust_ring()
+	_test_front_law()
+	_test_white_out()
 	_test_presets()
 	_test_pace()
 	_test_carry_and_smoke()
@@ -695,7 +705,7 @@ func _test_framing() -> void:
 			and framing.zoom_speed <= framing.distance * 0.1, "scene %d: the start distance is in range and a wheel notch is a small step" % index)
 	var nuke: Dictionary = ExplosionScenery.FRAMING[ExplosionMenu.SCENE_MUSHROOM]
 	var lens_y: float = nuke.target.y - nuke.distance * sin(deg_to_rad(nuke.pitch))
-	_check(nuke.pitch >= 5.0 and nuke.pitch <= 20.0 and nuke.fov >= 15.0 and nuke.fov <= 45.0 and lens_y >= 0.0 and lens_y <= 30.0,
+	_check(nuke.pitch >= 5.0 and nuke.pitch <= 25.0 and nuke.fov >= 15.0 and nuke.fov <= 55.0 and lens_y >= 0.0 and lens_y <= 30.0,
 		"the mushroom camera starts low and looks up, got y=%.1f pitch=%.1f fov=%.1f" % [lens_y, nuke.pitch, nuke.fov])
 	_check(nuke.max_distance <= nuke.target.y / sin(deg_to_rad(nuke.pitch)), "zooming out never puts the mushroom camera underground")
 	var lid: ExplosionConfig = ExplosionScenery.MUSHROOM_CONFIG
@@ -718,9 +728,9 @@ func _test_dust_ring() -> void:
 	var mid := BARREL_CHARGE.duplicate()
 	mid.radius_m = 100.0
 	mid.blast_radius_m = ExplosionFx.BIG_BLAST_MIN_M
-	for i in ExplosionDustRing.MAX_RINGS + 4:
+	for i in 3:
 		system.detonated.emit(Vector3(float(i), 1.0, 0.0), mid, Vector3.ZERO)
-	_check(ring._rings.size() == ExplosionDustRing.MAX_RINGS, "concurrent rings are capped")
+	_check(ring._rings.size() == 1 and ring._rings[0].bank.position.x == 2.0, "a new big blast replaces the old dust")
 	var speed_before: float = ring._rings[-1].speed_mps
 	system.blast_force_scale = 1.5
 	system.detonated.emit(Vector3.ZERO, mid, Vector3.ZERO)
@@ -732,8 +742,14 @@ func _test_dust_ring() -> void:
 		"a small blast throws puffs instead of a ring")
 	_check(ExplosionFx.decelerating_front(0.0, 3.0, 300.0) == 0.0 and ExplosionFx.decelerating_front(0.05, 3.0, 300.0) > 0.99
 		and ExplosionFx.decelerating_front(0.005, 3.0, 300.0) > 0.3, "the shock front starts fast and flattens at the blast radius")
+	ring._process(0.1)
+	_check(is_equal_approx(ring._rings[0].t_s, system.step_s(0.1)), "the dust ages in game time")
 	ring.clear()
 	_check(ring._rings.is_empty(), "clear drops every ring")
+	system.detonated.emit(Vector3.ZERO, mid, Vector3.ZERO)
+	ring._rings[0].t_s = ExplosionDustRing.FADE_S.y
+	ring._process(0.1)
+	_check(ring._rings.is_empty(), "faded dust is freed")
 	var cap_charge := BARREL_CHARGE.duplicate()
 	cap_charge.radius_m = 5.0
 	cap_charge.blast_radius_m = ExplosionCameraShake.REACH_MAX_BLAST_M
@@ -743,6 +759,71 @@ func _test_dust_ring() -> void:
 	cap_charge.blast_radius_m = 0.5 * ExplosionCameraShake.REACH_MAX_BLAST_M
 	_check(ExplosionCameraShake.trauma_for(cap_charge, 3000.0) < at_cap, "a smaller blast below the cap reaches less far")
 	ring.free()
+	system.free()
+	_completed += 1
+
+
+func _test_front_law() -> void:
+	var charge := ExplosionScenery.NUKE_CHARGE.duplicate() as ExplosionCharge
+	var speed := charge.blast_speed_mps
+	charge.blast_overdrive_m = 0.0
+	_check(is_equal_approx(charge.front_radius_m(3.0, speed), charge.final_radius_m() + 3.0 * speed)
+		and is_equal_approx(charge.front_arrival_s(charge.final_radius_m() + 3.0 * speed, speed), 3.0),
+		"without overdrive the front is linear")
+	charge.blast_overdrive_m = 500.0
+	charge.blast_overdrive_s = 0.6
+	var last := charge.front_radius_m(0.0, speed)
+	_check(is_equal_approx(last, charge.final_radius_m()), "the front starts at the final radius")
+	var rising := true
+	for i in range(1, 100):
+		var radius := charge.front_radius_m(i * 0.1, speed)
+		rising = rising and radius > last
+		last = radius
+		var back := charge.front_arrival_s(radius, speed)
+		_check(absf(back - i * 0.1) < 1e-4, "arrival time inverts the front law at %.1f s" % (i * 0.1))
+	_check(rising, "the front only moves outwards")
+	_check(charge.front_radius_m(1000.0, speed) == charge.blast_radius_m, "the front stops at the blast radius")
+	_check(charge.front_arrival_s(0.0, speed) == 0.0 and charge.front_arrival_s(2000.0, 0.0) == INF, "inside the ball is immediate, a still front never arrives")
+	for bad: Vector2 in [Vector2(-1.0, 0.6), Vector2(500.0, 0.0), Vector2(0.0, -1.0)]:
+		charge.blast_overdrive_m = bad.x
+		charge.blast_overdrive_s = bad.y
+		_check(charge.validate() != "", "overdrive %s is refused" % str(bad))
+	_completed += 1
+
+
+func _test_white_out() -> void:
+	var presentation := FirePresentation.new()
+	_check(presentation.light_range_scale == 1.0 and presentation.light_ground_gain == 1.0 and presentation.light_attenuation == 0.0,
+		"the campfire light defaults are unchanged")
+	presentation.free()
+	var system := ExplosionSystem.new()
+	system.config = ExplosionScenery.MUSHROOM_CONFIG
+	var scenery := ExplosionScenery.new()
+	var env_node := WorldEnvironment.new()
+	env_node.environment = Environment.new()
+	env_node.environment.sky = Sky.new()
+	env_node.environment.sky.sky_material = ProceduralSkyMaterial.new()
+	scenery.bind(env_node, DirectionalLight3D.new(), Node3D.new())
+	var parent := Node3D.new()
+	root.add_child(parent)
+	scenery.build(parent, ExplosionMenu.SCENE_MUSHROOM, system)
+	var exposure := env_node.environment.tonemap_exposure
+	var glow := env_node.environment.glow_intensity
+	var fx := ExplosionFx.new()
+	fx._scenery = scenery
+	root.add_child(fx)
+	for i in 3:
+		fx._screen_flash_burst(ExplosionScenery.NUKE_CHARGE)
+		fx._step_exposure(0.5)
+		_check(is_equal_approx(env_node.environment.tonemap_exposure, exposure * ExplosionFx.STOPPED_EXPOSURE_SCALE)
+			and env_node.environment.glow_intensity > glow, "the white-out stops the exposure down from the base, blast %d" % i)
+	fx.clear()
+	_check(env_node.environment.tonemap_exposure == exposure and env_node.environment.glow_intensity == glow, "clear restores the exposure and glow")
+	_check(ExplosionFx.exposure_scale(0.0) == 1.0 and ExplosionFx.exposure_scale(ExplosionFx.EXPOSURE_RECOVER_END_S) == 1.0,
+		"the exposure starts and ends at the scene value")
+	fx.free()
+	_free_stub_host(scenery)
+	parent.free()
 	system.free()
 	_completed += 1
 
@@ -761,6 +842,13 @@ func _test_presets() -> void:
 		var top := ExplosionActions.scaled_charge(base, ExplosionMenu.charge_scale_max(scene))
 		_check(system.refusal(top) == "", "the largest slider charge of scene %d is accepted" % scene)
 		system.free()
+	var config := RANGE_CONFIG.duplicate() as ExplosionConfig
+	_check(config.buoyancy_m_s2(9.81) == 9.81, "the default buoyancy factor leaves gravity alone")
+	_check(is_equal_approx(ExplosionScenery.MUSHROOM_CONFIG.buoyancy_m_s2(9.81), 9.81 * ExplosionScenery.MUSHROOM_CONFIG.buoyancy_factor)
+		and ExplosionScenery.MUSHROOM_CONFIG.buoyancy_factor > 1.0, "the mushroom raises its buoyancy")
+	for factor: float in [0.5, 2.5]:
+		config.buoyancy_factor = factor
+		_check(config.validate() != "", "a buoyancy factor of %.1f is refused" % factor)
 	mushroom.free()
 	_completed += 1
 
@@ -864,6 +952,17 @@ func _test_settings_rules() -> void:
 	host.set_darkness(0.9)
 	host.attach(host_system, presentation, guard, 0)
 	_check(is_equal_approx(host.darkness, 0.9), "a chosen darkness survives a scene switch")
+	var nuclear := VolumeRecorder.new()
+	nuclear.solver = presentation.solver
+	ExplosionScenery.scale_volume(nuclear, ExplosionScenery.metric_scale(ExplosionScenery.MUSHROOM_CONFIG), ExplosionScenery.MUSHROOM_CONFIG)
+	for scene in [0, ExplosionMenu.SCENE_BARRELS]:
+		var next := VolumeRecorder.new()
+		next.solver = presentation.solver
+		var config := ExplosionScenery.config_for(scene)
+		ExplosionScenery.scale_volume(next, ExplosionScenery.metric_scale(config), config)
+		_check(next.values.has_all(nuclear.values.keys()), "scene %d sets every volume parameter the mushroom leaves on the shared material, missing %s" % [scene, nuclear.values.keys().filter(func(key: String) -> bool: return not next.values.has(key))])
+		next.free()
+	nuclear.free()
 	host_system.free()
 	presentation.free()
 	guard.free()

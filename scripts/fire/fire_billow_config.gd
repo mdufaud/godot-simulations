@@ -26,6 +26,14 @@ class_name FireBillowConfig extends Resource
 @export_range(0.0, 4000.0, 10.0) var fade_full_k := 0.0
 ## Fraction of the carried displacement applied to the noise lookup.
 @export_range(0.0, 1.0, 0.01) var anchor := 1.0
+## Most soot density (channel units) the detail erosion takes from cold smoke, below the fade window; 0 = off.
+@export_range(0.0, 2.0, 0.01) var cold_erosion_soot := 0.0
+## Longest erosion wavelength of cold smoke in grid cells, floored at two march steps.
+@export_range(0.5, 64.0, 0.5) var cold_wavelength_cells := 3.0
+## Camera-side soot density factor of cold smoke; 1 = the simulated density.
+@export_range(1.0, 8.0, 0.1) var cold_opacity_gain := 1.0
+## Length in grid cells over which the eroded density toward the sun shades the bumps; 0 = off.
+@export_range(0.0, 16.0, 0.5) var cold_relief_cells := 0.0
 
 
 func validate() -> String:
@@ -51,6 +59,14 @@ func validate() -> String:
 		return "anchor must be within 0..1"
 	if fade_start_k < 0.0 or (fade_start_k > 0.0 or fade_full_k > 0.0) and fade_full_k <= fade_start_k:
 		return "fade_full_k must exceed fade_start_k, both 0 disables the fade"
+	if cold_erosion_soot < 0.0:
+		return "cold_erosion_soot must not be negative"
+	if cold_wavelength_cells <= 0.0:
+		return "cold_wavelength_cells must be positive"
+	if cold_opacity_gain < 1.0:
+		return "cold_opacity_gain must be at least 1"
+	if cold_relief_cells < 0.0:
+		return "cold_relief_cells must not be negative"
 	return ""
 
 
@@ -60,8 +76,9 @@ func rest_active() -> bool:
 
 ## Applies capture overrides named after the shader uniforms (billow_mode, billow_strength,
 ## billow_cool, billow_soot, billow_stretch_y, billow_rise_m, billow_rise_base,
-## billow_anchor) plus billow_wavelength_cells, billow_reset_s and billow_rest. Returns the
-## keys it did not consume.
+## billow_anchor) plus billow_wavelength_cells, billow_reset_s, billow_rest and the cold-smoke
+## billow_cold_erosion_soot, billow_cold_wavelength_cells, billow_cold_opacity_gain,
+## billow_cold_relief_cells. Returns the keys it did not consume.
 func apply_overrides(values: Dictionary) -> Array[String]:
 	var unknown: Array[String] = []
 	for key: String in values:
@@ -79,6 +96,10 @@ func apply_overrides(values: Dictionary) -> Array[String]:
 			"billow_anchor": anchor = value
 			"billow_fade_start_k": fade_start_k = value
 			"billow_fade_full_k": fade_full_k = value
+			"billow_cold_erosion_soot": cold_erosion_soot = value
+			"billow_cold_wavelength_cells": cold_wavelength_cells = value
+			"billow_cold_opacity_gain": cold_opacity_gain = value
+			"billow_cold_relief_cells": cold_relief_cells = value
 			"billow_rest":
 				if value == 0.0:
 					reset_s = 0.0

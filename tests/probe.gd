@@ -10213,17 +10213,17 @@ func _actions_shake(demo: Node) -> void:
 	var far := await _actions_shake_run(demo, ExplosionMenu.SCENE_MUSHROOM)
 	var far_distance: float = demo.camera.global_position.distance_to(demo._ground_zero())
 	var delay: float = far.first - far.born
-	var expected := ExplosionCameraShake.onset_s(far_distance)
+	var far_charge: ExplosionCharge = demo._charge()
+	var expected := far_charge.front_arrival_s(far_distance, far_charge.blast_speed_mps)
 	print("EXPLOSION ACTIONS shake_far born=%.3f first=%.3f delay_s=%.3f expected_s=%.3f distance_m=%.0f peak_deg=%s final=%s" % [
 		far.born, far.first, delay, expected, far_distance, str(far.peak * 180.0 / PI), str(far.final)])
-	_check(far.born >= 0.0 and absf(delay - expected) <= far.frame_s * 2.0, "explosion_actions: the shock reaches the camera after distance / 343 m/s (%.3f vs %.3f s)" % [delay, expected])
+	_check(far.born >= 0.0 and absf(delay - expected) <= far.frame_s * 2.0, "explosion_actions: the shock reaches the camera when the front does (%.3f vs %.3f s)" % [delay, expected])
 	var unit := ExplosionCameraShake.new()
 	unit.camera = demo.camera
 	unit.on_detonated(Vector3(0.0, 0.0, 0.0), demo._charge(), Vector3.ZERO)
 	var queued_s: float = unit._pending[0].x - unit._time_s
-	var exact_s := ExplosionCameraShake.onset_s(demo.camera.global_position.length())
-	_check(absf(queued_s - exact_s) < 1e-6 and absf(exact_s - demo.camera.global_position.length() / 343.0) < 1e-9,
-		"explosion_actions: the queued onset is exactly distance / 343 m/s")
+	var exact_s := far_charge.front_arrival_s(demo.camera.global_position.length(), far_charge.blast_speed_mps)
+	_check(absf(queued_s - exact_s) < 1e-4, "explosion_actions: the queued onset is exactly the front arrival")
 	unit.stop()
 	var tilted := Camera3D.new()
 	tilted.rotation = Vector3(0.2, -0.3, 0.1)
@@ -11487,7 +11487,7 @@ func _x1_ring_radius(demo: Node) -> Vector2:
 			shell = maxf(shell, mesh.scale.x)
 	var dust := 0.0
 	for ring: Dictionary in demo._scenery._dust._rings:
-		dust = maxf(dust, (ring.wall as MeshInstance3D).scale.x)
+		dust = maxf(dust, float((ring.bank as MeshInstance3D).get_instance_shader_parameter("dust_front_m")))
 	return Vector2(shell, dust)
 
 

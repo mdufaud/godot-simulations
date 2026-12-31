@@ -194,11 +194,13 @@ func _build_simulation(config: ExplosionConfig) -> bool:
 	var metric_scale := ExplosionScenery.metric_scale(config)
 	presentation = ExplosionScenery.make_presentation(explosion.solver, fire_volume, camera, fire_light, metric_scale)
 	add_child(presentation)
+	_scenery.gas_presentation = presentation
 	presentation.start()
 	presentation.refresh_temporal_blend()
 	ExplosionScenery.scale_volume(presentation, metric_scale, config)
 	_menu_builder.settings.attach(explosion, presentation, viewport_guard, scene_index)
 	_fx.attach(explosion, fire_light, _scenery)
+	_actions.shake.system = explosion
 	explosion.detonated.connect(_actions.shake.on_detonated)
 	return true
 

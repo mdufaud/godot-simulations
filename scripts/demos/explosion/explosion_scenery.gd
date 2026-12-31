@@ -33,10 +33,15 @@ const SKY_GAIN := 0.042
 const SUN_SHADOW_TAPS := 6
 ## Light energy per m^2 of visible emitting area (the solver's light_power): the range scenes, and the kilometre scene above NUKE_METRIC_SCALE.
 const LIGHT_ENERGY_PER_M2 := 0.80
-const NUKE_LIGHT_ENERGY_PER_M2 := 1.12e-4
+const NUKE_LIGHT_ENERGY_PER_M2 := 4.0e-5
 const NUKE_METRIC_SCALE := 10.0
 ## Fire light on the smoke of the kilometre scene: the gain per metre and the halving distance at metric scale 1.
 const NUKE_SMOKE_LIGHT_GAIN := 2.5
+## The kilometre ball lights the plain: inverse square over kilometres. The range scenes keep the omni default.
+const NUKE_GROUND_LIGHT_RANGE_SCALE := 300.0
+const NUKE_GROUND_LIGHT_GAIN := 3.0e6
+const NUKE_GROUND_LIGHT_ATTENUATION := 2.0
+const RANGE_LIGHT_ATTENUATION := 1.0
 ## Peak emission of the volume; the nuclear exposure sits at the start temperature of the ball, which halves it there.
 const EMISSION_STRENGTH := 12.0
 const NUKE_EMISSION_STRENGTH := 24.0
@@ -55,8 +60,8 @@ const FRAMING := [
 		pitch = -10.0, fov = 60.0, far = 300.0, zoom_speed = 1.0, move_speed = 15.0},
 	{target = Vector3(0.0, 2.2, 0.0), distance = 15.0, min_distance = 4.0, max_distance = 40.0,
 		pitch = -22.0, fov = 60.0, far = 300.0, zoom_speed = 1.0, move_speed = 15.0},
-	{target = Vector3(0.0, 660.0, 0.0), distance = 3700.0, min_distance = 1500.0, max_distance = 3800.0,
-		pitch = 9.9, fov = 22.5, far = 14000.0, zoom_speed = 150.0, move_speed = 1500.0},
+	{target = Vector3(0.0, 1475.0, 0.0), distance = 3900.0, min_distance = 1500.0, max_distance = 3930.0,
+		pitch = 22.0, fov = 50.0, far = 14000.0, zoom_speed = 300.0, move_speed = 1500.0},
 ]
 
 var world_env: WorldEnvironment
@@ -64,6 +69,8 @@ var world_env: WorldEnvironment
 var barrel_charge: ExplosionCharge = BARREL_CHARGE
 var sun: DirectionalLight3D
 var ground: Node3D
+## Draws the gas; its fire stays as bright on screen when the camera is stopped down.
+var gas_presentation: FirePresentation
 
 var _root: Node3D
 var _dust: ExplosionDustRing
@@ -74,6 +81,8 @@ var _yard: ExplosionBarrelYard
 var _on_barrels_full: Callable
 var _night_env: Environment
 var _night_sun := {}
+var _base_exposure := 1.0
+var _base_glow := 0.0
 
 
 static func config_for(index: int) -> ExplosionConfig:
@@ -129,7 +138,18 @@ func clear_effects() -> void:
 		_dust.clear()
 
 
+## Stops the camera down, or opens its glow, relative to the daylight values of the built scene; 1, 1 restores them.
+func scale_exposure(exposure_scale: float, glow_scale: float) -> void:
+	if world_env == null or _root == null:
+		return
+	world_env.environment.tonemap_exposure = _base_exposure * exposure_scale
+	world_env.environment.glow_intensity = _base_glow * glow_scale
+	if gas_presentation != null:
+		gas_presentation.set_volume_parameter("emission_exposure_gain", 1.0 / exposure_scale)
+
+
 func clear() -> void:
+	scale_exposure(1.0, 1.0)
 	_barrels = []
 	_yard = null
 	_dust = null
@@ -203,6 +223,12 @@ static func make_presentation(solver: FireGpuSolver, volume: MeshInstance3D, cam
 	presentation.light_follows_radiation = true
 	presentation.light_energy_per_power = NUKE_LIGHT_ENERGY_PER_M2 if metric_scale > NUKE_METRIC_SCALE else LIGHT_ENERGY_PER_M2
 	presentation.proxy_margin_m *= metric_scale
+	presentation.light_attenuation = RANGE_LIGHT_ATTENUATION
+	light.light_cull_mask = 0xFFFFF
+	if metric_scale > NUKE_METRIC_SCALE:
+		presentation.light_range_scale = NUKE_GROUND_LIGHT_RANGE_SCALE
+		presentation.light_ground_gain = NUKE_GROUND_LIGHT_GAIN
+		presentation.light_attenuation = NUKE_GROUND_LIGHT_ATTENUATION
 	presentation.smoke_light_gain = 0.06 if metric_scale <= 1.0 else 0.0
 	if metric_scale > NUKE_METRIC_SCALE:
 		presentation.smoke_light_gain = NUKE_SMOKE_LIGHT_GAIN / metric_scale
@@ -243,12 +269,14 @@ static func scale_volume(presentation: FirePresentation, metric_scale: float, co
 		noise_detail = 0.0, scroll_speed = 0.0,
 		fire_light_core_m = NUKE_FIRE_LIGHT_CORE_M * metric_scale if metric_scale > NUKE_METRIC_SCALE else 2.0,
 		exposure_temperature_k = config.exposure_temperature_k,
+		smoke_filter = 1 if metric_scale > NUKE_METRIC_SCALE else 0,
+		# The shadow tap towards the light samples the fireball's own soot and blacks out the dust around it.
+		smoke_light_taps = 0,
 	}
 	for key: String in values:
 		presentation.set_volume_parameter(key, values[key])
 	if metric_scale > NUKE_METRIC_SCALE:
-		# The shadow tap towards the light samples the fireball's own soot and blacks out the dust around it.
-		presentation.set_volume_parameter("smoke_light_taps", 0)
+		presentation.set_upsample_parameter("filter_radius", FirePresentation.SMOKE_UPSAMPLE_RADIUS)
 	presentation.apply_billow(config.billow, config.cell_size_m)
 
 
@@ -296,6 +324,7 @@ func _set_daylight(day: bool) -> void:
 		sun.light_color = _night_sun.color
 		sun.light_energy = _night_sun.energy
 		sun.basis = _night_sun.basis
+		_store_exposure()
 		return
 	var sky_material := ProceduralSkyMaterial.new()
 	sky_material.sky_top_color = Color(0.22, 0.42, 0.78)
@@ -316,9 +345,15 @@ func _set_daylight(day: bool) -> void:
 	env.adjustment_saturation = 1.4
 	_add_horizon_fog(env, sky_material.sky_horizon_color, FOG_BEGIN_M, FRAMING[ExplosionMenu.SCENE_MUSHROOM].far)
 	world_env.environment = env
+	_store_exposure()
 	sun.light_color = Color(1.0, 0.95, 0.85)
 	sun.light_energy = 1.3
 	sun.basis = Basis.from_euler(Vector3(deg_to_rad(-SUN_ELEVATION_DEG), deg_to_rad(SUN_YAW_DEG), 0.0))
+
+
+func _store_exposure() -> void:
+	_base_exposure = world_env.environment.tonemap_exposure
+	_base_glow = world_env.environment.glow_intensity
 
 
 ## A copy of the night environment with the plain's far edge fogged into the sky horizon.

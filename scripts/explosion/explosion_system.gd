@@ -63,6 +63,7 @@ func start() -> void:
 	solver.topology_interval_steps = config.topology_interval_steps
 	solver.blast_velocity_clamp_mps = config.velocity_clamp_mps
 	solver.blast_keep_speed_mps = config.keep_speed_mps
+	solver.gravity = config.buoyancy_m_s2(solver.gravity)
 	solver.vorticity_strength = 0.0
 	if config.vorticity_strength <= 0.0:
 		solver.vorticity_mode = FireGpuSolver.VORTICITY_OFF

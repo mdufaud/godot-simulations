@@ -12,12 +12,14 @@ const TILE_CELLS := float(FireTilePool.TILE)
 ## Seconds over which confinement fades in once the detonation pulse has ended.
 const VORTICITY_RAMP_S := 0.3
 
-@export_range(0.05, 20.0, 0.01) var cell_size_m := 0.2
+@export_range(0.05, 40.0, 0.01) var cell_size_m := 0.2
+## Multiplies the solver's buoyancy. A stand-in: the Boussinesq form g(1 - Ta/T) caps the acceleration at g where a light gas exceeds it.
+@export_range(1.0, 2.0, 0.01) var buoyancy_factor := 1.0
 @export_range(5, 120, 1) var simulation_hz := 60
 @export_range(1, 4, 1) var max_substeps_per_frame := 2
 ## Substeps between tile topology refreshes within a frame; 0 refreshes once per frame.
 @export_range(0, 4, 1) var topology_interval_steps := 0
-@export_range(5.0, 300.0, 0.5) var velocity_clamp_mps := 45.0
+@export_range(5.0, 1000.0, 0.5) var velocity_clamp_mps := 45.0
 @export_range(0.05, 20.0, 0.05) var keep_speed_mps := 0.5
 ## Resident tile capacity: 2048 or 4096 (the large atlas needs 16 KB of compute shared memory, else the solver falls back).
 @export_range(2048, 4096, 2048) var pool_slots := 2048
@@ -41,7 +43,7 @@ const VORTICITY_RAMP_S := 0.3
 @export_range(0.5, 300.0, 0.5) var pressed_soot_half_life_s := 5.0
 ## Curl-noise disturbance, scaled by |u - wind|^2 / wavelength up to the buoyant acceleration of flame gas: dimensionless, 0 disables it. Acts outside the source spheres of running pulses, slow dust sources excepted, ramped in after a reset.
 @export_range(0.0, 2.0, 0.01) var turbulence_strength := 0.0
-@export_range(0.1, 50.0, 0.05) var turbulence_wavelength_m := 1.0
+@export_range(0.1, 500.0, 0.05) var turbulence_wavelength_m := 1.0
 ## Window of face temperature the disturbance acts in: zero at both edges, peak in the middle.
 @export_range(250.0, 4000.0, 10.0) var turbulence_band_lo_k := 500.0
 @export_range(250.0, 4000.0, 10.0) var turbulence_band_hi_k := 1800.0
@@ -64,6 +66,10 @@ func turbulence_octaves() -> int:
 	return 2 if turbulence_wavelength_m * 0.5 / cell_size_m >= TURBULENCE_MIN_CELLS else 1
 
 
+func buoyancy_m_s2(gravity_m_s2: float) -> float:
+	return gravity_m_s2 * buoyancy_factor
+
+
 ## Cells a field moving at [param speed_mps] crosses in one frame's substeps.
 func band_cells(speed_mps: float) -> float:
 	return FireGpuSolver.band_cells(speed_mps, float(simulation_hz), max_substeps_per_frame, topology_interval_steps, cell_size_m)
@@ -72,6 +78,8 @@ func band_cells(speed_mps: float) -> float:
 func validate() -> String:
 	if cell_size_m <= 0.0:
 		return "cell_size_m must be positive"
+	if buoyancy_factor < 1.0 or buoyancy_factor > 2.0:
+		return "buoyancy_factor must be within 1 and 2"
 	if simulation_hz < 5:
 		return "simulation_hz must be at least 5"
 	if max_substeps_per_frame < 1:

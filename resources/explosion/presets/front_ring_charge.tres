@@ -5,7 +5,7 @@
 
 [resource]
 script = ExtResource("1_charge")
-radius_m = 500.0
+radius_m = 833.0
 temperature_k = 1300.0
 fuel_fraction = 0.0
 soot_fraction = 0.4
@@ -16,7 +16,7 @@ blast_speed_mps = 0.0
 flash_energy = 0.0
 continuous = true
 companion = ExtResource("2_dome")
-front_ring_width_m = 180.0
-front_ring_height_m = 360.0
-front_ring_lift_mps = 140.0
+front_ring_width_m = 300.0
+front_ring_height_m = 600.0
+front_ring_lift_mps = 233.0
 front_ring_lump_share = 0.45

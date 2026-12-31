@@ -9,6 +9,8 @@
 // march loop — the ray setup, the depth clamp and the emission/absorption model —
 // lives here.
 
+#include "res://shaders/volume/detail_erosion.gdshaderinc"
+
 uniform sampler3D noise_tex : filter_linear, repeat_enable;
 uniform sampler2D depth_texture : hint_depth_texture, filter_nearest;
 // Half-res scene distance published by VolumeSceneDistance. Only read when the
@@ -64,6 +66,8 @@ uniform float glow_visible_full_k = 0.0;
 // Above 0 the camera sees the visible band instead of T^4: half of emission_strength at this temperature, saturating at it.
 // The glow window above is then ignored.
 uniform float exposure_temperature_k = 0.0;
+// Extra emission while the host stops the camera down, so the fire stays as bright on screen as at 1.
+uniform float emission_exposure_gain = 1.0;
 // Temperature scale of the visible-band law, pushed by the host from FireGpuSolver.VISIBLE_BAND_K.
 uniform float visible_band_k = 0.0;
 // Absorption of the hot gas per metre at full flame temperature (soot has smoke_absorption).
@@ -112,6 +116,17 @@ uniform float visible_floor : hint_range(0.0, 0.05) = 0.01;
 // Soft density erosion of cold smoke from the flow-anchored billow noise, 0 = off (the scrolling world
 // noise stays). On, that world noise fades out below the billow fade temperatures and this takes over there.
 uniform float cold_detail : hint_range(0.0, 1.0) = 0.0;
+// Density-preserving erosion of cold smoke (detail_erosion.gdshaderinc) from the flow-anchored lattices:
+// the most soot density a sample loses, 0 = off. Cold is below the billow fade temperatures.
+uniform float cold_erosion_soot : hint_range(0.0, 2.0) = 0.0;
+uniform float cold_erosion_relative_max : hint_range(0.0, 0.9) = 0.5;
+uniform vec2 cold_erosion_core_fade = vec2(2.0, 6.0);
+// Longest erosion wavelength, floored at two march steps.
+uniform float cold_wavelength_m = 60.0;
+// Camera-side soot density factor of cold smoke; the sun taps keep the simulated density.
+uniform float cold_opacity_gain : hint_range(1.0, 8.0) = 1.0;
+// Length over which the eroded density difference toward the sun shades the bumps, 0 = off.
+uniform float cold_relief_m = 0.0;
 
 varying vec3 cam_obj;
 varying vec3 pos_obj;
@@ -138,7 +153,7 @@ vec3 blackbody_radiance(float T_kelvin) {
 	if (exposure_temperature_k > 0.0) {
 		// ln Lv = a - visible_band_k / T: Planck against the CIE 1931 y-bar (Wyman 2013 fit), 900-2700 K within 13 %.
 		float x = exp(visible_band_k * (1.0 / exposure_temperature_k - 1.0 / max(T_kelvin, 300.0)));
-		return blackbody_chroma(T_kelvin) * (emission_strength * x / (1.0 + x));
+		return blackbody_chroma(T_kelvin) * (emission_exposure_gain * emission_strength * x / (1.0 + x));
 	}
 	float ratio = T_kelvin / display_temperature;
 	float r2 = ratio * ratio;
@@ -297,6 +312,61 @@ float billow_height_rest(vec3 world_p, vec3 d1, vec3 d2, vec2 w, float ds_m) {
 	return clamp(abs(billow_signed_rest(world_p, d1, d2, w, ds_m)) * BILLOW_CREASE_GAIN, 0.0, 1.0);
 }
 
+// Standard deviation of billow_gradient_noise, which cold_signed keeps whatever octaves are resolved.
+const float COLD_NOISE_STD = 0.191;
+
+// Share of the cold-smoke look at this normalised temperature; 0 when it is off or nothing is hot.
+float cold_weight(float t_norm) {
+	if ((cold_erosion_soot <= 0.0 && cold_opacity_gain <= 1.0) || billow_fade_full <= billow_fade_start) {
+		return 0.0;
+	}
+	return 1.0 - smoothstep(billow_fade_start, billow_fade_full, t_norm);
+}
+
+// Signed fbm of the cold erosion: no octave narrower than the march resolves, contrast held constant.
+float cold_signed(vec3 world_p, float ds_m) {
+	const mat3 rot = mat3(vec3(0.36, 0.48, -0.8), vec3(-0.8, 0.6, 0.0),
+		vec3(0.48, 0.64, 0.6));
+	float wavelength = max(cold_wavelength_m, 2.0 * ds_m);
+	vec3 q = world_p / wavelength;
+	float sum = 0.0;
+	float power = 0.0;
+	float scale = 1.0;
+	for (int i = 0; i < 3; i++) {
+		float amp = i == 0 ? 1.0 : scale * smoothstep(ds_m, 2.0 * ds_m, wavelength * scale);
+		if (amp > 0.0) {
+			sum += amp * billow_gradient_noise(q + vec3(17.3, 9.1, 31.7) * float(i));
+			power += amp * amp;
+		}
+		q = rot * q * 2.0;
+		scale *= 0.5;
+	}
+	return sum / sqrt(power);
+}
+
+float cold_signed_rest(vec3 world_p, vec3 d1, vec3 d2, vec2 w, float ds_m) {
+	float norm = length(w);
+	if (norm < 1e-4) {
+		return cold_signed(world_p, ds_m);
+	}
+	float n = 0.0;
+	if (w.x > 1e-3 * norm) {
+		n += w.x * cold_signed(world_p + d1, ds_m);
+	}
+	if (w.y > 1e-3 * norm) {
+		n += w.y * cold_signed(world_p + d2, ds_m);
+	}
+	return n / norm;
+}
+
+float cold_eroded(float soot, float carve) {
+	if (cold_erosion_soot <= 0.0) {
+		return soot;
+	}
+	return threshold_remap(soot, detail_level(carve, COLD_NOISE_STD), cold_erosion_soot,
+		cold_erosion_relative_max, cold_erosion_core_fade);
+}
+
 // Temperature the emission is evaluated at: the solver's, cooled in the crevices
 // by mode 2 and 3 only (never hotter).
 float billow_emission_temperature(vec4 s, float bh, float strength) {
@@ -403,6 +473,10 @@ void accumulate(vec4 s, vec3 p, vec3 world_p, float height, float ds, float time
 			soot *= keep;
 			sigma_gas *= keep;
 			T_emit = billow_emission_temperature(s, bh, bs);
+		}
+		float cold = cold_weight(s.r);
+		if (cold > 0.0 && soot > 0.0) {
+			soot *= mix(1.0, cold_opacity_gain * cold_eroded(s.g, cold_n) / s.g, cold);
 		}
 		float sigma = soot * smoke_absorption + sigma_gas;
 		float seg = 1.0 - exp(-sigma * ds);

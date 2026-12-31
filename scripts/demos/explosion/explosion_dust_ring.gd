@@ -1,16 +1,37 @@
 class_name ExplosionDustRing extends Node3D
 
 const Puffs := preload("res://scripts/demos/explosion/explosion_dust_puffs.gd")
-const SHADER := preload("res://shaders/explosion/dust_ring.gdshader")
-const WALL_HEIGHT_PER_M := 0.08
-const WALL_HEIGHT_PER_CHARGE_M := 0.3
-const FADE_TAIL := 0.6
-## Past this radius the wall stops growing taller.
-const GROWTH_MAX_M := 1200.0
-## Oldest ring goes first, so a chain of barrels cannot pile up nodes.
-const MAX_RINGS := 8
+const SHADER := preload("res://shaders/explosion/shock_ring.gdshader")
+## The dust bank at the foot of a big blast's front: rounded nose ahead of the front radius, tail behind it, puffs of unequal height.
+const NOSE_M := 110.0
+const TAIL_M := Vector2(300.0, 750.0)
+## The tail reaches its full length over this much travel of the front.
+const TAIL_GROWTH_M := 1600.0
+const HEIGHT_M := Vector2(175.0, 245.0)
+const EXTINCTION_PER_M := 0.015
+const BILLOW_M := 260.0
+const PUFF_M := 380.0
+const CLIMB_MPS := 22.0
+const NOISE_RADIUS_M := 2000.0
+const LIT_COLOR := Color(0.83, 0.76, 0.62)
+const SHADE_COLOR := Color(0.52, 0.48, 0.42)
+const GLOW_COLOR := Color(1.0, 0.6, 0.3)
+const GLOW_S := 1.0
+const GLOW_REACH_M := 1500.0
+const LENS_FADE_M := Vector2(250.0, 1200.0)
+## The dust rises over the first range, then settles, thins and is gone by the end of the second.
+## Puffs across one tile of the noise the dust and the condensation cloud are shaped with, and its texels per side.
+const PUFF_CELLS := 6
+const PUFF_TEXELS := 96
+const APPEAR_S := Vector2(0.3, 1.0)
+const FADE_S := Vector2(5.0, 9.0)
+const SETTLED_HEIGHT_SHARE := 0.55
 
-static var _wall_mesh: CylinderMesh
+## World direction towards the sun the dust is lit from.
+static var sun_dir := Vector3.UP
+
+static var _screen_mesh: QuadMesh
+static var _puff_noise: NoiseTexture3D
 
 var system: ExplosionSystem
 
@@ -19,27 +40,31 @@ var _rings: Array[Dictionary] = []
 
 func start() -> void:
 	assert(system != null)
+	# The texture bakes on a thread: ask for it before the first blast.
+	puff_noise()
 	system.detonated.connect(_on_detonated)
 
 
-## Expands at the blast speed from the charge radius to the blast radius, on the ground under the charge.
+## Follows the charge's front law on the ground under the charge; a new big blast replaces the old dust.
 func _on_detonated(origin: Vector3, charge: ExplosionCharge, _carry_velocity: Vector3) -> void:
 	if ExplosionFx.is_small_blast(charge):
 		Puffs.burst(self, Vector3(origin.x, 0.1, origin.z), charge)
 		return
-	var span_m := charge.blast_radius_m - charge.final_radius_m()
 	var speed_mps := system.blast_speed_mps(charge)
-	if speed_mps <= 0.0 or span_m <= 0.0:
+	if speed_mps <= 0.0 or charge.blast_radius_m <= charge.final_radius_m():
 		return
-	if _rings.size() >= MAX_RINGS:
-		_free_ring(0)
-	var wall := _make(_shared_wall_mesh())
-	wall.position = Vector3(origin.x, 0.0, origin.z)
-	var ring := {wall = wall, from_m = charge.final_radius_m(), to_m = charge.blast_radius_m,
-		base_m = WALL_HEIGHT_PER_CHARGE_M * charge.final_radius_m(), speed_mps = speed_mps, t_s = 0.0, span_m = span_m,
-		end_s = (1.0 + FADE_TAIL) * span_m / speed_mps}
+	clear()
+	var bank := MeshInstance3D.new()
+	bank.mesh = _shared_screen_mesh()
+	bank.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# The vertex stage covers the screen wherever the node stands: never cull it.
+	bank.custom_aabb = AABB(Vector3.ONE * -1e5, Vector3.ONE * 2e5)
+	bank.position = origin
+	bank.set_instance_shader_parameter("core_share_m", charge.final_radius_m())
+	add_child(bank)
+	var ring := {bank = bank, charge = charge, speed_mps = speed_mps, t_s = 0.0}
 	_rings.append(ring)
-	_place(ring, 0.0)
+	_place(ring)
 
 
 func _process(delta: float) -> void:
@@ -47,23 +72,24 @@ func _process(delta: float) -> void:
 	for i in range(_rings.size() - 1, -1, -1):
 		var ring := _rings[i]
 		ring.t_s += dt
-		var travel: float = ring.t_s * ring.speed_mps / ring.span_m
-		if ring.t_s >= ring.end_s:
+		if ring.t_s >= FADE_S.y:
 			_free_ring(i)
 		else:
-			_place(ring, travel)
+			_place(ring)
 
 
-## [param travel] runs 0 to 1 while the front moves and on to 1 + FADE_TAIL while the dust settles.
-func _place(ring: Dictionary, travel: float) -> void:
-	var radius_m: float = lerpf(ring.from_m, ring.to_m, clampf(travel, 0.0, 1.0))
-	var height_m: float = ring.base_m + WALL_HEIGHT_PER_M * minf(radius_m, GROWTH_MAX_M)
-	var fade := clampf(travel / (1.0 + FADE_TAIL), 0.0, 1.0)
-	var wall: MeshInstance3D = ring.wall
-	wall.scale = Vector3(radius_m, height_m, radius_m)
-	wall.position.y = height_m * 0.5
-	wall.set_instance_shader_parameter("progress", fade)
-	wall.set_instance_shader_parameter("scale_m", height_m)
+func _place(ring: Dictionary) -> void:
+	var bank: MeshInstance3D = ring.bank
+	var age_s: float = ring.t_s
+	var radius_m: float = ring.charge.front_radius_m(age_s, ring.speed_mps)
+	var settle := smoothstep(FADE_S.x, FADE_S.y, age_s)
+	bank.set_instance_shader_parameter("dust_front_m", radius_m)
+	bank.set_instance_shader_parameter("dust_tail_m",
+		lerpf(TAIL_M.x, TAIL_M.y, clampf((radius_m - ring.charge.final_radius_m()) / TAIL_GROWTH_M, 0.0, 1.0)))
+	bank.set_instance_shader_parameter("dust_age_s", age_s)
+	bank.set_instance_shader_parameter("dust_strength", smoothstep(APPEAR_S.x, APPEAR_S.y, age_s) * (1.0 - settle))
+	bank.set_instance_shader_parameter("dust_height_scale", lerpf(1.0, SETTLED_HEIGHT_SHARE, settle))
+	bank.set_instance_shader_parameter("sun_dir", sun_dir)
 
 
 func clear() -> void:
@@ -72,34 +98,44 @@ func clear() -> void:
 
 
 func _free_ring(index: int) -> void:
-	_rings[index].wall.queue_free()
+	_rings[index].bank.queue_free()
 	_rings.remove_at(index)
-
-
-func _make(mesh: Mesh) -> MeshInstance3D:
-	var node := MeshInstance3D.new()
-	node.mesh = mesh
-	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(node)
-	return node
 
 
 static func _material() -> ShaderMaterial:
 	var material := ShaderMaterial.new()
 	material.shader = SHADER
+	material.render_priority = 2
+	var values := {dust_pass = true, dust_nose_m = NOSE_M, dust_height_m = HEIGHT_M, dust_extinction_per_m = EXTINCTION_PER_M,
+		dust_billow_m = BILLOW_M, dust_puff_m = PUFF_M, dust_climb_mps = CLIMB_MPS, dust_noise_radius_m = NOISE_RADIUS_M,
+		dust_lit_color = LIT_COLOR, dust_shade_color = SHADE_COLOR, dust_glow_color = GLOW_COLOR, dust_glow_s = GLOW_S,
+		dust_glow_reach_m = GLOW_REACH_M, dust_lens_fade_m = LENS_FADE_M,
+		puff_noise = puff_noise(), puff_cells = float(PUFF_CELLS)}
+	for key: String in values:
+		material.set_shader_parameter(key, values[key])
 	return material
 
 
-static func _shared_wall_mesh() -> CylinderMesh:
-	if _wall_mesh == null:
-		_wall_mesh = CylinderMesh.new()
-		_wall_mesh.top_radius = 1.0
-		_wall_mesh.bottom_radius = 1.0
-		_wall_mesh.height = 1.0
-		_wall_mesh.radial_segments = 96
-		_wall_mesh.rings = 1
-		_wall_mesh.cap_top = false
-		_wall_mesh.cap_bottom = false
-		_wall_mesh.material = _material()
-	return _wall_mesh
+static func puff_noise() -> NoiseTexture3D:
+	if _puff_noise == null:
+		var noise := FastNoiseLite.new()
+		noise.noise_type = FastNoiseLite.TYPE_CELLULAR
+		noise.cellular_return_type = FastNoiseLite.RETURN_DISTANCE
+		noise.fractal_type = FastNoiseLite.FRACTAL_NONE
+		noise.frequency = float(PUFF_CELLS) / PUFF_TEXELS
+		_puff_noise = NoiseTexture3D.new()
+		_puff_noise.width = PUFF_TEXELS
+		_puff_noise.height = PUFF_TEXELS
+		_puff_noise.depth = PUFF_TEXELS
+		_puff_noise.seamless = true
+		_puff_noise.noise = noise
+	return _puff_noise
 
+
+static func _shared_screen_mesh() -> QuadMesh:
+	if _screen_mesh == null:
+		_screen_mesh = QuadMesh.new()
+		_screen_mesh.size = Vector2(2.0, 2.0)
+		_screen_mesh.flip_faces = true
+		_screen_mesh.material = _material()
+	return _screen_mesh

@@ -37,6 +37,10 @@ var fire_light: OmniLight3D
 var light_energy_per_power := 3.2e-5
 ## The light rides the barycentre of that power instead of keeping the host's pose.
 var light_follows_radiation := false
+## The scene light only, never the smoke's: range factor, energy factor and omni attenuation (0 keeps the host's).
+var light_range_scale := 1.0
+var light_ground_gain := 1.0
+var light_attenuation := 0.0
 var sparks: GPUParticles3D
 
 var volume_material: ShaderMaterial
@@ -152,8 +156,10 @@ func update_effects(stats: Dictionary, delta: float) -> void:
 	if light_follows_radiation and power > 0.0:
 		fire_light.global_position = fire_light.global_position.lerp(stats["radiated_center"], light_blend)
 
-	fire_light.light_energy = _smooth_light_energy
-	fire_light.omni_range = _smooth_light_range
+	fire_light.light_energy = _smooth_light_energy * light_ground_gain
+	fire_light.omni_range = _smooth_light_range * light_range_scale
+	if light_attenuation > 0.0:
+		fire_light.omni_attenuation = light_attenuation
 
 	# Planck-like mapping: dull red embers through to near-white at peak.
 	var light_color := Color(1.0, 0.55, 0.15)
@@ -171,7 +177,7 @@ func update_effects(stats: Dictionary, delta: float) -> void:
 		+ 0.15 * sin(t * 23.1 + 0.4)
 	var flicker := 1.0 - flicker_amount * clampf(0.5 + 0.5 * sines, 0.0, 1.0)
 	var energy := _smooth_light_energy * flicker
-	fire_light.light_energy = energy
+	fire_light.light_energy = energy * light_ground_gain
 
 	# The volumetric smoke sees the same flickering light the scene does.
 	set_volume_parameter("fire_light_pos", fire_light.global_position)
@@ -207,7 +213,7 @@ func set_temperature_filter(mode: int) -> void:
 ## Cold-smoke look of the fire demo: glow fades out below the Draper point, the scrolling world noise gives way to flow-anchored erosion below the billow fade,
 ## tile skipping stays conservative against the sample gate, jitter is static and the half-res upsample
 ## narrows the upsample tent from radius 2 to 1.5. Every one of these defaults to off in the shader, so a host that does not
-## call this (the explosion demo) renders as before.
+## call this (the explosion demo) renders as before; the nuclear scene borrows the soot filter and the upsample radius alone.
 func apply_smoke_look() -> void:
 	set_volume_parameter("glow_visible_from_k", SMOKE_GLOW_FROM_K)
 	set_volume_parameter("glow_visible_full_k", SMOKE_GLOW_FULL_K)
@@ -228,6 +234,8 @@ func apply_billow(billow: FireBillowConfig, cell_size_m: float) -> void:
 	if billow == null or billow.mode == 0:
 		set_volume_parameter("billow_mode", 0)
 		set_volume_parameter("billow_rest", false)
+		set_volume_parameter("cold_erosion_soot", 0.0)
+		set_volume_parameter("cold_opacity_gain", 1.0)
 		return
 	set_volume_parameter("billow_mode", billow.mode)
 	set_volume_parameter("billow_strength", billow.strength)
@@ -238,6 +246,10 @@ func apply_billow(billow: FireBillowConfig, cell_size_m: float) -> void:
 	set_volume_parameter("billow_rise_m", billow.rise_m)
 	set_volume_parameter("billow_rise_base", billow.rise_base)
 	set_volume_parameter("billow_anchor", billow.anchor)
+	set_volume_parameter("cold_erosion_soot", billow.cold_erosion_soot)
+	set_volume_parameter("cold_wavelength_m", billow.cold_wavelength_cells * cell_size_m)
+	set_volume_parameter("cold_opacity_gain", billow.cold_opacity_gain)
+	set_volume_parameter("cold_relief_m", billow.cold_relief_cells * cell_size_m)
 	var span_k := solver.display_temperature - solver.ambient_temperature
 	set_volume_parameter("billow_fade_start", clampf((billow.fade_start_k - solver.ambient_temperature) / span_k, 0.0, 1.0))
 	set_volume_parameter("billow_fade_full", clampf((billow.fade_full_k - solver.ambient_temperature) / span_k, 0.0, 1.0))
