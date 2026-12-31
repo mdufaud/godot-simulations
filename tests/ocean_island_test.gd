@@ -45,7 +45,7 @@ func _run() -> void:
 		await _check_crate()
 		for index in range(1, _demo.SCENES.size()):
 			if _demo.SCENES[index].coast == Coast.NONE:
-				await _check_ride(index)
+				await _check_open_sea(index)
 			else:
 				await _check_coast(index)
 		await _check_switching()
@@ -293,8 +293,8 @@ func _query(points: PackedVector2Array) -> PackedVector4Array:
 	return PackedVector4Array()
 
 
-## A camera that rides the sea stays over it, whatever the waves.
-func _check_ride(index: int) -> void:
+## The camera stays over the sea, whatever the waves.
+func _check_open_sea(index: int) -> void:
 	var scene: OceanSceneConfig = _demo.SCENES[index]
 	_demo.set_scene_mode(index, false)
 	if not await _wait_scene(index):
@@ -313,9 +313,9 @@ func _check_ride(index: int) -> void:
 			highest = maxf(highest, _demo._camera_water.x)
 			nearest = minf(nearest, root.get_camera_3d().global_position.y - _demo._camera_water.x)
 	_demo.set_capture_fixed_delta(0.0)
-	print("OCEAN ISLAND ride %s water %.1f..%.1f m, camera at least %.1f m over it" % [
+	print("OCEAN ISLAND open sea %s water %.1f..%.1f m, camera at least %.1f m over it" % [
 		scene.display_name, lowest, highest, nearest])
-	_check(not scene.camera_rides_water or nearest > 0.0, "%s: the camera went under water" % scene.display_name)
+	_check(nearest > 0.0, "%s: the camera went under water" % scene.display_name)
 	_check(highest - lowest > scene.sea_preset.swell_height_m * 0.5, "%s: the sea is flat" % scene.display_name)
 
 

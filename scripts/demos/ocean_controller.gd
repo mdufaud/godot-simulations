@@ -5,7 +5,6 @@ extends Node3D
 
 const SKIRT_RADIUS := 9000.0
 const MAX_CRATES := 8
-const CAMERA_RIDE_HZ := 5.0
 const OceanSpraySystem := preload("res://scripts/ocean/ocean_spray.gd")
 
 const PRESETS := [
@@ -297,7 +296,6 @@ func _process(delta: float) -> void:
 	surface_mat.set_shader_parameter("foam_feedback_enabled",
 		solver.foam_feedback_enabled and solver.foam_amount > 0.0)
 
-	_ride_water(simulation_delta * step_scale)
 	var cam := get_viewport().get_camera_3d()
 	if not _capture.measurement_active:
 		storm.update(simulation_delta, cam, simulation_delta * step_scale)
@@ -965,13 +963,6 @@ func _apply_scene_settings() -> void:
 	orbit_cam.pitch = scene.camera_pitch_deg
 	orbit_cam.yaw = scene.camera_yaw_deg
 	orbit_cam.call_deferred("_update_transform")
-
-
-func _ride_water(delta: float) -> void:
-	var scene := SCENES[current_scene_index]
-	if scene.camera_rides_water and _camera_water_valid:
-		orbit_cam.target.y = lerpf(orbit_cam.target.y, _camera_water.x + scene.camera_target.y,
-			1.0 - exp(-delta * CAMERA_RIDE_HZ))
 
 
 func _apply_mesh() -> void:

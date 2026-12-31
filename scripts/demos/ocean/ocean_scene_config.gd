@@ -13,8 +13,6 @@ enum Coast { NONE, ROCKY_ISLAND, COVE, SAND_ISLAND, CRESCENT, TWINS }
 @export var camera_distance_m := 50.0
 @export var camera_pitch_deg := -1.0
 @export var camera_yaw_deg := 0.0
-## The camera goes up and down with the sea like a boat: camera_target.y is then its height over the water.
-@export var camera_rides_water := false
 
 
 func validate() -> String:
