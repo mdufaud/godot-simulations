@@ -19,6 +19,11 @@ const GLOW_COLOR := Color(1.0, 0.6, 0.3)
 const GLOW_S := 1.0
 const GLOW_REACH_M := 1500.0
 const LENS_FADE_M := Vector2(250.0, 1200.0)
+## Visual layer of the dust and of the condensation cloud, which are marched at half resolution; 16 is the fire volume's.
+const HALF_RES_LAYER := 32
+## Over the fire volume's half-res composite, which has priority 1.
+const COMPOSITE_PRIORITY := 2
+const UPSAMPLE_RADIUS := 1.5
 ## The dust rises over the first range, then settles, thins and is gone by the end of the second.
 ## Puffs across one tile of the noise the dust and the condensation cloud are shaped with, and its texels per side.
 const PUFF_CELLS := 6
@@ -36,6 +41,8 @@ static var _puff_noise: NoiseTexture3D
 var system: ExplosionSystem
 
 var _rings: Array[Dictionary] = []
+# One pass for the dust and the cloud, on while a bank lives: the bank outlives the cloud.
+var _half_res: HalfResVolumePass
 
 
 func start() -> void:
@@ -65,6 +72,7 @@ func _on_detonated(origin: Vector3, charge: ExplosionCharge, _carry_velocity: Ve
 	var ring := {bank = bank, charge = charge, speed_mps = speed_mps, t_s = 0.0}
 	_rings.append(ring)
 	_place(ring)
+	_show_half_res(bank)
 
 
 func _process(delta: float) -> void:
@@ -76,6 +84,27 @@ func _process(delta: float) -> void:
 			_free_ring(i)
 		else:
 			_place(ring)
+	if _half_res != null:
+		_half_res.update()
+
+
+func _show_half_res(bank: MeshInstance3D) -> void:
+	if _half_res == null:
+		var camera := get_viewport().get_camera_3d()
+		if camera == null:
+			return
+		_half_res = HalfResVolumePass.new()
+		_half_res.volume = bank
+		_half_res.volume_material = bank.mesh.surface_get_material(0)
+		_half_res.camera = camera
+		_half_res.main_viewport = get_viewport()
+		_half_res.layer = HALF_RES_LAYER
+		_half_res.composite_priority = COMPOSITE_PRIORITY
+		add_child(_half_res)
+		_half_res.start()
+		_half_res.set_upsample_parameter("filter_radius", UPSAMPLE_RADIUS)
+	_half_res.volume = bank
+	_half_res.set_enabled(true)
 
 
 func _place(ring: Dictionary) -> void:
@@ -100,6 +129,8 @@ func clear() -> void:
 func _free_ring(index: int) -> void:
 	_rings[index].bank.queue_free()
 	_rings.remove_at(index)
+	if _rings.is_empty() and _half_res != null:
+		_half_res.set_enabled(false)
 
 
 static func _material() -> ShaderMaterial:

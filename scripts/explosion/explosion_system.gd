@@ -79,6 +79,7 @@ func start() -> void:
 	solver.blast_soot_half_life_s = config.soot_half_life_s
 	solver.blast_pressed_soot_half_life_s = config.pressed_soot_half_life_s
 	solver.blast_soot_keep = config.soot_keep_fraction
+	solver.blast_limiter_reverts = config.scalar_limiter_reverts
 	solver.blast_lid_base_m = config.lid_base_m
 	solver.blast_lid_thickness_m = config.lid_thickness_m
 	solver.blast_lid_damping_per_s = config.lid_damping_per_s

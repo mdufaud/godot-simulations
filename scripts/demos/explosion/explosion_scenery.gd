@@ -46,6 +46,8 @@ const RANGE_LIGHT_ATTENUATION := 1.0
 const EMISSION_STRENGTH := 12.0
 const NUKE_EMISSION_STRENGTH := 24.0
 const NUKE_FIRE_LIGHT_CORE_M := 3.0
+## At 1.5 cells the jitter prints a stipple on the thin dark crust of the cooling ball.
+const NUKE_MARCH_STEP_CELLS := 1.0
 const SUN_SHADOW_LENGTH_M := 8.0
 ## Taps at mid-step: a blue-noise offset prints a 1 px stipple into the sunlit smoke.
 const SUN_JITTER_STRENGTH := 0.0
@@ -60,8 +62,8 @@ const FRAMING := [
 		pitch = -10.0, fov = 60.0, far = 300.0, zoom_speed = 1.0, move_speed = 15.0},
 	{target = Vector3(0.0, 2.2, 0.0), distance = 15.0, min_distance = 4.0, max_distance = 40.0,
 		pitch = -22.0, fov = 60.0, far = 300.0, zoom_speed = 1.0, move_speed = 15.0},
-	{target = Vector3(0.0, 1475.0, 0.0), distance = 3900.0, min_distance = 1500.0, max_distance = 3930.0,
-		pitch = 22.0, fov = 50.0, far = 14000.0, zoom_speed = 300.0, move_speed = 1500.0},
+	{target = Vector3(0.0, 1641.0, 0.0), distance = 3900.0, min_distance = 1500.0, max_distance = 3930.0,
+		pitch = 24.5, fov = 54.0, far = 14000.0, zoom_speed = 300.0, move_speed = 1500.0},
 ]
 
 var world_env: WorldEnvironment
@@ -264,12 +266,11 @@ static func scale_volume(presentation: FirePresentation, metric_scale: float, co
 		noise_scale = 0.35 / metric_scale, emission_strength = NUKE_EMISSION_STRENGTH if metric_scale > NUKE_METRIC_SCALE else EMISSION_STRENGTH,
 		flame_absorption = 1.0 / metric_scale, smoke_absorption = config.soot_absorption_per_m,
 		steam_strength = 6.0 / metric_scale, steam_absorption = 4.0 / metric_scale,
-		march_step = 1.5 if coarse else 0.75, march_budget = 512 if coarse else 320,
+		march_step = NUKE_MARCH_STEP_CELLS if metric_scale > NUKE_METRIC_SCALE else (1.5 if coarse else 0.75), march_budget = 512 if coarse else 320,
 		external_scene_depth = false, scene_distance_tex = null,
 		noise_detail = 0.0, scroll_speed = 0.0,
 		fire_light_core_m = NUKE_FIRE_LIGHT_CORE_M * metric_scale if metric_scale > NUKE_METRIC_SCALE else 2.0,
 		exposure_temperature_k = config.exposure_temperature_k,
-		smoke_filter = 1 if metric_scale > NUKE_METRIC_SCALE else 0,
 		# The shadow tap towards the light samples the fireball's own soot and blacks out the dust around it.
 		smoke_light_taps = 0,
 	}

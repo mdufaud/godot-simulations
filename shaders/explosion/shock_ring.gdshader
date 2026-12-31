@@ -5,19 +5,21 @@ uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap, repeat
 // Offset as a fraction of the shell's apparent radius.
 uniform float bend = 0.1;
 uniform float glint = 0.0;
-// Longest refraction shift, in screen heights: a big shell would drag the sky over the horizon band.
+// Longest refraction shift, in screen heights: a wide shell would drag the sky over the horizon band.
 uniform float max_shift = 0.01;
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
+// The dust marched in the half-res pass reads the main render's distances instead of its own empty depth.
+uniform sampler2D scene_distance_tex : filter_nearest, repeat_disable;
+uniform bool external_scene_depth = false;
 // Refraction is dropped where the shifted sample lands on a surface this many times nearer or farther: it would drag sky over the horizon band.
 uniform float depth_ratio_max = 1.1;
 instance uniform float progress : hint_range(0.0, 1.0) = 0.0;
-// Small blasts: a brief thin brightening on the rim and a stronger distortion; the big ones stay refraction-only.
+// Small blasts: a brief thin brightening on the rim and a stronger distortion.
 instance uniform float rim_glow = 0.0;
 instance uniform float distortion = 1.0;
 
-// Big blasts: a second pass without refraction draws the compressed-air band and the condensation cloud behind it.
+// Big blasts: no refraction, only the compressed-air band and the condensation cloud behind it.
 uniform bool big = false;
-uniform bool refraction_pass = true;
 uniform float band_share = 0.2;
 uniform float band_alpha = 0.0;
 uniform float highlight_alpha = 0.0;
@@ -47,6 +49,8 @@ uniform float dust_glow_s = 1.0;
 uniform float dust_glow_reach_m = 1500.0;
 // Dust thins out towards the lens over this range.
 uniform vec2 dust_lens_fade_m = vec2(0.0, 1.0);
+// Age over which the raised dust near the lens starts to thin.
+uniform vec2 dust_late_s = vec2(4.5, 6.0);
 instance uniform float dust_front_m = 0.0;
 instance uniform float dust_tail_m = 1.0;
 instance uniform float dust_age_s = 0.0;
@@ -106,7 +110,7 @@ float billows(vec3 p, float footprint) {
 
 float cloud_density(vec3 p, float footprint) {
 	// The radius is ragged, so the cloud's limb is no clean circle.
-	float r = length(p) + 0.12 * puff(p * 5.0 + vec3(21.0));
+	float r = length(p) + 0.12 * puff(p * 5.0 + vec3(21.0)) + 0.1 * puff(p * 2.2 + vec3(37.0));
 	float radial = smoothstep(cloud_shares.x, mix(cloud_shares.x, cloud_shares.y, 0.7), r)
 		* (1.0 - smoothstep(cloud_shares.y - 0.07, cloud_shares.y, r));
 	float above = smoothstep(v_ground, v_ground + 0.04, p.y);
@@ -114,9 +118,23 @@ float cloud_density(vec3 p, float footprint) {
 		return 0.0;
 	}
 	vec3 q = p * vec3(4.5, 5.2, 4.5);
+	// The torn cloud is warped into wisps.
+	if (cloud_tear > 0.0) {
+		q += cloud_tear * 1.8 * vec3(puff(p * 3.1 + vec3(7.0)), puff(p * 3.1 + vec3(13.0)), puff(p * 3.1 + vec3(29.0)));
+	}
 	float patches = 0.5 + puff(OCTAVE_TURN * p * 1.9 + vec3(3.0));
-	float cover = mix(0.61, 0.85, cloud_tear);
-	float shape = smoothstep(cover, cover + 0.1, 0.68 * billows(q, footprint * 4.8) + 0.32 * patches);
+	// Regions of large masses among regions of small tufts.
+	float large = smoothstep(-0.04, 0.04, puff(p * 1.4 + vec3(11.0)));
+	float field = 0.0;
+	if (large > 0.0) {
+		// Blurred finest octaves: round masses.
+		field += large * billows(q * 0.5, footprint * 9.0);
+	}
+	if (large < 1.0) {
+		field += (1.0 - large) * billows(q * 2.1, footprint * 10.0);
+	}
+	float cover = mix(0.61, 0.68, cloud_tear) + 0.03 * (1.0 - 2.0 * large);
+	float shape = smoothstep(cover, cover + mix(0.1, 0.4, cloud_tear), 0.68 * field + 0.32 * patches) * mix(1.0, 0.45, cloud_tear);
 	return shape * radial * above * mix(1.0, 0.12, smoothstep(0.1, 0.7, p.y));
 }
 
@@ -169,15 +187,22 @@ vec4 march(bool dust, vec3 from, vec3 dir, vec2 near_span, vec2 far_span, int st
 		vec3 p = from + dir * t;
 		float footprint = max(0.6 * step_len, t * pixel_rad);
 		float density = dust ? dust_density(p, ground_y, footprint) * smoothstep(dust_lens_fade_m.x, dust_lens_fade_m.y, t) : cloud_density(p, footprint);
+		if (dust) {
+			// Late raised dust near the lens reads as flat smears across the sky: it thins over twice the reach.
+			density *= mix(1.0, smoothstep(dust_lens_fade_m.y, 2.5 * dust_lens_fade_m.y, t), smoothstep(0.3, 1.0, (p.y - ground_y) / dust_height_m.x) * smoothstep(dust_late_s.x, dust_late_s.y, dust_age_s));
+		}
 		if (density <= 0.0) {
 			continue;
 		}
 		// Gone behind the ball, and the dust thinned in front of it, all softly: the ball is never hidden and draws no rim.
 		float along = dot(p, dir);
 		float miss = length(p - dir * along);
-		if (along > 0.0) {
-			density *= dust ? smoothstep(0.9 * core, 1.4 * core, miss) : smoothstep(0.7 * core, 1.15 * core, miss);
-		} else if (dust) {
+		if (!dust) {
+			// The cloud is composited over the fire volume: it keeps off the ball on the near side too.
+			density *= smoothstep(0.7 * core, 1.15 * core, miss);
+		} else if (along > 0.0) {
+			density *= smoothstep(0.9 * core, 1.4 * core, miss);
+		} else {
 			density *= mix(0.45, 1.0, smoothstep(0.7 * core, 1.7 * core, miss));
 		}
 		float alpha;
@@ -185,7 +210,7 @@ vec4 march(bool dust, vec3 from, vec3 dir, vec2 near_span, vec2 far_span, int st
 		if (dust) {
 			alpha = 1.0 - exp(-density * dust_extinction_per_m * dust_strength * step_len);
 			float high = clamp((p.y - ground_y) / dust_height_m.y, 0.0, 1.0);
-			float lit = clamp((density - dust_density(p + sun * 0.18 * dust_billow_m, ground_y, footprint)) * 2.0 + 0.15 + 0.55 * high, 0.0, 1.0);
+			float lit = clamp((density - dust_density(p + sun * 0.24 * dust_billow_m, ground_y, footprint)) * 3.4 + 0.12 + 0.5 * high, 0.0, 1.0);
 			float glow = exp(-dust_age_s / dust_glow_s) * clamp(1.0 - (length(p.xz) - core) / dust_glow_reach_m, 0.0, 1.0);
 			colour = mix(dust_shade_color, dust_lit_color, lit) + dust_glow_color * glow * 0.6;
 		} else {
@@ -207,7 +232,7 @@ vec4 cloud(vec3 from, float jitter, float pixel_rad) {
 	vec2 hole = roots(1.0, -to_centre, dot(from, from) - inner * inner);
 	vec2 near_span = vec2(0.0, hole.x < hole.y ? min(hole.x, far) : far);
 	vec2 far_span = vec2(max(hole.y, 0.0), hole.x < hole.y ? far : 0.0);
-	return march(false, from, dir, near_span, far_span, 96, 0.008, jitter, sun_dir, v_ground, v_core, pixel_rad);
+	return march(false, from, dir, near_span, far_span, 72, 0.0095, jitter, sun_dir, v_ground, v_core, pixel_rad);
 }
 
 // The dust along the lens ray [param dir] from [param eye], both about the detonation point, stopped at [param reach] or at the ball.
@@ -255,18 +280,27 @@ void fragment() {
 		vec3 hit = far.xyz / far.w;
 		vec3 dir = normalize(mat3(INV_VIEW_MATRIX) * hit);
 		vec3 centre = MODEL_MATRIX[3].xyz;
-		vec4 bank = dust_bank(CAMERA_POSITION_WORLD - centre, dir, length(hit), -centre.y, core_share_m, jitter, abs(pixel_rad));
+		float reach = external_scene_depth ? textureLod(scene_distance_tex, SCREEN_UV, 0.0).r : length(hit);
+		vec4 bank = dust_bank(CAMERA_POSITION_WORLD - centre, dir, reach, -centre.y, core_share_m, jitter, abs(pixel_rad));
 		ALBEDO = bank.rgb / max(bank.a, 1e-4);
 		ALPHA = bank.a;
+	} else if (big) {
+		float facing = clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0);
+		// Distance from the sphere's centre on screen, 1 at the limb.
+		float x = sqrt(max(1.0 - facing * facing, 0.0));
+		// Whole stretches of the front are nearly gone.
+		float arc = smoothstep(0.3, 0.72, vnoise(v_dir * 2.3 + vec3(9.0)));
+		float band = smoothstep(1.0 - band_share, 0.96, x) * (1.0 - smoothstep(0.94, 1.0, x));
+		float edge = exp(-pow((x - 0.978) / max(0.006, fwidth(x)), 2.0));
+		float air = shell_strength * arc * clamp(band_alpha * band * band + highlight_alpha * edge, 0.0, 1.0);
+		vec4 vapour = cloud(v_dir, jitter, abs(pixel_rad));
+		float alpha = vapour.a + air * (1.0 - vapour.a);
+		ALBEDO = (vapour.rgb + vec3(1.2) * air * (1.0 - vapour.a)) / max(alpha, 1e-4);
+		ALPHA = alpha * smoothstep(0.0, ground_fade_m, v_height_m);
 	} else {
 		float facing = clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0);
 		float ring = smoothstep(0.6, 0.3, facing) * smoothstep(0.0, 0.3, facing);
 		float fade = pow(1.0 - progress, 1.5) * smoothstep(0.0, 0.05, progress);
-		float lift = 1.0;
-		if (big) {
-			lift = smoothstep(0.0, ground_fade_m, v_height_m);
-			fade = shell_strength * lift;
-		}
 		float aspect = PROJECTION_MATRIX[1][1] / PROJECTION_MATRIX[0][0];
 		vec2 outward = normalize(NORMAL.xy + vec2(1e-5));
 		vec2 offset = -vec2(outward.x / aspect, -outward.y) * min(bend * v_radius_uv, max_shift) * distortion * ring * fade;
@@ -278,18 +312,5 @@ void fragment() {
 		float flash = pow(1.0 - progress, 16.0) * ring * ring * ring;
 		ALBEDO = refracted + vec3(1.0, 0.8, 0.6) * (glint * ring * ring * fade + rim_glow * flash);
 		ALPHA = ring * fade;
-		if (big && !refraction_pass) {
-			// Distance from the sphere's centre on screen, 1 at the limb.
-			float x = sqrt(max(1.0 - facing * facing, 0.0));
-			// Whole stretches of the front are nearly gone.
-			float arc = smoothstep(0.3, 0.72, vnoise(v_dir * 2.3 + vec3(9.0)));
-			float band = smoothstep(1.0 - band_share, 0.96, x) * (1.0 - smoothstep(0.94, 1.0, x));
-			float edge = exp(-pow((x - 0.978) / max(0.006, fwidth(x)), 2.0));
-			float air = shell_strength * arc * clamp(band_alpha * band * band + highlight_alpha * edge, 0.0, 1.0);
-			vec4 vapour = cloud(v_dir, jitter, abs(pixel_rad));
-			float alpha = vapour.a + air * (1.0 - vapour.a);
-			ALBEDO = (vapour.rgb + vec3(1.2) * air * (1.0 - vapour.a)) / max(alpha, 1e-4);
-			ALPHA = alpha * lift;
-		}
 	}
 }

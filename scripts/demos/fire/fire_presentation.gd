@@ -213,7 +213,7 @@ func set_temperature_filter(mode: int) -> void:
 ## Cold-smoke look of the fire demo: glow fades out below the Draper point, the scrolling world noise gives way to flow-anchored erosion below the billow fade,
 ## tile skipping stays conservative against the sample gate, jitter is static and the half-res upsample
 ## narrows the upsample tent from radius 2 to 1.5. Every one of these defaults to off in the shader, so a host that does not
-## call this (the explosion demo) renders as before; the nuclear scene borrows the soot filter and the upsample radius alone.
+## call this (the explosion demo) renders as before; the nuclear scene borrows the upsample radius alone.
 func apply_smoke_look() -> void:
 	set_volume_parameter("glow_visible_from_k", SMOKE_GLOW_FROM_K)
 	set_volume_parameter("glow_visible_full_k", SMOKE_GLOW_FULL_K)
@@ -243,6 +243,7 @@ func apply_billow(billow: FireBillowConfig, cell_size_m: float) -> void:
 	set_volume_parameter("billow_soot", billow.crevice_soot_gain)
 	set_volume_parameter("billow_wavelength_m", billow.wavelength_cells * cell_size_m)
 	set_volume_parameter("billow_stretch_y", billow.vertical_stretch)
+	set_volume_parameter("billow_cell_gain", billow.cell_gain)
 	set_volume_parameter("billow_rise_m", billow.rise_m)
 	set_volume_parameter("billow_rise_base", billow.rise_base)
 	set_volume_parameter("billow_anchor", billow.anchor)

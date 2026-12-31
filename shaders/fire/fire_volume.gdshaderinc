@@ -283,10 +283,17 @@ float billow_signed(vec3 world_p, float ds_m) {
 	return sum / 1.75;
 }
 
-// Billow height in 0..1: |fbm|. Lobes are round, creases (0) lie on the zero set
+// Above 0 the height is 0.5 + gain x fbm: rounded bright and dark cells, with no crease line on the zero set.
+uniform float billow_cell_gain : hint_range(0.0, 8.0) = 0.0;
+
+// Billow height in 0..1: |fbm| unless billow_cell_gain is set. Lobes are round, creases (0) lie on the zero set
 // of the fbm.
+float billow_shape(float n) {
+	return clamp(billow_cell_gain > 0.0 ? 0.5 + n * billow_cell_gain : abs(n) * BILLOW_CREASE_GAIN, 0.0, 1.0);
+}
+
 float billow_height(vec3 world_p, float ds_m) {
-	return clamp(abs(billow_signed(world_p, ds_m)) * BILLOW_CREASE_GAIN, 0.0, 1.0);
+	return billow_shape(billow_signed(world_p, ds_m));
 }
 
 // The same height with the lattice carried by the flow: the fbm is read at the rest
@@ -309,7 +316,7 @@ float billow_signed_rest(vec3 world_p, vec3 d1, vec3 d2, vec2 w, float ds_m) {
 }
 
 float billow_height_rest(vec3 world_p, vec3 d1, vec3 d2, vec2 w, float ds_m) {
-	return clamp(abs(billow_signed_rest(world_p, d1, d2, w, ds_m)) * BILLOW_CREASE_GAIN, 0.0, 1.0);
+	return billow_shape(billow_signed_rest(world_p, d1, d2, w, ds_m));
 }
 
 // Standard deviation of billow_gradient_noise, which cold_signed keeps whatever octaves are resolved.

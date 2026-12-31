@@ -33,11 +33,10 @@ const GROUND_FLASH_S := 4.0
 const SHELL_DECAY_EXPONENT := 0.5
 const SHELL_FADE_FROM_M := 1100.0
 const SHELL_FADE_TO_M := 2300.0
-const SHELL_DISTORTION := 2.0
-## Compressed air: a soft band this share of the radius deep, and a faint highlight on its edge.
+## Compressed air: a faint soft band this share of the radius deep; the vapour draws the front, the edge highlight is off.
 const SHELL_BAND_SHARE := 0.2
-const SHELL_BAND_ALPHA := 0.3
-const SHELL_HIGHLIGHT_ALPHA := 0.05
+const SHELL_BAND_ALPHA := 0.08
+const SHELL_HIGHLIGHT_ALPHA := 0.0
 ## Condensation cloud behind the front: inner and outer radius as shares of the front's, extinction per radius.
 const CLOUD_SHELL_SHARES := Vector2(0.62, 0.95)
 const CLOUD_EXTINCTION := 9.0
@@ -233,7 +232,7 @@ func _shell(origin: Vector3, charge: ExplosionCharge, speed_mps: float) -> void:
 	shell.mesh = _shared_shell_mesh()
 	shell.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	shell.position = origin
-	shell.set_instance_shader_parameter("distortion", SHELL_DISTORTION)
+	shell.layers = ExplosionDustRing.HALF_RES_LAYER
 	add_child(shell)
 	_step_shell(0.0, shell, charge, speed_mps)
 	shell.set_instance_shader_parameter("core_share_m", charge.final_radius_m())
@@ -275,25 +274,23 @@ static func _shared_ring_mesh() -> SphereMesh:
 	return _ring_mesh
 
 
-## Two passes: the refraction goes under the fire volume, whose pixels the screen texture does not hold; band and cloud go over it.
+## One pass, band and cloud over the fire volume, marched at half resolution by [ExplosionDustRing].
 static func _shared_shell_mesh() -> SphereMesh:
 	if _shell_mesh == null:
-		var refraction := _shell_material(true, -1)
-		refraction.next_pass = _shell_material(false, 1)
 		_shell_mesh = SphereMesh.new()
 		_shell_mesh.radius = 1.0
 		_shell_mesh.height = 2.0
 		_shell_mesh.radial_segments = 192
 		_shell_mesh.rings = 96
-		_shell_mesh.material = refraction
+		_shell_mesh.material = _shell_material()
 	return _shell_mesh
 
 
-static func _shell_material(refraction: bool, priority: int) -> ShaderMaterial:
+static func _shell_material() -> ShaderMaterial:
 	var material := ShaderMaterial.new()
 	material.shader = RING_SHADER
-	material.render_priority = priority
-	var values := {big = true, refraction_pass = refraction, band_share = SHELL_BAND_SHARE, band_alpha = SHELL_BAND_ALPHA,
+	material.render_priority = 1
+	var values := {big = true, band_share = SHELL_BAND_SHARE, band_alpha = SHELL_BAND_ALPHA,
 		highlight_alpha = SHELL_HIGHLIGHT_ALPHA, cloud_shares = CLOUD_SHELL_SHARES, cloud_extinction = CLOUD_EXTINCTION,
 		ground_fade_m = SHELL_GROUND_FADE_M, puff_noise = ExplosionDustRing.puff_noise(),
 		puff_cells = float(ExplosionDustRing.PUFF_CELLS)}

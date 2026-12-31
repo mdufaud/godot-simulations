@@ -57,6 +57,8 @@ const VORTICITY_RAMP_S := 0.3
 @export_range(0.0, 5000.0, 1.0) var lid_base_m := 0.0
 @export_range(1.0, 2000.0, 1.0) var lid_thickness_m := 80.0
 @export_range(0.0, 20.0, 0.05) var lid_damping_per_s := 0.0
+## Scalar MacCormack values outside their source bounds revert to semi-Lagrangian (Selle 2008); off clamps them.
+@export var scalar_limiter_reverts := false
 ## Render-time billow detail; its reset_s is the period of the lattices that ride the flow.
 @export var billow := FireBillowConfig.new()
 

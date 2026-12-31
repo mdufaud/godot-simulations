@@ -484,7 +484,7 @@ void fragment() {
 					if (cold_on || (billow_on && (cold_erosion_soot <= 0.0 || billow_strength_at(sample_pos.y, s.r) > 0.0))) {
 						cold_n = billow_signed_rest(sample_pos, d1, d2, w, ds);
 						if (billow_on) {
-							billow_h = clamp(abs(cold_n) * BILLOW_CREASE_GAIN, 0.0, 1.0);
+							billow_h = billow_shape(cold_n);
 						}
 					}
 					if (cold > 0.0) {

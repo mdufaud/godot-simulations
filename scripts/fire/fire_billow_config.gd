@@ -13,6 +13,8 @@ class_name FireBillowConfig extends Resource
 @export_range(0.0, 4.0, 0.05) var crevice_soot_gain := 1.5
 ## Longest octave wavelength in grid cells.
 @export_range(0.5, 64.0, 0.5) var wavelength_cells := 8.0
+## Above 0 the crease lines give way to rounded cells of this contrast; 0 = creases.
+@export_range(0.0, 8.0, 0.1) var cell_gain := 0.0
 ## Vertical lattice scale: 0.4 stretches every feature 2.5x along y into licks.
 @export_range(0.05, 1.0, 0.01) var vertical_stretch := 1.0
 ## Height above the ground over which the strength ramps from rise_base to 1; 0 = constant.
@@ -45,6 +47,8 @@ func validate() -> String:
 		return "crevice_cooling_fraction must be within 0..0.9"
 	if crevice_soot_gain < 0.0:
 		return "crevice_soot_gain must not be negative"
+	if cell_gain < 0.0:
+		return "cell_gain must not be negative"
 	if wavelength_cells <= 0.0:
 		return "wavelength_cells must be positive"
 	if vertical_stretch < 0.05 or vertical_stretch > 1.0:
@@ -76,7 +80,7 @@ func rest_active() -> bool:
 
 ## Applies capture overrides named after the shader uniforms (billow_mode, billow_strength,
 ## billow_cool, billow_soot, billow_stretch_y, billow_rise_m, billow_rise_base,
-## billow_anchor) plus billow_wavelength_cells, billow_reset_s, billow_rest and the cold-smoke
+## billow_anchor, billow_cell_gain) plus billow_wavelength_cells, billow_reset_s, billow_rest and the cold-smoke
 ## billow_cold_erosion_soot, billow_cold_wavelength_cells, billow_cold_opacity_gain,
 ## billow_cold_relief_cells. Returns the keys it did not consume.
 func apply_overrides(values: Dictionary) -> Array[String]:
@@ -90,6 +94,7 @@ func apply_overrides(values: Dictionary) -> Array[String]:
 			"billow_soot": crevice_soot_gain = value
 			"billow_wavelength_cells": wavelength_cells = value
 			"billow_stretch_y": vertical_stretch = value
+			"billow_cell_gain": cell_gain = value
 			"billow_rise_m": rise_m = value
 			"billow_rise_base": rise_base = value
 			"billow_reset_s": reset_s = value

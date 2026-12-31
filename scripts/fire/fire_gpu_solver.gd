@@ -124,7 +124,7 @@ const STAT_MASS_SCALE := 1e9
 ##   blast_carry per slot: horizontal velocity [m/s] added once inside the source sphere, share of the O2 removed at its centre by the injection (0 = none)
 ##   blast_ring per slot: ring radius [m], ring half width [m], ring height [m], sphere lobe wavelength [m] (0 = 4 cells) or ring clump wavelength [m] (0 = a continuous band); a zero half width is a sphere
 ##   blast_sweep per slot: position at the previous simulated frame minus the current one [m], 1 for a followed source (its blast_carry velocity is then the wake the flow is brought to) else 0
-##   blast_soot soot keep unit, decay rate [1/s], base keep threshold
+##   blast_soot soot keep unit, decay rate [1/s], base keep threshold; w: scalar limiter reverts (1)
 ##   blast_relief relief max (the tile pool's largest keep-bar factor, for the soot decay), pressed soot decay rate [1/s]
 ##   turbulence curl-noise wavelength [m], band low [K], band high [K], evolution time [s]
 ##   turbulence2 curl-noise octave count (2 adds the lambda / 2 octave)
@@ -486,6 +486,8 @@ var blast_pressed_soot_half_life_s := 0.0
 var blast_soot_absorption_per_m := 0.0
 ## Above 0 the light power is what a camera exposed for this temperature sees of the gas; 0 = the net radiated watts.
 var blast_exposure_temperature_k := 0.0
+## A scalar MacCormack result outside its source bounds falls back to semi-Lagrangian instead of being clamped (FIRE_BLAST only).
+var blast_limiter_reverts := false
 ## Upward-velocity damping layer (FIRE_BLAST only): world height the ramp starts at, its thickness, full rate [1/s]; 0 rate = off.
 var blast_lid_base_m := 0.0
 var blast_lid_thickness_m := 1.0
@@ -2070,7 +2072,7 @@ func _upload_config() -> void:
 		var relief := _relief_params()
 		_put_config(v, "blast_soot", [blast_soot_keep,
 			0.0 if blast_soot_half_life_s <= 0.0 else log(2.0) / blast_soot_half_life_s,
-			TILE_ACTIVITY_THRESHOLD * tile_keep_scale, 0.0])
+			TILE_ACTIVITY_THRESHOLD * tile_keep_scale, 1.0 if blast_limiter_reverts else 0.0])
 		_put_config(v, "blast_relief", [relief.y,
 			0.0 if blast_pressed_soot_half_life_s <= 0.0 else log(2.0) / blast_pressed_soot_half_life_s, 0.0])
 		_put_config(v, "lid", [blast_lid_base_m, blast_lid_thickness_m, blast_lid_damping_per_s, 0.0])

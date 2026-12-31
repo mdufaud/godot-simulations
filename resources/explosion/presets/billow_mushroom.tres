@@ -6,9 +6,10 @@
 script = ExtResource("1_billow")
 mode = 3
 strength = 1.0
-crevice_cooling_fraction = 0.15
+crevice_cooling_fraction = 0.18
 crevice_soot_gain = 0.75
 wavelength_cells = 8.0
+cell_gain = 2.7
 vertical_stretch = 1.0
 rise_m = 0.0
 rise_base = 0.3

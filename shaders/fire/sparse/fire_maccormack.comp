@@ -10,6 +10,17 @@
 // texture that component lives in. Sharing one vec4 limiter across all three
 // would clamp each component to the others' range.
 
+// Selle et al. 2008: reverting out-of-bounds values to semi-Lagrangian avoids the grid-aligned threads the clamp leaves.
+vec4 limit_scalar(vec4 corrected, vec4 hat, vec4 lo, vec4 hi) {
+	vec4 limited = clamp(corrected, lo, hi);
+#ifdef FIRE_BLAST
+	if (cfg.blast_soot.w > 0.5) {
+		limited = mix(limited, hat, vec4(notEqual(limited, corrected)));
+	}
+#endif
+	return limited;
+}
+
 void main() {
 	ivec3 c = cell_coord();
 	// See fire_advect: the forward and backward traces reconstruct the same 33
@@ -60,11 +71,11 @@ void main() {
 
 	SAMPLE_TRI(load_scal_src, scal_src, back, vhat, vlo, vhi);
 	SAMPLE_TRI(load_scal_fwd, scal_fwd, fwd, vtld, vign_lo, vign_hi);
-	vec4 scal_new = clamp(vhat + 0.5 * (load_scal_src(c) - vtld), vlo, vhi);
+	vec4 scal_new = limit_scalar(vhat + 0.5 * (load_scal_src(c) - vtld), vhat, vlo, vhi);
 
 	SAMPLE_TRI(load_scal2_src, scal2_src, back, vhat, vlo, vhi);
 	SAMPLE_TRI(load_scal2_fwd, scal2_fwd, fwd, vtld, vign_lo, vign_hi);
-	vec4 scal2_new = clamp(vhat + 0.5 * (load_scal2_src(c) - vtld), vlo, vhi);
+	vec4 scal2_new = limit_scalar(vhat + 0.5 * (load_scal2_src(c) - vtld), vhat, vlo, vhi);
 
 	store_scal_dst(c, vec4(
 			clamp(scal_new.x, cfg.thermo.x, cfg.thermo.w),

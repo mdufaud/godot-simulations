@@ -5,7 +5,7 @@ const RANGE_CONFIG := preload("res://resources/explosion/presets/range.tres")
 const FIREBALL_RANGE_CONFIG := preload("res://resources/explosion/presets/fireball_range.tres")
 const BARREL_CHARGE := preload("res://resources/explosion/presets/barrel_charge.tres")
 const FIREBALL_CHARGE := preload("res://resources/explosion/presets/fireball_charge.tres")
-const TEST_COUNT := 23
+const TEST_COUNT := 24
 const SMOKE_TARGET_S := [20.0, 60.0, 180.0]
 const DILUTION_ALLOWANCE := 1.4
 ## Longest the smoke may stay over the floor with a free pool, dilution left out.
@@ -36,6 +36,7 @@ func _initialize() -> void:
 	_test_settings_rules()
 	_test_framing()
 	_test_dust_ring()
+	_test_half_res_release()
 	_test_front_law()
 	_test_white_out()
 	_test_presets()
@@ -714,6 +715,32 @@ func _test_framing() -> void:
 	_check(lid.lid_damping_per_s > 0.0 and lens_to_top < nuke.pitch + nuke.fov * 0.5 and lens_to_top > nuke.pitch - nuke.fov * 0.5,
 		"the mushroom lid is on and its top is inside the default vertical view, got %.1f deg" % lens_to_top)
 	orbit.free()
+	camera.free()
+	_completed += 1
+
+
+func _test_half_res_release() -> void:
+	var camera := Camera3D.new()
+	root.add_child(camera)
+	var kept := CompositorEffect.new()
+	camera.compositor = Compositor.new()
+	camera.compositor.compositor_effects = [kept]
+	var volume := MeshInstance3D.new()
+	root.add_child(volume)
+	var pass_node := HalfResVolumePass.new()
+	pass_node.volume = volume
+	pass_node.volume_material = ShaderMaterial.new()
+	pass_node.camera = camera
+	pass_node.main_viewport = root
+	root.add_child(pass_node)
+	pass_node.start()
+	_check(camera.compositor.compositor_effects.size() == 2, "the half-res pass adds its effect to the camera")
+	pass_node.volume_material.set_shader_parameter("external_scene_depth", true)
+	var material := pass_node.volume_material
+	pass_node.free()
+	_check(material.get_shader_parameter("external_scene_depth") == false, "a freed half-res pass leaves a shared material marching against its own depth")
+	_check(camera.compositor.compositor_effects == [kept], "a freed half-res pass takes back its own compositor effect alone")
+	volume.free()
 	camera.free()
 	_completed += 1
 
