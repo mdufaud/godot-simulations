@@ -14,6 +14,8 @@ extends RefCounted
 ## rendering thread (RenderingDevice is not thread safe).
 
 const SHADER_DIR := "res://shaders/fire/sparse/"
+## Hash and Bridson curl noise, shared with SmokeSolver.
+const CURL_NOISE_PATH := "res://shaders/volume/curl_noise.comp"
 ## Logical pool budgets the menu cycles through. The last rung asks for the large
 ## 4096-slot atlas; see [member atlas_slots] and [method atlas_slots_for_budget].
 const POOL_BUDGETS := [1536, 1792, FireTilePool.NSLOTS, FireTilePool.NSLOTS_LARGE]
@@ -1069,7 +1071,7 @@ func init_render() -> void:
 		+ glsl_defines() + FireTilePool.glsl_header(slots) \
 		+ "#define FMT_DISPLAY %s\n" % display_fmt_name
 	if blast_enabled:
-		preamble += "#define FIRE_BLAST\n"
+		preamble += "#define FIRE_BLAST\n" + FileAccess.get_file_as_string(CURL_NOISE_PATH) + "\n"
 	_rest_built = _rest_wanted()
 	if _rest_built:
 		preamble += "#define FIRE_REST\n"

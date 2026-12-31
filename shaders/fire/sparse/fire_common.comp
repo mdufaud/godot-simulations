@@ -484,12 +484,6 @@ vec3 cell_to_world(ivec3 c) {
 }
 
 #ifdef FIRE_BLAST
-float blast_hash(vec3 q) {
-	q = fract(q * 0.3183099 + 0.1);
-	q *= 17.0;
-	return fract(q.x * q.y * q.z * (q.x + q.y + q.z));
-}
-
 // Trilinear value noise in [0, 1].
 float blast_noise(vec3 p) {
 	vec3 i = floor(p);
@@ -500,66 +494,6 @@ float blast_noise(vec3 p) {
 	float x01 = mix(blast_hash(i + vec3(0, 0, 1)), blast_hash(i + vec3(1, 0, 1)), f.x);
 	float x11 = mix(blast_hash(i + vec3(0, 1, 1)), blast_hash(i + vec3(1, 1, 1)), f.x);
 	return mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z);
-}
-
-// Quintic value noise in [-1, 1] with its analytic gradient wrt the lattice coordinate.
-vec4 blast_noise_grad(vec3 p) {
-	vec3 i = floor(p);
-	vec3 f = fract(p);
-	vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-	vec3 du = 30.0 * f * f * (f - 1.0) * (f - 1.0);
-	float a = blast_hash(i);
-	float b = blast_hash(i + vec3(1, 0, 0));
-	float c = blast_hash(i + vec3(0, 1, 0));
-	float d = blast_hash(i + vec3(1, 1, 0));
-	float e = blast_hash(i + vec3(0, 0, 1));
-	float g = blast_hash(i + vec3(1, 0, 1));
-	float h = blast_hash(i + vec3(0, 1, 1));
-	float k = blast_hash(i + vec3(1, 1, 1));
-	float k1 = b - a;
-	float k2 = c - a;
-	float k3 = e - a;
-	float k4 = a - b - c + d;
-	float k5 = a - c - e + h;
-	float k6 = a - b - e + g;
-	float k7 = -a + b + c - d + e - g - h + k;
-	float n = a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z
-		+ k6 * u.z * u.x + k7 * u.x * u.y * u.z;
-	vec3 grad = du * vec3(k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z,
-		k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x,
-		k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y);
-	return vec4(2.0 * n - 1.0, 2.0 * grad);
-}
-
-// One component of the curl of a vector potential made of three noise fields,
-// scaled by the wavelength so it stays O(1) (Bridson 2007). The lattice is rotated off
-// the grid axes and drifts one wavelength per evolution_s, so the pattern neither aligns
-// with the 8-cell tiles nor stands still.
-const mat3 BLAST_LATTICE = mat3(0.648638, 0.682114, -0.337622,
-	-0.574003, 0.729721, 0.371520, 0.499789, -0.047186, 0.864861);
-const vec3 BLAST_DRIFT = vec3(0.57, 0.31, -0.76);
-const vec3 BLAST_PSI_Y = vec3(37.0, 11.0, 23.0);
-const vec3 BLAST_PSI_Z = vec3(71.0, 47.0, 5.0);
-
-float blast_curl_axis(vec3 p, int axis, mat3 lattice) {
-	if (axis == 0) {
-		vec3 gz = blast_noise_grad(p + BLAST_PSI_Z).yzw * lattice;
-		vec3 gy = blast_noise_grad(p + BLAST_PSI_Y).yzw * lattice;
-		return gz.y - gy.z;
-	}
-	if (axis == 1) {
-		vec3 gx = blast_noise_grad(p).yzw * lattice;
-		vec3 gz = blast_noise_grad(p + BLAST_PSI_Z).yzw * lattice;
-		return gx.z - gz.x;
-	}
-	vec3 gy = blast_noise_grad(p + BLAST_PSI_Y).yzw * lattice;
-	vec3 gx = blast_noise_grad(p).yzw * lattice;
-	return gy.x - gx.y;
-}
-
-float blast_curl_noise(vec3 x, float t, int axis, float wavelength_m, float evolution_s) {
-	vec3 p = BLAST_LATTICE * (x / wavelength_m) + BLAST_DRIFT * (t / evolution_s);
-	return blast_curl_axis(p, axis, BLAST_LATTICE);
 }
 
 // Second octave: its own rotation of the lattice, drift direction and phase, so it
