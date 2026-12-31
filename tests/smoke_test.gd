@@ -1,7 +1,7 @@
 extends "res://tests/test_case.gd"
 ## Value gates of the smoke core: config and preset validation, grid sizing,
 ## push-constant layout, obstacle, emitter and light packing, emitter schedules,
-## push-stroke plane math and the GDScript mesh voxelizer. No scene, no GPU.
+## push-ray source and the GDScript mesh voxelizer. No scene, no GPU.
 
 const PRESET_DIR := "res://resources/smoke/presets/"
 const CONTROLLER := "res://scripts/demos/smoke_controller.gd"
@@ -19,7 +19,6 @@ func _initialize() -> void:
 	_test_source_cap()
 	_test_push_source()
 	_test_pack_light()
-	_test_splat_hit()
 	_test_voxelizer()
 	_finish("smoke")
 
@@ -59,8 +58,8 @@ func _test_grid_sizing() -> void:
 	config.domain_size_m = Vector3(12.0, 4.0, 4.0)
 	_check(config.grid_dims() == Vector3i(153, 51, 51), "tunnel grid is %s" % config.grid_dims())
 	config.domain_size_m = Vector3(6.0, 9.0, 6.0)
-	config.grid_cell_budget = 3100000
-	_check(config.grid_dims() == Vector3i(127, 191, 127), "ultra grid is %s" % config.grid_dims())
+	config.grid_cell_budget = SmokeQualityProfile.GRID_CELL_BUDGET[SmokeQualityProfile.Tier.ULTRA]
+	_check(config.grid_dims() == Vector3i(149, 224, 149), "ultra grid is %s" % config.grid_dims())
 	config.grid_cell_budget = 400000
 	config.light_downsample = 4
 	_check(config.light_dims() == Vector3i(16, 25, 16), "quarter light grid is %s" % config.light_dims())
@@ -179,13 +178,19 @@ func _test_emitter() -> void:
 	emitter.velocity_mps = Vector3(2.0, 0.0, 0.0)
 	emitter.relax_hz = 5.0
 	emitter.color = Color(0.9, 0.1, 0.2)
+	emitter.turbulence_mps = 0.4
 	var packed := emitter.pack(2.0, 3.0, 0.5)
 	_check(packed.size() == SmokeSolver.SOURCE_VEC4S * 4, "emitter packs %d floats" % packed.size())
 	_check(is_equal_approx(packed[3], 8.0) and is_equal_approx(packed[7], -30.0)
 		and is_equal_approx(packed[8], 1.0) and is_equal_approx(packed[11], 5.0),
 		"emitter scales are not applied")
-	_check(is_equal_approx(packed[12], 0.9) and is_equal_approx(packed[13], 0.1)
-		and is_equal_approx(packed[14], 0.2), "emitter colour is not packed: %s" % packed)
+	var albedo := emitter.color.srgb_to_linear()
+	_check(is_equal_approx(packed[12], albedo.r) and is_equal_approx(packed[13], albedo.g)
+		and is_equal_approx(packed[14], albedo.b), "emitter colour is not packed linear: %s" % packed)
+	var push := SmokeSolver.pack_ray_push(Vector3.ZERO, Vector3(0.6, -0.8, 0.0), 0.3,
+		Vector3.ZERO, 1.0)
+	_check(Vector3(push[12], push[13], push[14]).is_equal_approx(Vector3(0.6, -0.8, 0.0)),
+		"ray push direction is not packed as is: %s" % push)
 
 
 ## A preset names its scene action exactly when it has an emitter to fire.
@@ -218,15 +223,27 @@ func _test_push_source() -> void:
 	pointer._stroke_previous = pointer._stroke_point
 	pointer._process(0.1)
 	_check(pointer.pack_source().is_empty(), "a still push stroke emits a source")
+	pointer._ray_origin = Vector3(0.0, 1.0, 5.0)
+	pointer._ray_direction = Vector3(0.0, 0.0, -1.0)
 	pointer._stroke_point += Vector3(0.2, 0.0, 0.0)
 	pointer._process(0.1)
 	var push := pointer.pack_source()
+	var smoothed := 2.0 * (1.0 - exp(-0.1 / SmokePointer.PUSH_SMOOTHING_S))
 	_check(push.size() == SmokeSolver.SOURCE_VEC4S * 4 and is_equal_approx(push[3], 0.0)
-		and is_equal_approx(push[8], 2.0) and is_equal_approx(push[11], 30.0)
-		and push == pointer.pack_source(), "push stroke is not a steady 2 m/s source: %s" % push)
-	pointer._stroke_point += Vector3(5.0, 0.0, 0.0)
-	pointer._process(0.1)
-	_check(is_equal_approx(pointer.pack_source()[8], 6.0), "push stroke speed is not capped at 6 m/s")
+		and is_equal_approx(push[8], smoothed) and is_equal_approx(push[11], 30.0)
+		and push == pointer.pack_source(), "push stroke is not a steady %f m/s source: %s" % [
+			smoothed, push])
+	_check(push.slice(0, 3) == PackedFloat32Array([0.0, 1.0, 5.0])
+		and push.slice(12, 16) == PackedFloat32Array([0.0, 0.0, -1.0, -1.0]),
+		"push source does not carry the cursor ray: %s" % push)
+	for i in 4:
+		pointer._stroke_point += Vector3(5.0, 0.0, 0.0)
+		pointer._process(0.1)
+	_check(pointer.pack_source()[8] <= 6.0 and pointer.pack_source()[8] > 5.9,
+		"push stroke speed is not capped at 6 m/s: %f" % pointer.pack_source()[8])
+	for i in 12:
+		pointer._process(1.0 / 60.0)
+	_check(pointer.pack_source().is_empty(), "a cursor still for 0.2 s keeps pushing")
 	pointer._stroke_point += Vector3(0.2, 0.0, 0.0)
 	pointer._process(0.1)
 	_check(pointer._release() and pointer.pack_source().is_empty(), "a released stroke emits a source")
@@ -257,15 +274,6 @@ func _test_pack_light() -> void:
 		"an omni light packs a cone")
 	spot.free()
 	omni.free()
-
-
-func _test_splat_hit() -> void:
-	var hit = SmokePointer.splat_hit(Vector3(1, 2, 10), Vector3(0, 0, -1), Vector3.ZERO, Vector3(0, 0, 1))
-	_check(hit != null and (hit as Vector3).distance_to(Vector3(1, 2, 0)) < 1e-6, "plane hit is %s" % hit)
-	_check(SmokePointer.splat_hit(Vector3(0, 0, 10), Vector3(1, 0, 0), Vector3.ZERO,
-		Vector3(0, 0, 1)) == null, "parallel ray hit the plane")
-	_check(SmokePointer.splat_hit(Vector3(0, 0, 10), Vector3(0, 0, 1), Vector3.ZERO,
-		Vector3(0, 0, 1)) == null, "plane behind the ray was hit")
 
 
 func _test_voxelizer() -> void:

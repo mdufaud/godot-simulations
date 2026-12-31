@@ -25,10 +25,10 @@ domain_size_m = Vector3(10, 5, 5)
 domain_origin_m = Vector3(-5, 0, -2.5)
 buoyancy_mps2_per_k = 0.01
 smoke_weight_mps2 = 0.0
-density_decay_hz = 0.25
+density_decay_hz = 0.6
 temperature_decay_hz = 1.0
-velocity_decay_hz = 0.05
-vorticity_confinement = 0.6
+velocity_decay_hz = 0.25
+vorticity_confinement = 0.0
 wind_relax_hz = 0.0
 extinction_per_m = 6.0
 scattering_albedo = 0.92
@@ -36,86 +36,93 @@ phase_g = 0.5
 
 [sub_resource type="Resource" id="Resource_jybp6"]
 script = ExtResource("2_hnmrn")
-position_m = Vector3(-4.2, 2.5, 0)
-extent_m = Vector3(0.35, 1.0, 1.0)
+position_m = Vector3(-4.55, 2.5, 0)
+extent_m = Vector3(0.35, 0.95, 0.95)
 density_per_s = 0.0
-velocity_mps = Vector3(10, 0, 0)
+velocity_mps = Vector3(15, 0, 0)
 relax_hz = 40.0
-pulse_period_s = 2.5
-pulse_on_s = 0.2
-trigger_s = 0.2
+pulse_period_s = 5.0
+pulse_on_s = 0.16
+trigger_s = 0.16
 
 [sub_resource type="Resource" id="Resource_lip0"]
 script = ExtResource("2_hnmrn")
-position_m = Vector3(-3.55, 2.5, 0.55)
-extent_m = Vector3(0.2, 0.26, 0.26)
-density_per_s = 25.0
-pulse_period_s = 2.5
-pulse_on_s = 0.2
-trigger_s = 0.2
+position_m = Vector3(-3.7, 2.5, 0.4)
+extent_m = Vector3(0.15, 0.18, 0.18)
+density_per_s = 40.0
+pulse_period_s = 5.0
+pulse_on_s = 0.16
+trigger_s = 0.16
 
 [sub_resource type="Resource" id="Resource_lip1"]
 script = ExtResource("2_hnmrn")
-position_m = Vector3(-3.55, 2.8889, 0.3889)
-extent_m = Vector3(0.2, 0.26, 0.26)
-density_per_s = 25.0
-pulse_period_s = 2.5
-pulse_on_s = 0.2
-trigger_s = 0.2
+position_m = Vector3(-3.7, 2.7828, 0.2828)
+extent_m = Vector3(0.15, 0.18, 0.18)
+density_per_s = 40.0
+pulse_period_s = 5.0
+pulse_on_s = 0.16
+trigger_s = 0.16
 
 [sub_resource type="Resource" id="Resource_lip2"]
 script = ExtResource("2_hnmrn")
-position_m = Vector3(-3.55, 3.05, 0)
-extent_m = Vector3(0.2, 0.26, 0.26)
-density_per_s = 25.0
-pulse_period_s = 2.5
-pulse_on_s = 0.2
-trigger_s = 0.2
+position_m = Vector3(-3.7, 2.9, 0)
+extent_m = Vector3(0.15, 0.18, 0.18)
+density_per_s = 40.0
+pulse_period_s = 5.0
+pulse_on_s = 0.16
+trigger_s = 0.16
 
 [sub_resource type="Resource" id="Resource_lip3"]
 script = ExtResource("2_hnmrn")
-position_m = Vector3(-3.55, 2.8889, -0.3889)
-extent_m = Vector3(0.2, 0.26, 0.26)
-density_per_s = 25.0
-pulse_period_s = 2.5
-pulse_on_s = 0.2
-trigger_s = 0.2
+position_m = Vector3(-3.7, 2.7828, -0.2828)
+extent_m = Vector3(0.15, 0.18, 0.18)
+density_per_s = 40.0
+pulse_period_s = 5.0
+pulse_on_s = 0.16
+trigger_s = 0.16
 
 [sub_resource type="Resource" id="Resource_lip4"]
 script = ExtResource("2_hnmrn")
-position_m = Vector3(-3.55, 2.5, -0.55)
-extent_m = Vector3(0.2, 0.26, 0.26)
-density_per_s = 25.0
-pulse_period_s = 2.5
-pulse_on_s = 0.2
-trigger_s = 0.2
+position_m = Vector3(-3.7, 2.5, -0.4)
+extent_m = Vector3(0.15, 0.18, 0.18)
+density_per_s = 40.0
+pulse_period_s = 5.0
+pulse_on_s = 0.16
+trigger_s = 0.16
 
 [sub_resource type="Resource" id="Resource_lip5"]
 script = ExtResource("2_hnmrn")
-position_m = Vector3(-3.55, 2.1111, -0.3889)
-extent_m = Vector3(0.2, 0.26, 0.26)
-density_per_s = 25.0
-pulse_period_s = 2.5
-pulse_on_s = 0.2
-trigger_s = 0.2
+position_m = Vector3(-3.7, 2.2172, -0.2828)
+extent_m = Vector3(0.15, 0.18, 0.18)
+density_per_s = 40.0
+pulse_period_s = 5.0
+pulse_on_s = 0.16
+trigger_s = 0.16
 
 [sub_resource type="Resource" id="Resource_lip6"]
 script = ExtResource("2_hnmrn")
-position_m = Vector3(-3.55, 1.95, 0)
-extent_m = Vector3(0.2, 0.26, 0.26)
-density_per_s = 25.0
-pulse_period_s = 2.5
-pulse_on_s = 0.2
-trigger_s = 0.2
+position_m = Vector3(-3.7, 2.1, 0)
+extent_m = Vector3(0.15, 0.18, 0.18)
+density_per_s = 40.0
+pulse_period_s = 5.0
+pulse_on_s = 0.16
+trigger_s = 0.16
 
 [sub_resource type="Resource" id="Resource_lip7"]
 script = ExtResource("2_hnmrn")
-position_m = Vector3(-3.55, 2.1111, 0.3889)
-extent_m = Vector3(0.2, 0.26, 0.26)
-density_per_s = 25.0
-pulse_period_s = 2.5
-pulse_on_s = 0.2
-trigger_s = 0.2
+position_m = Vector3(-3.7, 2.2172, 0.2828)
+extent_m = Vector3(0.15, 0.18, 0.18)
+density_per_s = 40.0
+pulse_period_s = 5.0
+pulse_on_s = 0.16
+trigger_s = 0.16
+
+[sub_resource type="Resource" id="Resource_screen"]
+script = ExtResource("2_hnmrn")
+position_m = Vector3(-3.9, 2.5, 0)
+extent_m = Vector3(1.1, 1.3, 1.3)
+density_per_s = 0.0
+relax_hz = 2.5
 
 [resource]
 script = ExtResource("3_sbpam")
@@ -124,7 +131,7 @@ hint = "Pulses of air through the drum's nozzle roll up into smoke rings that sa
 layout = 2
 environment = SubResource("Environment_studio")
 config = SubResource("Resource_7ia4f")
-emitters = Array[ExtResource("2_hnmrn")]([SubResource("Resource_jybp6"), SubResource("Resource_lip0"), SubResource("Resource_lip1"), SubResource("Resource_lip2"), SubResource("Resource_lip3"), SubResource("Resource_lip4"), SubResource("Resource_lip5"), SubResource("Resource_lip6"), SubResource("Resource_lip7")])
+emitters = Array[ExtResource("2_hnmrn")]([SubResource("Resource_jybp6"), SubResource("Resource_lip0"), SubResource("Resource_lip1"), SubResource("Resource_lip2"), SubResource("Resource_lip3"), SubResource("Resource_lip4"), SubResource("Resource_lip5"), SubResource("Resource_lip6"), SubResource("Resource_lip7"), SubResource("Resource_screen")])
 action_icon = "🎯"
 action_label = "Fire"
 camera_target_m = Vector3(-1, 2.5, 0)

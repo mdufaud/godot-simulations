@@ -6,8 +6,8 @@ extends RefCounted
 ## transmittance volume toward the sun and the zenith for self-shadowing.
 ##
 ## Owns every RenderingDevice resource of the grid. The host assigns [member config],
-## feeds emitters and obstacles each frame, and binds [method density_texture_rid]
-## and [method light_texture_rid] to a renderer once [method is_ready].
+## feeds emitters, obstacles and lights each frame, and binds [method density_texture_rid]
+## [method light_texture_rid] and [method local_light_texture_rid] to a renderer once [method is_ready].
 ##
 ## [codeblock]
 ## var solver := SmokeSolver.new()
@@ -16,6 +16,7 @@ extends RefCounted
 ## # each frame:
 ## solver.set_sources(packed_emitters)
 ## solver.set_obstacles(packed_bodies)
+## solver.set_lights(renderer.light_data, renderer.light_count)
 ## solver.light_direction = sun.global_basis.z
 ## solver.advance(clock.advance(delta))
 ## # teardown:
@@ -23,6 +24,8 @@ extends RefCounted
 ## [/codeblock]
 
 const SHADER_DIR := "res://shaders/smoke/"
+## Hash and Bridson curl noise, shared with FireGpuSolver.
+const CURL_NOISE_PATH := "res://shaders/volume/curl_noise.comp"
 const STAGES: Array[String] = ["obstacles", "advect", "maccormack", "forces", "curl",
 	"vorticity", "divergence", "project", "light", "mg_smooth", "mg_restrict", "mg_prolong",
 	"lfm_advect", "lfm_forward", "lfm_march", "lfm_pull", "lfm_error", "lfm_correct",
@@ -81,7 +84,8 @@ const STAGE_RK2 := 64
 const FORCE_PROBE_S := 0.001
 ## Reinit closed-solve V-cycles: 4 leaves less divergence than a step's own projection.
 const REINIT_VCYCLES := 4
-## Full-resolution fields and their float32 channels; "light" is the downsampled extra.
+## Full-resolution fields and their float32 channels; "light" and "local_light" are the
+## downsampled extras.
 ## A velocity field is one texture per axis and binds as an array of the three.
 const GRID_FIELDS := {"velocity_x": 1, "velocity_y": 1, "velocity_z": 1, "velocity_tmp_x": 1,
 	"velocity_tmp_y": 1, "velocity_tmp_z": 1, "velocity_hat_x": 1, "velocity_hat_y": 1,
@@ -112,12 +116,16 @@ var _buffers := {}
 var _sampler := RID()
 var _dims := Vector3i.ZERO
 var _light_dims := Vector3i.ZERO
+var _lights := PackedFloat32Array()
+var _light_count := 0
 var _running := false
 var _running_mutex := Mutex.new()
 var _sources := PackedFloat32Array()
 var _obstacles := PackedFloat32Array()
 var _static_occupancy := PackedFloat32Array()
 var _timing_store := GpuTimingStore.new()
+# Render thread: simulated seconds since start, drives the source turbulence.
+var _sim_time := 0.0
 # Render thread: step of the current flow-map cycle.
 var _flow_step := 0
 # Render thread: substeps since the rest lattices started, and which of the pair is the source.
@@ -179,6 +187,12 @@ func set_obstacles(packed: PackedFloat32Array) -> void:
 	_obstacles = packed.slice(0, MAX_OBSTACLES * OBSTACLE_VEC4S * 4)
 
 
+## Local lights to shadow inside the smoke: [member SmokeRenderer.light_data] rows.
+func set_lights(packed: PackedFloat32Array, count: int) -> void:
+	_lights = packed.duplicate()
+	_light_count = count
+
+
 ## Per-cell solid fraction in x-fastest order, for the next [method start] and,
 ## when running, uploaded at once.
 func set_static_occupancy(occupancy: PackedFloat32Array) -> void:
@@ -200,7 +214,7 @@ func advance(substeps: int) -> void:
 	var pc := make_push_constants(source_count(), _obstacles.size() / (OBSTACLE_VEC4S * 4), 0)
 	RenderingServer.call_on_render_thread(_advance_render.bind(maxi(substeps, 0),
 		config.pressure_vcycles, pc, _sources.to_byte_array(), _obstacles.to_byte_array(),
-		rest_period_steps()))
+		rest_period_steps(), _lights.to_byte_array(), _light_count))
 
 
 ## Reset period of the detail lattices in substeps: even, so the half-period offset of
@@ -232,6 +246,11 @@ func detail_noise_texture_rid() -> RID:
 
 func light_texture_rid() -> RID:
 	return _textures.get("light", RID())
+
+
+## Optical depth toward each local light, one channel per light row.
+func local_light_texture_rid() -> RID:
+	return _textures.get("local_light", RID())
 
 
 func dye_texture_rid() -> RID:
@@ -297,13 +316,27 @@ func make_push_constants(sources: int, obstacles: int, parity: int) -> PackedByt
 
 static func pack_source(position_m: Vector3, extent_m: Vector3, density_per_s: float,
 		heat_k_per_s: float, velocity_mps: Vector3, relax_hz: float,
-		color: Color = Color.WHITE) -> PackedFloat32Array:
+		color: Color = Color.WHITE, turbulence_mps: float = 0.0) -> PackedFloat32Array:
+	var albedo := color.srgb_to_linear()
 	return PackedFloat32Array([
 		position_m.x, position_m.y, position_m.z, density_per_s,
 		extent_m.x, extent_m.y, extent_m.z, heat_k_per_s,
 		velocity_mps.x, velocity_mps.y, velocity_mps.z, relax_hz,
-		color.r, color.g, color.b, 0.0,
+		albedo.r, albedo.g, albedo.b, turbulence_mps,
 	])
+
+
+## A tube of [param radius_m] around the half-line from [param origin_m] that pulls the air
+## to [param velocity_mps] and adds nothing: the colour slot holds the direction, w = -1.
+static func pack_ray_push(origin_m: Vector3, direction: Vector3, radius_m: float,
+		velocity_mps: Vector3, relax_hz: float) -> PackedFloat32Array:
+	var dir := direction.normalized()
+	var packed := pack_source(origin_m, Vector3.ONE * radius_m, 0.0, 0.0, velocity_mps, relax_hz,
+		Color.WHITE, -1.0)
+	packed[12] = dir.x
+	packed[13] = dir.y
+	packed[14] = dir.z
+	return packed
 
 
 static func pack_sphere(center_m: Vector3, radius_m: float, linear_mps: Vector3,
@@ -403,6 +436,7 @@ static func glsl_defines() -> String:
 		"#define SOURCE_VEC4S %d" % SOURCE_VEC4S,
 		"#define OBSTACLE_VEC4S %d" % OBSTACLE_VEC4S,
 		"#define OBSTACLE_SPHERE %d" % OBSTACLE_SPHERE,
+		"#define LIGHT_TEXELS %d" % SmokeRenderer.LIGHT_TEXELS,
 		"#define STAGE_SCALARS_ONLY %d" % STAGE_SCALARS_ONLY,
 		"#define STAGE_VELOCITY_ONLY %d" % STAGE_VELOCITY_ONLY,
 		"#define STAGE_MAP_START %d" % STAGE_MAP_START,
@@ -451,6 +485,8 @@ func _init_render(dims: Vector3i, light_dims: Vector3i, occupancy: PackedByteArr
 		var source := FileAccess.get_file_as_string(SHADER_DIR + "smoke_%s.comp" % stage)
 		if stage.begins_with("lfm_"):
 			source = FileAccess.get_file_as_string(SHADER_DIR + "smoke_lfm_common.comp") + "\n" + source
+		if stage == "forces":
+			source = FileAccess.get_file_as_string(CURL_NOISE_PATH) + "\n" + source
 		if MG_LEVELS_BINDING.has(stage):
 			source = "#define MG_LEVELS_BINDING %d\n" % MG_LEVELS_BINDING[stage] \
 				+ FileAccess.get_file_as_string(SHADER_DIR + "smoke_mg_common.comp") + "\n" + source
@@ -471,6 +507,8 @@ func _init_render(dims: Vector3i, light_dims: Vector3i, occupancy: PackedByteArr
 		_textures["mg_b%d" % level] = _create_texture(levels[level], CHANNEL_FORMATS[2])
 		_textures["mg_p%d" % level] = _create_texture(levels[level], CHANNEL_FORMATS[1])
 	_textures["light"] = _create_texture(light_dims, CHANNEL_FORMATS[2])
+	_textures["local_light"] = _create_texture(light_dims,
+		RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT)
 	if rest:
 		for key in REST_KEYS:
 			_textures[key] = _create_texture(
@@ -480,6 +518,8 @@ func _init_render(dims: Vector3i, light_dims: Vector3i, occupancy: PackedByteArr
 			RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM)
 	_buffers["sources"] = _rd.storage_buffer_create(MAX_SOURCES * SOURCE_VEC4S * 16)
 	_buffers["obstacles"] = _rd.storage_buffer_create(MAX_OBSTACLES * OBSTACLE_VEC4S * 16)
+	_buffers["lights"] = _rd.storage_buffer_create(
+		SmokeRenderer.MAX_VOLUME_LIGHTS * SmokeRenderer.LIGHT_TEXELS * 16)
 	var level_params := mg_level_params(dims).to_byte_array()
 	_buffers["mg_levels"] = _rd.storage_buffer_create(level_params.size(), level_params)
 	var sampler_state := RDSamplerState.new()
@@ -514,7 +554,8 @@ func _init_render(dims: Vector3i, light_dims: Vector3i, occupancy: PackedByteArr
 		_make_set("mg_restrict", fields, "mg_restrict%d" % level)
 		_make_set("mg_prolong", fields.duplicate(), "mg_prolong%d" % level)
 	_make_set("project", [_image("pressure"), _image("walls"), _image("velocity")])
-	_make_set("light", [_sampled("scalar"), _image("light")])
+	_make_set("light", [_sampled("scalar"), _image("light"), _image("local_light"),
+		_storage("lights")])
 	if rest:
 		_make_set("rest", [_sampled("velocity"), _sampled("rest1_a"), _sampled("rest2_a"),
 			_image("rest1_b"), _image("rest2_b"), _image("rest1_out"), _image("rest2_out")], "rest0")
@@ -533,12 +574,16 @@ func _init_render(dims: Vector3i, light_dims: Vector3i, occupancy: PackedByteArr
 	if flow_maps:
 		_make_flow_map_sets()
 	_flow_step = 0
+	_sim_time = 0.0
 	_set_ready(true)
 
 
 # Leapfrog: step 0 goes half a step from u0, step 1 one step from the first
 # mid-step velocity, later steps two steps from the one before last.
 func _make_flow_map_sets() -> void:
+	_make_set("forces", [_image("velocity"), _image("scalar_tmp"), _image("obstacle"),
+		_image("velocity"), _image("scalar"), _storage("sources"), _image("walls"),
+		_image("dye_tmp"), _image("dye")], "forces_scalars")
 	for step in FLOW_MAP_STEPS:
 		var velocity := "lfm_mid%d" % step
 		_make_set("forces", [_image(velocity), _image("scalar"), _image("obstacle"),
@@ -569,7 +614,8 @@ func _make_flow_map_sets() -> void:
 
 
 func _advance_render(substeps: int, vcycles: int, pc: PackedByteArray,
-		sources: PackedByteArray, obstacles: PackedByteArray, rest_steps: int) -> void:
+		sources: PackedByteArray, obstacles: PackedByteArray, rest_steps: int,
+		lights: PackedByteArray, light_count: int) -> void:
 	if _rd == null or _pipelines.is_empty():
 		return
 	var quanta := substeps
@@ -578,6 +624,8 @@ func _advance_render(substeps: int, vcycles: int, pc: PackedByteArray,
 		_rd.buffer_update(_buffers["sources"], 0, sources.size(), sources)
 	if not obstacles.is_empty():
 		_rd.buffer_update(_buffers["obstacles"], 0, obstacles.size(), obstacles)
+	if light_count > 0:
+		_rd.buffer_update(_buffers["lights"], 0, lights.size(), lights)
 	var dims := _dims_of("scalar")
 	var groups := _groups(dims)
 	var face_groups := _groups(dims + Vector3i.ONE)
@@ -594,15 +642,16 @@ func _advance_render(substeps: int, vcycles: int, pc: PackedByteArray,
 		var fine := pc.duplicate()
 		fine.encode_float(32, pc.decode_float(32) / split)
 		for substep in substeps * split:
-			cl = _flow_map_step(cl, fine, vcycles, maccormack)
+			cl = _flow_map_step(cl, _timed(fine), vcycles, maccormack)
 		substeps = 0
 	for substep in substeps:
+		var timed := _timed(pc)
 		if maccormack:
 			_dispatch(cl, "advect", pc, face_groups, "advect_hat")
 			_dispatch(cl, "maccormack", pc, face_groups)
 		else:
 			_dispatch(cl, "advect", pc, face_groups)
-		_dispatch(cl, "forces", pc, face_groups)
+		_dispatch(cl, "forces", timed, face_groups)
 		cl = _mark(cl, "smoke/advect")
 		_dispatch(cl, "curl", pc, groups)
 		_dispatch(cl, "vorticity", pc, face_groups)
@@ -617,10 +666,20 @@ func _advance_render(substeps: int, vcycles: int, pc: PackedByteArray,
 		for step in quanta:
 			_rest_step(cl, pc, _groups(_dims_of("rest1_a")), rest_steps)
 		cl = _mark(cl, "smoke/rest")
-	_dispatch(cl, "light", pc, _groups(_dims_of("light")))
+	var light_pc := pc.duplicate()
+	light_pc.encode_s32(96, light_count)
+	_dispatch(cl, "light", light_pc, _groups(_dims_of("light")))
 	cl = _mark(cl, "smoke/light")
 	_rd.compute_list_end()
 	_rd.capture_timestamp("smoke/end")
+
+
+# The step's push constants at the current simulated time, which then advances by its dt.
+func _timed(pc: PackedByteArray) -> PackedByteArray:
+	var out := pc.duplicate()
+	out.encode_float(76, _sim_time)
+	_sim_time += pc.decode_float(32)
+	return out
 
 
 # One substep of the detail lattices. Lattice k resets on the substep its phase is 0.
@@ -659,7 +718,7 @@ func _flow_map_step(cl: int, pc: PackedByteArray, vcycles: int, maccormack: bool
 		_dispatch(cl, "maccormack", scalars, face_groups)
 	else:
 		_dispatch(cl, "advect", scalars, face_groups)
-	_dispatch(cl, "forces", scalars, face_groups)
+	_dispatch(cl, "forces", scalars, face_groups, "forces_scalars")
 	cl = _mark(cl, "smoke/lfm_scalars")
 	var force := _with_flags(pc, STAGE_VELOCITY_ONLY | STAGE_FORCE_FIELD)
 	force.encode_float(32, FORCE_PROBE_S)
@@ -765,11 +824,12 @@ func _clear_render() -> void:
 		return
 	for field in ["velocity", "velocity_tmp", "scalar", "scalar_tmp", "dye", "dye_tmp", "pressure",
 			"divergence",
-			"curl", "light", "lfm_u0", "lfm_force", "lfm_error", "rest1_a", "rest1_b", "rest2_a",
+			"curl", "light", "local_light", "lfm_u0", "lfm_force", "lfm_error", "rest1_a", "rest1_b", "rest2_a",
 			"rest2_b", "rest1_out", "rest2_out"]:
 		for rid in _texture_ids(field):
 			_rd.texture_clear(rid, Color(0, 0, 0, 0), 0, 1, 0, 1)
 	_flow_step = 0
+	_sim_time = 0.0
 	_rest_count = 0
 	_rest_parity = 0
 	_rest_steps = 0

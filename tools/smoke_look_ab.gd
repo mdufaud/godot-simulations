@@ -10,7 +10,7 @@ extends SceneTree
 ##     tier=1 preset=0 out=tmp/p3/smoke label=med variants=base,new
 ##
 ## Variants: base (HEAD shader, light interpolated as transmittance), base_march05,
-## base_nojit, base_scale1, new, new_nocubic, new_nojit, new_march05, new_scale1.
+## base_nojit, base_scale1, new, new_nojit, new_march05, new_scale1.
 ## ds=N overrides the light downsample (rebuilds, so a separate run per value).
 
 const BASE_SHADER := "res://tmp/p3/smoke/volume_base.gdshader"
@@ -147,8 +147,6 @@ func _apply_variant(variant: String, tier_march: float) -> void:
 	if variant.ends_with("nojit"):
 		code = code.replace(JITTER_LINE, "float jitter = 0.5;") if is_base \
 			else code.replace("const bool JITTER = true;", "const bool JITTER = false;")
-	if variant.contains("nocubic"):
-		code = code.replace("const bool CUBIC_FILTER = true;", "const bool CUBIC_FILTER = false;")
 	if variant.ends_with("nodetail"):
 		_demo.solver.config.detail_erosion_fraction = 0.0
 	_demo.set_quality_value("volume_half_res", variant.contains("half"))

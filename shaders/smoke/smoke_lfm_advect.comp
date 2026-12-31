@@ -12,6 +12,11 @@ vec3 trace(vec3 x, float h) {
 	return x - h * advecting_at(x - 0.5 * h * advecting_at(x));
 }
 
+vec4 advected_face(sampler3D field, ivec3 t, int a, float h) {
+	vec3 source = trace(face_pos(t, a), h);
+	return vec4(past_open_side(source) ? outside_velocity(a) : n2_face(field, source, a).x);
+}
+
 void main() {
 	ivec3 t = ivec3(gl_GlobalInvocationID);
 	if (any(greaterThan(t, pc.dims.xyz))) {
@@ -19,12 +24,12 @@ void main() {
 	}
 	float h = pc.wind.w / pc.domain.w;
 	if (face_valid(t, 0)) {
-		imageStore(velocity_out[0], t, vec4(n2_face(source_field[0], trace(face_pos(t, 0), h), 0).x));
+		imageStore(velocity_out[0], t, advected_face(source_field[0], t, 0, h));
 	}
 	if (face_valid(t, 1)) {
-		imageStore(velocity_out[1], t, vec4(n2_face(source_field[1], trace(face_pos(t, 1), h), 1).x));
+		imageStore(velocity_out[1], t, advected_face(source_field[1], t, 1, h));
 	}
 	if (face_valid(t, 2)) {
-		imageStore(velocity_out[2], t, vec4(n2_face(source_field[2], trace(face_pos(t, 2), h), 2).x));
+		imageStore(velocity_out[2], t, advected_face(source_field[2], t, 2, h));
 	}
 }

@@ -31,11 +31,11 @@ temperature_decay_hz = 0.15
 velocity_decay_hz = 0.05
 vorticity_confinement = 0.3
 wind_relax_hz = 0.0
-extinction_per_m = 9.0
+extinction_per_m = 20.0
 scattering_albedo = 0.97
 phase_g = 0.4
 smoke_color = Color(1, 1, 1, 1)
-ambient_strength = 0.3
+ambient_strength = 0.15
 
 [sub_resource type="Resource" id="Emitter_fog_left"]
 script = ExtResource("2_emit")
@@ -45,6 +45,7 @@ density_per_s = 10.0
 heat_k_per_s = -60.0
 velocity_mps = Vector3(0, -0.1, 1.4)
 relax_hz = 2.0
+turbulence_mps = 0.9
 
 [sub_resource type="Resource" id="Emitter_fog_right"]
 script = ExtResource("2_emit")
@@ -54,6 +55,7 @@ density_per_s = 10.0
 heat_k_per_s = -60.0
 velocity_mps = Vector3(0, -0.1, 1.4)
 relax_hz = 2.0
+turbulence_mps = 0.9
 
 [sub_resource type="Resource" id="Emitter_jet_left"]
 script = ExtResource("2_emit")
@@ -63,6 +65,7 @@ density_per_s = 30.0
 heat_k_per_s = -80.0
 velocity_mps = Vector3(0, 9, 0)
 relax_hz = 20.0
+turbulence_mps = 1.65
 trigger_s = 1.0
 
 [sub_resource type="Resource" id="Emitter_jet_right"]
@@ -73,6 +76,7 @@ density_per_s = 30.0
 heat_k_per_s = -80.0
 velocity_mps = Vector3(0, 9, 0)
 relax_hz = 20.0
+turbulence_mps = 1.65
 trigger_s = 1.0
 
 [resource]
@@ -88,6 +92,7 @@ action_label = "CO₂ jets"
 camera_target_m = Vector3(0, 1.3, -1)
 camera_distance_m = 9.5
 camera_pitch_deg = -9.0
-sun_elevation_deg = 60.0
+sun_elevation_deg = 14.0
+sun_azimuth_deg = 180.0
 sun_color = Color(0.6, 0.7, 1, 1)
-sun_energy = 0.15
+sun_energy = 0.25

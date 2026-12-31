@@ -6,6 +6,9 @@ layout(set = 0, binding = 2, rgba32f) uniform restrict readonly image3D jacobian
 layout(set = 0, binding = 3, r32f) uniform restrict writeonly image3D pulled[3];
 
 vec3 start_at(vec3 p) {
+	if (past_open_side(p)) {
+		return vec3(outside_velocity(0), outside_velocity(1), outside_velocity(2));
+	}
 	return field_at(start_field[0], start_field[1], start_field[2], p);
 }
 

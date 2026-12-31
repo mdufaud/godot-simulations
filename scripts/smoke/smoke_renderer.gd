@@ -12,10 +12,15 @@ const MAX_VOLUME_LIGHTS := 4
 ## Texels per light row of the light table.
 const LIGHT_TEXELS := 4
 
+## Rows of the last [method set_lights], LIGHT_TEXELS vec4 each, and their number: what
+## SmokeSolver.set_lights takes, so row i is shadowed in channel i.
+var light_data := PackedFloat32Array()
+var light_count := 0
 var material := ShaderMaterial.new()
 var shadow_material := ShaderMaterial.new()
 var _density_texture: Texture3DRD
 var _light_texture: Texture3DRD
+var _local_light_texture: Texture3DRD
 var _dye_texture: Texture3DRD
 var _noise_texture: Texture3DRD
 var _rest_textures: Array[Texture3DRD] = []
@@ -47,10 +52,13 @@ func bind(solver: SmokeSolver) -> void:
 	_density_texture.texture_rd_rid = solver.density_texture_rid()
 	_light_texture = Texture3DRD.new()
 	_light_texture.texture_rd_rid = solver.light_texture_rid()
+	_local_light_texture = Texture3DRD.new()
+	_local_light_texture.texture_rd_rid = solver.local_light_texture_rid()
 	_dye_texture = Texture3DRD.new()
 	_dye_texture.texture_rd_rid = solver.dye_texture_rid()
 	material.set_shader_parameter("density_tex", _density_texture)
 	material.set_shader_parameter("light_tex", _light_texture)
+	material.set_shader_parameter("local_light_tex", _local_light_texture)
 	material.set_shader_parameter("dye_tex", _dye_texture)
 	_rest_textures.clear()
 	material.set_shader_parameter("rest_uv_scale", Vector3(solver.grid_dims())
@@ -74,7 +82,8 @@ func is_bound() -> bool:
 
 func release() -> void:
 	visible = false
-	for texture in [_density_texture, _light_texture, _dye_texture, _noise_texture]:
+	for texture in [_density_texture, _light_texture, _local_light_texture, _dye_texture,
+			_noise_texture]:
 		if texture != null:
 			texture.texture_rd_rid = RID()
 	for rest in _rest_textures:
@@ -82,6 +91,7 @@ func release() -> void:
 	_rest_textures.clear()
 	_density_texture = null
 	_light_texture = null
+	_local_light_texture = null
 	_dye_texture = null
 	_noise_texture = null
 	material.set_shader_parameter("detail_noise_tex", null)
@@ -89,6 +99,7 @@ func release() -> void:
 	material.set_shader_parameter("rest2_tex", null)
 	material.set_shader_parameter("density_tex", null)
 	material.set_shader_parameter("light_tex", null)
+	material.set_shader_parameter("local_light_tex", null)
 	material.set_shader_parameter("dye_tex", null)
 	shadow_material.set_shader_parameter("light_tex", null)
 
@@ -104,7 +115,7 @@ func sync(config: SmokeConfig, sun_direction: Vector3, sun_radiance: Color,
 	material.set_shader_parameter("phase_g", config.phase_g)
 	material.set_shader_parameter("detail_threshold_density",
 		config.detail_threshold_density() if _rest_textures.size() == 2 and _rest_textures[0].texture_rd_rid.is_valid() else 0.0)
-	material.set_shader_parameter("detail_wavelength_m", config.detail_wavelength_m)
+	material.set_shader_parameter("detail_wavelength_cells", config.detail_wavelength_cells)
 	material.set_shader_parameter("smoke_color", config.smoke_color)
 	material.set_shader_parameter("sun_direction", sun_direction)
 	material.set_shader_parameter("sun_radiance", sun)
@@ -114,9 +125,11 @@ func sync(config: SmokeConfig, sun_direction: Vector3, sun_radiance: Color,
 	shadow_material.set_shader_parameter("ambient_radiance", ambient)
 
 
-## The first MAX_VOLUME_LIGHTS visible lights light the smoke, unshadowed inside it.
+## The first MAX_VOLUME_LIGHTS visible lights light the smoke; the solver shadows them
+## inside it from [member light_data].
 func set_lights(lights: Array[Light3D]) -> void:
 	var count := 0
+	light_data.clear()
 	for light in lights:
 		if count == MAX_VOLUME_LIGHTS:
 			break
@@ -125,8 +138,11 @@ func set_lights(lights: Array[Light3D]) -> void:
 		var row := pack_light(light, light.global_transform.translated(-position))
 		for texel in LIGHT_TEXELS:
 			_light_table.set_pixel(texel, count, row[texel])
+			light_data.append_array(PackedFloat32Array([row[texel].r, row[texel].g,
+				row[texel].b, row[texel].a]))
 		count += 1
 	_light_table_texture.update(_light_table)
+	light_count = count
 	material.set_shader_parameter("light_count", count)
 
 

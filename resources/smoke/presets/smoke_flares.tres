@@ -43,11 +43,11 @@ velocity_decay_hz = 0.05
 vorticity_confinement = 1.0
 wind_speed_mps = 0.7
 wind_relax_hz = 0.3
-extinction_per_m = 7.0
+extinction_per_m = 25.0
 scattering_albedo = 0.9
 phase_g = 0.3
 smoke_color = Color(1, 1, 1, 1)
-ambient_strength = 0.6
+ambient_strength = 1.0
 
 [sub_resource type="Resource" id="Emitter_red"]
 script = ExtResource("2_emit")
@@ -58,6 +58,7 @@ color = Color(0.92, 0.1, 0.08, 1)
 heat_k_per_s = 150.0
 velocity_mps = Vector3(0, 1.2, 0)
 relax_hz = 3.0
+turbulence_mps = 0.3
 
 [sub_resource type="Resource" id="Emitter_orange"]
 script = ExtResource("2_emit")
@@ -68,6 +69,7 @@ color = Color(1, 0.5, 0.04, 1)
 heat_k_per_s = 150.0
 velocity_mps = Vector3(0, 1.2, 0)
 relax_hz = 3.0
+turbulence_mps = 0.3
 
 [sub_resource type="Resource" id="Emitter_violet"]
 script = ExtResource("2_emit")
@@ -78,6 +80,7 @@ color = Color(0.55, 0.18, 0.9, 1)
 heat_k_per_s = 150.0
 velocity_mps = Vector3(0, 1.2, 0)
 relax_hz = 3.0
+turbulence_mps = 0.3
 
 [sub_resource type="Resource" id="Emitter_gust"]
 script = ExtResource("2_emit")

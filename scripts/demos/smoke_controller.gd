@@ -139,12 +139,13 @@ func _process(delta: float) -> void:
 		speed_scale) + pointer.pack_source())
 	solver.set_obstacles(props.pack_obstacles())
 	solver.light_direction = sun.global_basis.z
-	solver.advance(quanta)
-	volume.sync(solver.config, sun.global_basis.z, sun.light_color * sun.light_energy,
-		world.environment.ambient_light_color * world.environment.ambient_light_energy)
 	var lights: Array[Light3D] = [torch]
 	lights.append_array(props.volume_lights())
 	volume.set_lights(lights)
+	solver.set_lights(volume.light_data, volume.light_count)
+	solver.advance(quanta)
+	volume.sync(solver.config, sun.global_basis.z, sun.light_color * sun.light_energy,
+		world.environment.ambient_light_color * world.environment.ambient_light_energy)
 	profiler.poll(delta)
 
 

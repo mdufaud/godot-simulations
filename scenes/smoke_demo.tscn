@@ -37,6 +37,7 @@ script = ExtResource("1_controller")
 environment = SubResource("Environment_smoke")
 
 [node name="Sun" type="DirectionalLight3D" parent="."]
+light_volumetric_fog_energy = 0.0
 light_color = Color(1, 0.95, 0.88, 1)
 light_energy = 1.6
 shadow_enabled = true

@@ -22,8 +22,16 @@ const FLARE_RADIUS_M := 0.04
 const FLARE_LENGTH_M := 0.24
 const FLARE_DENSITY_PER_S := 6.0
 const FLARE_HEAT_K_PER_S := 150.0
+## A thrown flare burns like the preset's standing ones: their first emitter owns the jet.
+const FLARE_PRESET := preload("res://resources/smoke/presets/smoke_flares.tres")
 const GROUND_SIZE_M := 600.0
 const SPOT_SWEEP_M := Vector2(2.2, 1.0)
+## Vortex cannon drum along x, walls 0.2 m thick: closed to the grid down to the Low tier.
+const DRUM_HALF_LENGTH_M := 0.8
+const DRUM_WALL_M := 0.2
+const DRUM_OUTER_RADIUS_M := 0.95
+const DRUM_ORIFICE_RADIUS_M := 0.5
+const DRUM_SEGMENTS := 48
 
 var shadow_material: Material
 var _static_meshes: Array[MeshInstance3D] = []
@@ -70,12 +78,9 @@ func build(preset: SmokePreset) -> void:
 			_add_crate(Vector3(2.5, 0.3, 1.2))
 		SmokePreset.Layout.CANNON:
 			_add_ground(_material(Color(0.035, 0.035, 0.04), 0.0, 0.95))
-			# The drum is not baked: its piston emitter pushes the air inside it.
-			_add_visual(_cylinder_mesh(1.05, 1.05, 1.6), _shaded(METAL), Vector3(-4.15, 2.5, 0.0),
-				Vector3(0.0, 0.0, PI * 0.5))
+			# Hollow drum, open at the back so the piston draws air, orifice plate in front.
+			_add_baked(_drum_mesh(), _shaded(METAL), Vector3(-4.15, 2.5, 0.0))
 			_add_baked(_box_mesh(Vector3(0.8, 1.45, 0.6)), _shaded(METAL), Vector3(-4.15, 0.72, 0.0))
-			_add_baked(_torus_mesh(0.55, 1.1), _shaded(METAL), Vector3(-3.3, 2.5, 0.0),
-				Vector3(0.0, 0.0, PI * 0.5))
 			_add_baked(_torus_mesh(0.85, 0.95), _material(Color(0.85, 0.32, 0.08), 0.3, 0.4),
 				Vector3(0.6, 2.5, 0.0), Vector3(0.0, 0.0, PI * 0.5))
 			_add_baked(_box_mesh(Vector3(0.08, 1.55, 0.08)), _shaded(METAL), Vector3(0.6, 0.775, 0.0))
@@ -184,12 +189,14 @@ func pack_sources(emitters: Array[SmokeEmitter], time_s: float, action_s: float,
 	for emitter in emitters:
 		if emitter.is_on(time_s, action_s):
 			packed.append_array(emitter.pack(rate_scale, heat_scale, speed_scale))
+	var jet := FLARE_PRESET.emitters[0]
 	for flare in _flares:
 		if time_s - float(flare.get_meta("thrown_s")) < FLARE_SMOKE_S:
 			packed.append_array(SmokeSolver.pack_source(
 				flare.global_position + Vector3.UP * FLARE_LENGTH_M, Vector3.ONE * 0.25,
-				FLARE_DENSITY_PER_S * rate_scale, FLARE_HEAT_K_PER_S * heat_scale, Vector3.ZERO, 0.0,
-				flare.get_meta("color")))
+				FLARE_DENSITY_PER_S * rate_scale, FLARE_HEAT_K_PER_S * heat_scale,
+				jet.velocity_mps * speed_scale, jet.relax_hz, flare.get_meta("color"),
+				jet.turbulence_mps * speed_scale))
 	return packed
 
 
@@ -357,6 +364,35 @@ func _remove_flare(flare: RigidBody3D) -> void:
 	_flares.erase(flare)
 	_lights.erase(flare.get_meta("light"))
 	flare.queue_free()
+
+
+## Closed solid of revolution about x: the voxelizer needs a watertight mesh.
+func _drum_mesh() -> ArrayMesh:
+	var inner := DRUM_OUTER_RADIUS_M - DRUM_WALL_M
+	var plate := DRUM_HALF_LENGTH_M - DRUM_WALL_M
+	# (x, radius) loop of the wall's cross section.
+	var profile: Array[Vector2] = [Vector2(-DRUM_HALF_LENGTH_M, inner),
+		Vector2(-DRUM_HALF_LENGTH_M, DRUM_OUTER_RADIUS_M),
+		Vector2(DRUM_HALF_LENGTH_M, DRUM_OUTER_RADIUS_M),
+		Vector2(DRUM_HALF_LENGTH_M, DRUM_ORIFICE_RADIUS_M), Vector2(plate, DRUM_ORIFICE_RADIUS_M),
+		Vector2(plate, inner)]
+	var surface := SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	surface.set_smooth_group(-1)
+	for i in profile.size():
+		var from := profile[i]
+		var to := profile[(i + 1) % profile.size()]
+		for segment in DRUM_SEGMENTS:
+			var a := TAU * segment / DRUM_SEGMENTS
+			var b := TAU * ((segment + 1) % DRUM_SEGMENTS) / DRUM_SEGMENTS
+			var quad: Array[Vector3] = [Vector3(from.x, from.y * cos(a), from.y * sin(a)),
+				Vector3(to.x, to.y * cos(a), to.y * sin(a)),
+				Vector3(to.x, to.y * cos(b), to.y * sin(b)),
+				Vector3(from.x, from.y * cos(b), from.y * sin(b))]
+			for corner in [0, 1, 2, 0, 2, 3]:
+				surface.add_vertex(quad[corner])
+	surface.generate_normals()
+	return surface.commit()
 
 
 func _box_mesh(size_m: Vector3) -> BoxMesh:

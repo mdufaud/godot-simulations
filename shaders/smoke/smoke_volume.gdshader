@@ -1,13 +1,15 @@
 shader_type spatial;
 // Front-to-back raymarch of the smoke density through the domain box. The proxy
 // has no rotation, so object space differs from world space by a translation.
-render_mode unshaded, blend_mix, cull_front, depth_draw_never, depth_test_disabled;
-
-#include "res://shaders/volume/volume_filtering.gdshaderinc"
+// fog_disabled: engine fog is evaluated at the proxy's back face, far behind the smoke,
+// and washes its colour toward the haze.
+render_mode unshaded, blend_mix, cull_front, depth_draw_never, depth_test_disabled, fog_disabled;
 
 uniform sampler3D density_tex : filter_linear, repeat_disable;
 // Optical depth toward the sun (r) and the zenith (g), interpolated before exp().
 uniform sampler3D light_tex : filter_linear, repeat_disable;
+// Optical depth toward each light_table row, one channel per light.
+uniform sampler3D local_light_tex : filter_linear, repeat_disable;
 // Density-weighted albedo of the sources: dye / density is the local smoke colour.
 uniform sampler3D dye_tex : filter_linear, repeat_disable;
 // Flow-carried detail lattices: xyz rest displacement m, w blend weight.
@@ -17,7 +19,7 @@ uniform sampler3D rest2_tex : filter_linear, repeat_disable;
 uniform vec3 rest_uv_scale = vec3(1.0);
 // Density removed at the noise trough (the most a sample loses); 0 disables the detail.
 uniform float detail_threshold_density = 0.0;
-uniform float detail_wavelength_m = 0.6;
+uniform float detail_wavelength_cells = 3.0;
 // Periodic detail noise tile (rgb = octaves as n / 2 + 1 / 2) and the coarsest octave's
 // lattice cells across it.
 uniform sampler3D detail_noise_tex : filter_linear, repeat_enable;
@@ -45,6 +47,8 @@ uniform vec3 ambient_radiance = vec3(0.3);
 uniform sampler2D light_table : filter_nearest, repeat_disable;
 uniform int light_count = 0;
 
+#include "res://shaders/volume/detail_erosion.gdshaderinc"
+
 // Multiple scattering (Wrenninge 2015): octave i sees the smoke OCTAVE_EXTINCTION^i
 // as thick, weighs OCTAVE_WEIGHT^i and scatters with a phase OCTAVE_PHASE^i as
 // eccentric. Weights are normalized so unshadowed smoke keeps its single-scatter
@@ -53,17 +57,14 @@ const int OCTAVES = 3;
 const float OCTAVE_EXTINCTION = 0.5;
 const float OCTAVE_WEIGHT = 0.5;
 const float OCTAVE_PHASE = 0.5;
-// Cubic B-spline density where the trilinear density says there is smoke; the dye stays
-// trilinear, its ratio to the trilinear density is the smooth smoke colour.
-const bool CUBIC_FILTER = true;
 const bool JITTER = true;
-const float CUBIC_MIN_DENSITY = 1e-4;
-const float CUBIC_MIN_TRANSMITTANCE = 0.02;
+// Below this density the dye and the detail are not sampled.
+const float SMOKY_MIN_DENSITY = 1e-4;
 // The remap fades out between these multiples of the threshold density.
 const float DETAIL_FADE_LO = 2.0;
 const float DETAIL_FADE_HI = 6.0;
-// Largest share of the local density the noise may remove (above 1 cuts holes).
-const float DETAIL_RELATIVE_MAX = 1.7;
+// Largest share of the local density the noise may remove; below 1 it never cuts a hole.
+const float DETAIL_RELATIVE_MAX = 0.5;
 
 // Signed fbm in about [-1, 1]: three octaves read from one fetch of the periodic noise
 // tile (smoke_noise.comp, octave o in channel o at 2^o times the frequency). The coarsest
@@ -71,7 +72,7 @@ const float DETAIL_RELATIVE_MAX = 1.7;
 // so no octave is narrower than the march can resolve.
 float detail_signed(vec3 p, float ds) {
 	const vec3 OCTAVE_SCALE = vec3(1.0, 0.5, 0.25);
-	float wavelength = max(detail_wavelength_m, 2.0 * ds);
+	float wavelength = max(detail_wavelength_cells * cell_size_m, 2.0 * ds);
 	vec3 octaves = texture(detail_noise_tex, p / (wavelength * detail_noise_period)).rgb * 2.0 - 1.0;
 	vec3 amp = OCTAVE_SCALE * smoothstep(vec3(ds), vec3(2.0 * ds), wavelength * OCTAVE_SCALE);
 	return clamp(dot(octaves, amp) / (0.6 * (OCTAVE_SCALE.x + OCTAVE_SCALE.y + OCTAVE_SCALE.z)), -1.0, 1.0);
@@ -94,27 +95,8 @@ float detail_carve(vec3 p, vec3 d1, vec3 d2, vec2 w, float ds) {
 	return clamp(n / norm, -1.0, 1.0);
 }
 
-// The carve value is close to Gaussian (std DETAIL_NOISE_STD, measured on the noise tile at
-// the Medium to Ultra steps, 0.19 at Low); its normal CDF turns it into a level uniform on [0, 1], which
-// threshold_remap's mean relies on. tanh form of the normal CDF, error under 2e-3.
+// Std of the carve value, measured on the noise tile at the Medium to Ultra steps (0.19 at Low).
 const float DETAIL_NOISE_STD = 0.215;
-
-float detail_level(float carve) {
-	float z = -carve / DETAIL_NOISE_STD;
-	return 0.5 + 0.5 * tanh(0.7978846 * (z + 0.044715 * z * z * z));
-}
-
-// Subtractive threshold: a level in [0, t_eff] is taken off the density and the
-// rest scaled so the mean over the uniform level is the raw density. t_eff is capped at
-// DETAIL_RELATIVE_MAX of the density: thin haze is cut into holes (1 - 1 / MAX of it
-// vanishes, the survivors reach 2 * MAX times the raw density; the rescale is not capped
-// or the mean would drop) but not into detached flakes; a thick edge loses up to t_max and breaks into filaments. The mean
-// is unchanged, so smoke_light.comp can keep reading the raw density.
-float threshold_remap(float rho, float level, float t_max) {
-	float t_eff = min(t_max, DETAIL_RELATIVE_MAX * rho);
-	float mean_cut = t_eff <= rho ? rho - 0.5 * t_eff : rho * rho / (2.0 * t_eff);
-	return max(rho - level * t_eff, 0.0) * rho / mean_cut;
-}
 
 varying vec3 pos_obj;
 varying vec3 cam_obj;
@@ -151,10 +133,30 @@ float phase(float g, float cos_theta) {
 	return (1.0 - g * g) / (denom * sqrt(denom));
 }
 
+// Sum of the multiple-scattering octaves for one light seen through optical depth od.
+float scattered(float od, float cos_theta) {
+	float weight_sum = (1.0 - pow(OCTAVE_WEIGHT, float(OCTAVES))) / (1.0 - OCTAVE_WEIGHT);
+	float total = 0.0;
+	float extinction = 1.0;
+	float weight = 1.0 / weight_sum;
+	float eccentricity = phase_g;
+	for (int o = 0; o < OCTAVES; o++) {
+		total += weight * phase(eccentricity, cos_theta) * exp(-od * extinction);
+		extinction *= OCTAVE_EXTINCTION;
+		weight *= OCTAVE_WEIGHT;
+		eccentricity *= OCTAVE_PHASE;
+	}
+	return total;
+}
+
 // In-scattered radiance of the light table at p, with Godot's own range window,
-// distance decay and spot cone falloff.
-vec3 local_lights(vec3 p, vec3 ray_dir) {
+// distance decay and spot cone falloff, self-shadowed with the sun's octaves.
+vec3 local_lights(vec3 p, vec3 uvw, vec3 ray_dir) {
 	vec3 total = vec3(0.0);
+	if (light_count == 0) {
+		return total;
+	}
+	vec4 depth = texture(local_light_tex, uvw);
 	for (int l = 0; l < light_count; l++) {
 		vec4 head = texelFetch(light_table, ivec2(0, l), 0);
 		vec4 radiance = texelFetch(light_table, ivec2(1, l), 0);
@@ -171,7 +173,9 @@ vec3 local_lights(vec3 p, vec3 ray_dir) {
 			float rim = max(1e-4, (1.0 - scos) / (1.0 - cone.w));
 			falloff *= 1.0 - pow(rim, texelFetch(light_table, ivec2(3, l), 0).x);
 		}
-		total += radiance.rgb * falloff * phase(phase_g, dot(l_dir, ray_dir));
+		if (falloff > 0.0) {
+			total += radiance.rgb * falloff * scattered(depth[l], dot(l_dir, ray_dir));
+		}
 	}
 	return total;
 }
@@ -208,27 +212,25 @@ void fragment() {
 		// Open sides and top fade out instead of cutting the plume at the box.
 		vec3 inset = half_size - abs(p);
 		float edge = min(min(inset.x, inset.z), half_size.y - p.y);
-		float linear_density = texture(density_tex, uvw).r;
-		float raw_density = linear_density;
+		// Trilinear on purpose: a cubic B-spline is approximating and softens the field.
+		float raw_density = texture(density_tex, uvw).r;
 		vec3 raw_dye = vec3(0.0);
-		bool smoky = linear_density > CUBIC_MIN_DENSITY;
+		bool smoky = raw_density > SMOKY_MIN_DENSITY;
 		if (smoky) {
 			raw_dye = texture(dye_tex, uvw).rgb;
-			if (CUBIC_FILTER && transmittance > CUBIC_MIN_TRANSMITTANCE) {
-				raw_density = max(sample_bspline_3d(density_tex, uvw).r, 1e-6);
-			}
 		}
 		float shaped = raw_density;
 		if (detail_threshold_density > 0.0 && smoky && raw_density < DETAIL_FADE_HI * detail_threshold_density) {
 			vec4 r1 = texture(rest1_tex, uvw * rest_uv_scale);
 			vec4 r2 = texture(rest2_tex, uvw * rest_uv_scale);
-			float trough = detail_level(detail_carve(p, r1.xyz, r2.xyz, vec2(r1.w, r2.w), ds));
-			float cut = threshold_remap(raw_density, trough, detail_threshold_density);
-			shaped = mix(cut, raw_density, smoothstep(DETAIL_FADE_LO, DETAIL_FADE_HI, raw_density / detail_threshold_density));
+			float trough = detail_level(detail_carve(p, r1.xyz, r2.xyz, vec2(r1.w, r2.w), ds),
+				DETAIL_NOISE_STD);
+			shaped = threshold_remap(raw_density, trough, detail_threshold_density, DETAIL_RELATIVE_MAX,
+				vec2(DETAIL_FADE_LO, DETAIL_FADE_HI));
 		}
 		float density = shaped * smoothstep(0.0, edge_fade_m, edge);
 		if (density > 1e-4) {
-			vec3 albedo = tint * clamp(raw_dye / max(linear_density, 1e-6), 0.0, 1.0);
+			vec3 albedo = tint * clamp(raw_dye / max(raw_density, 1e-6), 0.0, 1.0);
 			float absorbed = 1.0 - exp(-extinction_per_m * density * ds);
 			vec2 light = texture(light_tex, uvw).rg; // optical depth
 			float log_sun = -light.r;
@@ -238,7 +240,7 @@ void fragment() {
 			}
 			// The zenith ray stands for the whole sky dome, which sees thinner smoke.
 			vec3 radiance = albedo * (sun_radiance * sun + ambient_radiance * exp(-0.5 * light.g)
-				+ local_lights(p, ray_dir));
+				+ local_lights(p, uvw, ray_dir));
 			color += transmittance * absorbed * radiance;
 			transmittance *= 1.0 - absorbed;
 			if (transmittance < 0.01) {

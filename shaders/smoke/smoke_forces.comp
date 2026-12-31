@@ -12,10 +12,67 @@ layout(set = 0, binding = 6, r32f) uniform restrict writeonly image3D walls_out;
 layout(set = 0, binding = 7, rgba32f) uniform restrict readonly image3D dye_in;
 layout(set = 0, binding = 8, rgba32f) uniform restrict writeonly image3D dye_out;
 
+// Measured rms of one component of blast_curl_noise (2e6 random points): 1.08.
+const float CURL_NOISE_RMS = 1.08;
+const float TURBULENCE_MIN_WAVELENGTH_CELLS = 6.0;
+
+// Ellipsoid around the source position; a push source (colour w < 0) is a tube of radius
+// extent.x around the half-line from the position along the direction in colour rgb.
 float source_weight(int i, vec3 p_m) {
-	vec3 q = (p_m - sources.data[i * SOURCE_VEC4S].xyz) / sources.data[i * SOURCE_VEC4S + 1].xyz;
+	vec3 rel = p_m - sources.data[i * SOURCE_VEC4S].xyz;
+	vec3 q = rel / sources.data[i * SOURCE_VEC4S + 1].xyz;
+	vec4 colour = sources.data[i * SOURCE_VEC4S + 3];
+	if (colour.w < 0.0) {
+		q = (rel - colour.rgb * max(dot(rel, colour.rgb), 0.0)) / sources.data[i * SOURCE_VEC4S + 1].x;
+	}
 	float w = clamp(1.0 - dot(q, q), 0.0, 1.0);
 	return w * w;
+}
+
+// Axis-a velocity the air of source i is pulled to: its velocity plus curl noise of
+// colour.w m/s rms, with eddies of the source's mean diameter.
+float source_velocity(int i, int a, vec3 p_m) {
+	float v = axis(sources.data[i * SOURCE_VEC4S + 2].xyz, a);
+	float turbulence = sources.data[i * SOURCE_VEC4S + 3].w;
+	if (turbulence <= 0.0) {
+		return v;
+	}
+	vec3 extent = sources.data[i * SOURCE_VEC4S + 1].xyz;
+	float wavelength = max(2.0 * (extent.x + extent.y + extent.z) / 3.0,
+		TURBULENCE_MIN_WAVELENGTH_CELLS * pc.domain.w);
+	return v + turbulence / CURL_NOISE_RMS
+		* blast_curl_noise(p_m, pc.wind.w, a, wavelength, wavelength / turbulence);
+}
+
+// Outflow sponge: width as a share of the extent inside each open side and the top, and
+// k = 3 ln 20, so a plume crossing it at any speed keeps 5 % at the boundary.
+const float SPONGE_SHARE = 0.2;
+const float SPONGE_STRENGTH = 8.99;
+
+// Axis-a velocity at the centre of cell t.
+float centre_velocity(ivec3 t, int a) {
+	ivec3 next = t + unit(a);
+	return 0.5 * (a == 0 ? imageLoad(velocity_in[0], t).r + imageLoad(velocity_in[0], next).r
+		: a == 1 ? imageLoad(velocity_in[1], t).r + imageLoad(velocity_in[1], next).r
+		: imageLoad(velocity_in[2], t).r + imageLoad(velocity_in[2], next).r);
+}
+
+// Extra decay rate (1/s) of the smoke in cell t: k * depth^2 * outward velocity / width.
+float sponge_rate(ivec3 t) {
+	float rate = 0.0;
+	for (int a = 0; a < 3; a++) {
+		float cells = axis(vec3(pc.dims.xyz), a);
+		float width = SPONGE_SHARE * cells;
+		float centre = axis(vec3(t), a) + 0.5;
+		float high = max(centre - (cells - width), 0.0) / width;
+		float low = a == 1 ? 0.0 : max(width - centre, 0.0) / width;
+		if (high + low <= 0.0) {
+			continue;
+		}
+		float v = centre_velocity(t, a);
+		rate += (high * high * max(v, 0.0) + low * low * max(-v, 0.0)) / (width * pc.domain.w);
+	}
+	return SPONGE_STRENGTH * rate;
 }
 
 vec4 obstacle_at(ivec3 c) {
@@ -53,8 +110,10 @@ vec4 updated_face(float v, ivec3 t, int a, inout int walls) {
 	v *= exp(-pc.decay.z * dt);
 	vec3 p = pc.domain.xyz + face_pos(t, a) * pc.domain.w;
 	for (int i = 0; i < pc.counts.x; i++) {
-		vec4 motion = sources.data[i * SOURCE_VEC4S + 2];
-		v += (axis(motion.xyz, a) - v) * (1.0 - exp(-motion.w * source_weight(i, p) * dt));
+		float relax = sources.data[i * SOURCE_VEC4S + 2].w * source_weight(i, p);
+		if (relax > 0.0) {
+			v += (source_velocity(i, a, p) - v) * (1.0 - exp(-relax * dt));
+		}
 	}
 	if (a == 1) {
 		vec2 s = face_scalars(t, a);
@@ -102,8 +161,9 @@ void main() {
 		return;
 	}
 	float dt = pc.sim.x;
-	vec2 s = imageLoad(scalar_in, t).xy * exp(-pc.decay.xy * dt);
-	vec3 dye = imageLoad(dye_in, t).rgb * exp(-pc.decay.x * dt);
+	float outflow = exp(-sponge_rate(t) * dt);
+	vec2 s = imageLoad(scalar_in, t).xy * exp(-pc.decay.xy * dt) * outflow;
+	vec3 dye = imageLoad(dye_in, t).rgb * exp(-pc.decay.x * dt) * outflow;
 	vec3 p = cell_center_m(t);
 	for (int i = 0; i < pc.counts.x; i++) {
 		vec2 rate = vec2(sources.data[i * SOURCE_VEC4S].w, sources.data[i * SOURCE_VEC4S + 1].w)

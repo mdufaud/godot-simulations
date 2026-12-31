@@ -5,7 +5,7 @@ layout(push_constant, std430) uniform Params {
 	vec4 domain;    // origin m xyz, w cell size m
 	vec4 sim;       // dt s, buoyancy m/s2/K, smoke weight m/s2, vorticity confinement
 	vec4 decay;     // density, temperature, velocity, wind relax (Hz)
-	vec4 wind;      // wind x, wind z (m/s), extinction 1/m, unused
+	vec4 wind;      // wind x, wind z (m/s), extinction 1/m, simulated time s (forces)
 	vec4 light;     // xyz direction to the sun, w light march step (cells)
 	ivec4 counts;   // sources, obstacles, red-black parity or STAGE_* flags, multigrid level
 } pc;
@@ -62,4 +62,15 @@ float sample_face(sampler3D field, vec3 p, int a) {
 
 vec3 sample_velocity(sampler3D u, sampler3D v, sampler3D w, vec3 p) {
 	return vec3(sample_face(u, p, 0), sample_face(v, p, 1), sample_face(w, p, 2));
+}
+
+// Past an open side or the top (the floor is a wall).
+bool past_open_side(vec3 p) {
+	return any(lessThan(p.xz, vec2(0.0))) || any(greaterThan(p, vec3(pc.dims.xyz)));
+}
+
+// Axis-a velocity of the air outside. Air that enters must bring this and not the
+// velocity of the open face itself, which would feed on its own inflow without bound.
+float outside_velocity(int a) {
+	return a == 0 ? pc.wind.x : (a == 2 ? pc.wind.y : 0.0);
 }

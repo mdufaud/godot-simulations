@@ -37,14 +37,14 @@ script = ExtResource("1_cfg")
 domain_size_m = Vector3(14, 11, 8)
 domain_origin_m = Vector3(-5, 0, -4)
 buoyancy_mps2_per_k = 0.03
-smoke_weight_mps2 = 0.4
+smoke_weight_mps2 = 0.1
 density_decay_hz = 0.03
 temperature_decay_hz = 0.25
 velocity_decay_hz = 0.03
 vorticity_confinement = 1.0
 wind_speed_mps = 1.6
 wind_relax_hz = 0.25
-extinction_per_m = 5.0
+extinction_per_m = 25.0
 scattering_albedo = 0.85
 phase_g = 0.45
 smoke_color = Color(1, 1, 1, 1)
@@ -55,10 +55,11 @@ script = ExtResource("2_emit")
 position_m = Vector3(-2.6, 5.3, -0.6)
 extent_m = Vector3(0.35, 0.25, 0.35)
 density_per_s = 10.0
-color = Color(0.06, 0.055, 0.05, 1)
+color = Color(0.27, 0.26, 0.25, 1)
 heat_k_per_s = 350.0
-velocity_mps = Vector3(0, 2, 0)
-relax_hz = 4.0
+velocity_mps = Vector3(0, 4, 0)
+relax_hz = 12.0
+turbulence_mps = 0.78
 
 [sub_resource type="Resource" id="Emitter_steam"]
 script = ExtResource("2_emit")
@@ -67,18 +68,20 @@ extent_m = Vector3(0.35, 0.25, 0.35)
 density_per_s = 3.5
 color = Color(0.97, 0.97, 0.98, 1)
 heat_k_per_s = 250.0
-velocity_mps = Vector3(0, 1.8, 0)
-relax_hz = 4.0
+velocity_mps = Vector3(0, 3.6, 0)
+relax_hz = 12.0
+turbulence_mps = 0.5
 
 [sub_resource type="Resource" id="Emitter_puff"]
 script = ExtResource("2_emit")
 position_m = Vector3(-2.6, 5.3, -0.6)
 extent_m = Vector3(0.4, 0.2, 0.4)
 density_per_s = 25.0
-color = Color(0.1, 0.09, 0.08, 1)
+color = Color(0.35, 0.33, 0.31, 1)
 heat_k_per_s = 600.0
-velocity_mps = Vector3(0, 3, 0)
-relax_hz = 6.0
+velocity_mps = Vector3(0, 6, 0)
+relax_hz = 12.0
+turbulence_mps = 0.78
 trigger_s = 2.0
 
 [resource]

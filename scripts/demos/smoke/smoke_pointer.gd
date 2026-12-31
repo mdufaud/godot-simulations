@@ -2,13 +2,17 @@ class_name SmokePointer extends Node
 ## Mouse and touch for the smoke demo. Added after the camera, so it sees each
 ## unhandled event first: a press on a Jolt body grabs it; with blow on, a press on
 ## empty space pushes the air, otherwise the camera orbits. Right drag always
-## pushes the air.
+## pushes the air. A push acts on the whole tube around the cursor ray.
 
 const PUSH_RELAX_HZ := 30.0
+## Low-pass of the cursor velocity: frames without a mouse event do not drop the push.
+const PUSH_SMOOTHING_S := 0.05
+## Below this the stroke emits nothing: a resting cursor must not brake the air.
+const PUSH_MIN_MPS := 0.15
 
 var camera: Camera3D
 var props: SmokeProps
-## Centre of the camera-facing plane the push strokes paint on.
+## The push moves as the cursor does at this point's distance from the camera.
 var focus_m := Vector3.ZERO
 var blow := false
 var radius_m := 0.4
@@ -18,6 +22,8 @@ var _held: RigidBody3D
 var _grab_distance := 0.0
 var _grab_target := Vector3.ZERO
 var _pushing := false
+var _ray_origin := Vector3.ZERO
+var _ray_direction := Vector3.FORWARD
 var _stroke_point := Vector3.ZERO
 var _stroke_previous := Vector3.ZERO
 var _stroke_velocity := Vector3.ZERO
@@ -52,16 +58,17 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
-	_stroke_velocity = ((_stroke_point - _stroke_previous) / maxf(delta, 1e-4)).limit_length(push_mps)
+	var raw := ((_stroke_point - _stroke_previous) / maxf(delta, 1e-4)).limit_length(push_mps)
+	_stroke_velocity = _stroke_velocity.lerp(raw, 1.0 - exp(-delta / PUSH_SMOOTHING_S))
 	_stroke_previous = _stroke_point
 
 
 ## The push stroke as one solver source, applied on every substep while it lasts,
 ## so its strength does not depend on how many substeps a frame runs.
 func pack_source() -> PackedFloat32Array:
-	if _pushing and _stroke_velocity.length() > 0.05:
-		return SmokeSolver.pack_source(_stroke_point, Vector3.ONE * radius_m, 0.0, 0.0,
-			_stroke_velocity, PUSH_RELAX_HZ)
+	if _pushing and _stroke_velocity.length() > PUSH_MIN_MPS:
+		return SmokeSolver.pack_ray_push(_ray_origin, _ray_direction, radius_m, _stroke_velocity,
+			PUSH_RELAX_HZ)
 	return PackedFloat32Array()
 
 
@@ -89,10 +96,10 @@ func _press(screen_pos: Vector2) -> bool:
 
 
 func _begin_stroke(screen_pos: Vector2) -> bool:
-	if not _project(screen_pos):
-		return false
+	_project(screen_pos)
 	_pushing = true
 	_stroke_previous = _stroke_point
+	_stroke_velocity = Vector3.ZERO
 	return true
 
 
@@ -120,21 +127,7 @@ func _drag(screen_pos: Vector2) -> bool:
 	return false
 
 
-## Hit of the screen ray on the camera-facing plane through focus_m.
-func _project(screen_pos: Vector2) -> bool:
-	var hit = splat_hit(camera.project_ray_origin(screen_pos), camera.project_ray_normal(screen_pos),
-		focus_m, -camera.global_basis.z)
-	if hit == null:
-		return false
-	_stroke_point = hit
-	return true
-
-
-## Ray / plane intersection, null when the ray is parallel or points away.
-static func splat_hit(origin: Vector3, direction: Vector3, plane_point: Vector3,
-		plane_normal: Vector3) -> Variant:
-	var denom := direction.dot(plane_normal)
-	if absf(denom) < 1e-6:
-		return null
-	var t := (plane_point - origin).dot(plane_normal) / denom
-	return origin + direction * t if t > 0.0 else null
+func _project(screen_pos: Vector2) -> void:
+	_ray_origin = camera.project_ray_origin(screen_pos)
+	_ray_direction = camera.project_ray_normal(screen_pos)
+	_stroke_point = _ray_origin + _ray_direction * _ray_origin.distance_to(focus_m)

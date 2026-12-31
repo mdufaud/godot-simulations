@@ -14,7 +14,8 @@ vec3 trace(vec3 x, float dt_cells) {
 }
 
 vec4 advected_face(sampler3D field, ivec3 t, int a, float dt_cells) {
-	return vec4(sample_face(field, trace(face_pos(t, a), dt_cells), a));
+	vec3 source = trace(face_pos(t, a), dt_cells);
+	return vec4(past_open_side(source) ? outside_velocity(a) : sample_face(field, source, a));
 }
 
 // Dispatched over the face grid: every texel advects its faces, grid cells their scalars.

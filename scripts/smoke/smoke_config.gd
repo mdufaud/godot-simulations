@@ -10,7 +10,7 @@ class_name SmokeConfig extends Resource
 
 @export_group("Quality")
 @export_range(10.0, 120.0, 1.0) var sim_rate_hz := 60.0
-@export_range(4096, 4000000, 1) var grid_cell_budget := 400000
+@export_range(4096, 8000000, 1) var grid_cell_budget := 400000
 ## Multigrid V-cycles of the pressure solve, warm-started each step.
 @export_range(1, 8, 1) var pressure_vcycles := 2
 @export_range(0.25, 2.0, 0.05) var march_step_cells := 0.75
@@ -26,13 +26,14 @@ class_name SmokeConfig extends Resource
 
 @export_group("Detail")
 ## Scales the detail threshold; 0 leaves the detail lattices unallocated.
-@export_range(0.0, 1.0, 0.01) var detail_erosion_fraction := 0.85
+@export_range(0.0, 1.0, 0.01) var detail_erosion_fraction := 0.5
 ## Extinction that flow-carried noise subtracts from the smoke at its deepest trough
-## (times detail_erosion_fraction): thin edges break into filaments, thick cores keep
-## their mean.
+## (times detail_erosion_fraction): it roughens thin edges without cutting holes, and
+## thick cores keep their mean.
 @export_range(0.0, 20.0, 0.05) var detail_threshold_per_m := 4.0
-## Wavelength of the coarsest noise octave; the march step floors it.
-@export_range(0.05, 4.0, 0.01) var detail_wavelength_m := 0.4
+## Wavelength of the coarsest noise octave in grid cells, below what the grid resolves;
+## the march step floors it.
+@export_range(1.0, 8.0, 0.1) var detail_wavelength_cells := 3.0
 ## Period of the two detail lattices; each resets once per period, half a period apart.
 @export_range(0.5, 30.0, 0.1) var detail_period_s := 3.0
 
@@ -74,7 +75,7 @@ func validate() -> String:
 	if density_decay_hz < 0.0 or temperature_decay_hz < 0.0 or velocity_decay_hz < 0.0 \
 			or wind_relax_hz < 0.0:
 		return "decay rates must not be negative"
-	if detail_wavelength_m <= 0.0 or detail_period_s <= 0.0:
+	if detail_wavelength_cells <= 0.0 or detail_period_s <= 0.0:
 		return "detail wavelength and period must be positive"
 	if detail_threshold_per_m < 0.0:
 		return "detail_threshold_per_m must not be negative"

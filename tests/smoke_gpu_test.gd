@@ -32,6 +32,11 @@ func _run() -> void:
 	await _buoyancy_case("hot", 300.0, 0.0, true)
 	await _buoyancy_case("cold", -300.0, 0.0, false)
 	await _buoyancy_case("heavy", 0.0, 2.0, false)
+	await _turbulence_case()
+	await _ray_push_case()
+	await _sponge_case()
+	await _open_side_case(false)
+	await _open_side_case(true)
 	await _obstacle_case()
 	await _leak_case()
 	await _dye_case()
@@ -287,6 +292,125 @@ func _dye_case() -> void:
 	_check(halves[0].w > 0.1 and halves[1].w > 0.1, "the dyed sources injected no smoke")
 	_check(left.distance_to(Vector3(1.0, 0.0, 0.0)) < 0.05, "red smoke is %s" % left)
 	_check(right.distance_to(Vector3(0.0, 0.0, 1.0)) < 0.05, "blue smoke is %s" % right)
+	solver.stop()
+
+
+## The same jet with and without source turbulence: lateral velocity rms in the layers
+## just above the source, and the smoke mass.
+func _turbulence_case() -> void:
+	var lateral := Vector2.ZERO
+	var mass := Vector2.ZERO
+	for run in 2:
+		var solver := _solver()
+		if not await _start(solver):
+			return
+		solver.set_sources(SmokeSolver.pack_source(Vector3(0.0, 0.5, 0.0), Vector3.ONE * 0.3,
+			10.0, 0.0, Vector3(0.0, 0.8, 0.0), 4.0, Color.WHITE, 0.3 * run))
+		await _steps(solver, 60)
+		var velocity := _read_velocity(solver)
+		var total := 0.0
+		var faces := 0
+		for z in range(5, 11):
+			for y in range(9, 13):
+				for x in range(5, 11):
+					for axis in [0, 2]:
+						total += pow(_face(velocity, Vector3i(x, y, z), axis), 2.0)
+						faces += 1
+		lateral[run] = sqrt(total / faces)
+		mass[run] = _channel_sum(solver.read_field("scalar"), 0)
+		solver.stop()
+	print("SMOKE GPU turbulence lateral rms %.4f -> %.4f m/s mass %.1f -> %.1f" % [lateral.x,
+		lateral.y, mass.x, mass.y])
+	_check(lateral.y > lateral.x * 1.5 and lateral.y > 0.03,
+		"source turbulence stirs nothing: %f -> %f m/s" % [lateral.x, lateral.y])
+	_check(mass.x > 1.0 and absf(mass.y / mass.x - 1.0) < 0.05,
+		"source turbulence changed the smoke mass: %f -> %f" % [mass.x, mass.y])
+
+
+## A push ray along +z moves the air near it at both ends of the domain and not far away.
+func _ray_push_case() -> void:
+	var solver := _solver()
+	if not await _start(solver):
+		return
+	solver.set_sources(SmokeSolver.pack_ray_push(Vector3(0.0, 1.2, -2.0), Vector3(0.0, 0.0, 1.0),
+		0.3, Vector3(2.0, 0.0, 0.0), 30.0))
+	await _steps(solver, 1)
+	var velocity := _read_velocity(solver)
+	var near := _face(velocity, Vector3i(8, 12, 3), 0)
+	var deep := _face(velocity, Vector3i(8, 12, 12), 0)
+	var far := _face(velocity, Vector3i(8, 20, 8), 0)
+	print("SMOKE GPU ray push u near=%.3f deep=%.3f far=%.3f m/s" % [near, deep, far])
+	_check(near > 0.2 and deep > 0.2, "the ray push missed cells on the ray: %f %f" % [near, deep])
+	_check(absf(far) < 0.25 * minf(near, deep), "the ray push reaches far from its ray: %f" % far)
+	solver.stop()
+
+
+## A red source in a +x breeze: the smoke flux (column sums) is kept up to the sponge,
+## inside the -x sponge too, mostly gone at the +x side, and keeps its colour there.
+func _sponge_case() -> void:
+	var solver := _solver()
+	if not await _start(solver):
+		return
+	solver.set_sources(SmokeSolver.pack_source(Vector3(0.0, 1.2, 0.0), Vector3.ONE * 3.0, 0.0, 0.0,
+		Vector3(3.0, 0.0, 0.0), 30.0)
+		+ SmokeSolver.pack_source(Vector3(-0.6, 1.2, 0.0), Vector3.ONE * 0.2, 20.0, 0.0,
+			Vector3.ZERO, 0.0, Color.RED))
+	await _steps(solver, 60)
+	var scalar := solver.read_field("scalar")
+	var dye := solver.read_field("dye")
+	var columns := PackedFloat32Array()
+	columns.resize(DIMS.x)
+	var red := 0.0
+	for z in DIMS.z:
+		for y in DIMS.y:
+			for x in DIMS.x:
+				var i := _index(Vector3i(x, y, z))
+				columns[x] += scalar[i * 2]
+				if x == DIMS.x - 1:
+					red += dye[i * 4]
+	var end := columns[DIMS.x - 1]
+	print("SMOKE GPU sponge column x=4 %.3f x=11 %.3f x=15 %.3f dye/density %.3f" % [columns[4],
+		columns[11], end, red / maxf(end, 1e-9)])
+	_check(columns[4] > 0.1 and absf(columns[11] / columns[4] - 1.0) < 0.1,
+		"smoke moving inwards or short of the sponge was lost: %f -> %f" % [columns[4], columns[11]])
+	_check(end < columns[11] * 0.3, "the sponge left %f of %f at the open side" % [end, columns[11]])
+	_check(absf(red / maxf(end, 1e-9) - 1.0) < 0.05, "the sponge changed the colour")
+	solver.stop()
+
+
+## Wind and a fan past a bar reaching from one open z side to the other, for 16 s: air
+## drawn in through an open side brings the wind, so the peak speed stays bounded.
+func _open_side_case(flow_maps: bool) -> void:
+	var dims := Vector3i(48, 16, 16)
+	var solver := _solver()
+	solver.config.domain_size_m = Vector3(dims) * CELL_M
+	solver.config.domain_origin_m = Vector3(-2.4, 0.0, -0.8)
+	solver.config.grid_cell_budget = dims.x * dims.y * dims.z
+	solver.config.wind_speed_mps = 2.5
+	solver.config.wind_relax_hz = 0.1
+	solver.config.vorticity_confinement = 1.0
+	solver.config.flow_maps = flow_maps
+	var bar := BoxMesh.new()
+	bar.size = Vector3(0.4, 0.4, 2.0)
+	var faces := bar.get_faces()
+	for i in faces.size():
+		faces[i] += Vector3(-1.0, 0.8, 0.0)
+	solver.set_static_occupancy(SmokeVoxelizer.voxelize(faces, solver.config.domain_origin_m,
+		CELL_M, dims, 2))
+	if not await _start(solver, dims):
+		return
+	solver.set_sources(SmokeSolver.pack_source(Vector3(-2.2, 0.8, 0.0), Vector3(0.3, 0.9, 0.9), 0.0,
+		0.0, Vector3(2.5, 0.0, 0.0), 4.0))
+	var peak := 0.0
+	for second in 16:
+		for i in 8:
+			solver.advance(8 if i < 7 else 4)
+			await process_frame
+		if second % 2 == 1:
+			for values in _read_velocity(solver):
+				peak = maxf(peak, _max(values))
+	print("SMOKE GPU open sides flow_maps=%s peak speed=%.2f m/s wind 2.50" % [flow_maps, peak])
+	_check(peak < 3.0 * 2.5, "open sides fed the flow (flow_maps=%s): peak %f m/s" % [flow_maps, peak])
 	solver.stop()
 
 
