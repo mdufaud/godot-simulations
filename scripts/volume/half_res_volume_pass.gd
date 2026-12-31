@@ -178,9 +178,15 @@ func release() -> void:
 	if _released:
 		return
 	_released = true
+	if volume_material != null:
+		volume_material.set_shader_parameter("external_scene_depth", false)
 	if _scene_distance_tex != null:
 		_scene_distance_tex.texture_rd_rid = RID()
 	if _scene_distance != null:
+		if is_instance_valid(camera) and camera.compositor != null:
+			var effects := camera.compositor.compositor_effects
+			effects.erase(_scene_distance)
+			camera.compositor.compositor_effects = effects
 		RenderingServer.call_on_render_thread(_scene_distance.free_render)
 
 
